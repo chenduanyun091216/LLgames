@@ -8,6 +8,8 @@ __pycache__/
 /build/
 /dist/
 /.web-build/
+
+# Optional local PC 4K asset pack
 /assets/images_lg/
 
 # Standalone demos and archived assets/screenshots
