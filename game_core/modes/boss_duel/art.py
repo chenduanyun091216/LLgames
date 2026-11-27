@@ -7,7 +7,7 @@ import pygame
 from game_core import config
 from game_core.animation import frame, square_frame
 from game_core.asset_loader import cover_image_asset, image_asset, image_variant, scale_surface_cached
-from game_core.modes.boss_duel import BOSSES, ERRORS, HEIGHT, WEAK, WIDTH, clip, shapes, unit
+from .game import BOSSES, ERRORS, HEIGHT, WEAK, WIDTH, clip, shapes, unit
 from game_core.render import Draw, RenderSurface
 
 ARENA = pygame.Rect(0, 0, WIDTH, HEIGHT)
@@ -203,7 +203,7 @@ class Painter:
 
 
 def boss_cards(game, events, selected, choose, close):
-    from .duel_view import event_pos, pointer_down
+    from .view import event_pos, pointer_down
 
     area = config.SCR.get_rect()
     p = Painter(config.SCR.surface)

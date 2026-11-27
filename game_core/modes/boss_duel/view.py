@@ -4,9 +4,9 @@ from time import monotonic
 import pygame
 
 from game_core import config
-from game_core.modes.boss_duel import HEIGHT, WIDTH, clip, unit
+from .game import HEIGHT, WIDTH, clip, unit
 from game_core.sounds import play_sound
-from .duel_art import DESKTOP_CONTROLS, HUD_HEIGHT, TOUCH_CONTROLS, Painter, draw_scene, fit
+from .art import DESKTOP_CONTROLS, HUD_HEIGHT, TOUCH_CONTROLS, Painter, draw_scene, fit
 
 SOUNDS = {'shot': 'shoot_pistol', 'hit': 'boss_hit', 'hurt': 'player_hit', 'dash': 'dart_cast',
           'start': 'boss_appear', 'swap': 'coin', 'result': 'level_up'}

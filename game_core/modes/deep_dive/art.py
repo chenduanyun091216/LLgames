@@ -4,10 +4,10 @@ import math
 
 import pygame
 
-from ..asset_loader import cover_image_asset, image_asset, image_variant, scale_surface_cached
-from ..render import Draw, RenderSurface
-from ..run_gun_art import flipped, font_at
-from .deep_dive import CONTENT, HZ, RULES, TREASURES, center, inside
+from ...asset_loader import cover_image_asset, image_asset, image_variant, scale_surface_cached
+from ...render import Draw, RenderSurface
+from ...arcade import flipped, font_at
+from .dive import CONTENT, HZ, RULES, TREASURES, center, inside
 
 SIZE = (800, 540)
 INK = (224, 245, 242)

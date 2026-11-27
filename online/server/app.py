@@ -93,16 +93,16 @@ class Room:
 
     def start(self, difficulty, **options):
         if self.factory is None and options.get('mode') == 'run_gun':
-            from online.adapters.run_gun import RunGunRoom
+            from game_core.modes.run_gun.room import RunGunRoom
             factory = RunGunRoom
         elif self.factory is None and options.get('mode') == 'sub_courier':
-            from online.adapters.sub_courier import SubCourierRoom
+            from game_core.modes.sub_courier.room import SubCourierRoom
             factory = SubCourierRoom
         elif self.factory is None and options.get('mode') == 'tide_race':
             from game_core.modes.tide_race.room import TideRaceRoom
             factory = TideRaceRoom
         elif self.factory is None and options.get('mode') == 'boss_duel':
-            from game_core.modes.boss_duel import BossDuel
+            from game_core.modes.boss_duel.game import BossDuel
             factory = BossDuel.from_room
         elif self.factory is None:
             from online.adapters.core_adapter import OnlineGame

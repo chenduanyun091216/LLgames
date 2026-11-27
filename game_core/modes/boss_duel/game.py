@@ -3,7 +3,7 @@ import json
 import math
 from pathlib import Path
 
-RULES = json.loads((Path(__file__).resolve().parents[2] / 'assets/modes/boss_duel/rules.json')
+RULES = json.loads((Path(__file__).with_name('rules.json'))
                    .read_text(encoding='utf-8-sig'))
 BOSSES = RULES['bosses']
 WIDTH, HEIGHT = 800, 540

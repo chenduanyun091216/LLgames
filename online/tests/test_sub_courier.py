@@ -6,7 +6,7 @@ from pathlib import Path
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from game_core.modes.sub_courier import ORDERS, SubCourier
+from game_core.modes.sub_courier.game import ORDERS, SubCourier
 from online.server.host import create_host
 from online.server.app import HOST_KEY
 from online.shared.protocol import ProtocolError, UNIFIED_VERSION, decode

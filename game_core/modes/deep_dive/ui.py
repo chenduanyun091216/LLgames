@@ -4,12 +4,12 @@ import secrets
 
 import pygame
 
-from .. import config
-from ..arcade import pointer
-from ..sounds import play_sound
-from .deep_dive import CONTENT, HZ, RULES, TREASURES, Dive
-from .dive_art import GOLD, INK, MINT, MUTED, PANEL, SIZE, TOOL_SYMBOL, Paint
-from .dive_records import DiveRecords
+from ... import config
+from ...arcade import pointer
+from ...sounds import play_sound
+from .dive import CONTENT, HZ, RULES, TREASURES, Dive
+from .art import GOLD, INK, MINT, MUTED, PANEL, SIZE, TOOL_SYMBOL, Paint
+from .records import DiveRecords
 
 SEAS = tuple(CONTENT['maps'])
 TOOLS = tuple(CONTENT['tools'])

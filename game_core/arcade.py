@@ -1,7 +1,19 @@
 """Input and menus shared by independent arcade modes."""
+from functools import lru_cache
+
 import pygame
 
 from . import config
+
+
+@lru_cache(maxsize=32)
+def font_at(size, bold):
+    return config.make_font(size,bold)
+
+
+@lru_cache(maxsize=128)
+def flipped(image):
+    return pygame.transform.flip(image,True,False)
 
 
 def viewport(surface):
@@ -154,7 +166,7 @@ class ModeHub:
         self.closed=True
 
     def run_gun(self):
-        from .run_gun import RunGun
+        from .modes.run_gun.game import RunGun
         def solo():
             self.active=RunGun(player=self.game.player,touch=self.game.mobile_web)
             self.active.choose_stage()
@@ -183,7 +195,7 @@ class ModeHub:
         self.choose_party('双人潜艇快递', 'sub_courier')
 
     def deep_dive(self):
-        from .modes.deep_dive_ui import DeepDiveMode
+        from .modes.deep_dive.ui import DeepDiveMode
         self.active = DeepDiveMode(self.game.player, touch=self.game.mobile_web)
 
     def choose_party(self,title,mode,solo=None):
@@ -206,8 +218,8 @@ class ModeHub:
 
     def frame(self,events,elapsed,suspended,font,target=None):
         current=self.active
-        from .run_gun import RunGun
-        from .modes.deep_dive_ui import DeepDiveMode
+        from .modes.run_gun.game import RunGun
+        from .modes.deep_dive.ui import DeepDiveMode
         from .modes.tide_race.ui import TideRaceMode
         self.direct = isinstance(current, (RunGun, DeepDiveMode, TideRaceMode)) and target is not None
         args = (target,) if self.direct else ()

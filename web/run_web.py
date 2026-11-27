@@ -52,8 +52,7 @@ CUTSCENE_SOURCES = tuple(ROOT / 'assets' / name for name in ('opening', 'ending'
 MODE_PACKAGES = GAME_SOURCE / 'modes'
 SOURCE_FILES = tuple(path for path in sorted(GAME_SOURCE.rglob('*.py'))
                      if not (path.name == 'room.py' and path.is_relative_to(MODE_PACKAGES)))
-MODE_SOURCE = ROOT / 'assets' / 'modes'
-MODE_DATA = tuple(sorted((*MODE_SOURCE.rglob('*.json'), *MODE_PACKAGES.rglob('*.json'))))
+MODE_DATA = tuple(sorted(MODE_PACKAGES.glob('*/*.json')))
 SHELL_FILES = tuple(WEB_SOURCE / name for name in ('shell.css', 'shell.js', 'sw.js'))
 PYGAME_WHEEL = 'cp312/pygame_ce-2.5.7-cp312-cp312-wasm32_bi_emscripten.whl'
 PACKAGE_INDEX = f'index-{PYGBAG_VERSION}-cp{PYBUILD.replace(".", "")}.json'
@@ -73,7 +72,7 @@ CDN_FILES = (
 
 
 LAN_WEB_SCRIPTS = tuple(ROOT / 'online' / 'web' / name for name in ('bridge.js', 'integrated.js'))
-LAN_WEB_SCRIPTS += (MODE_SOURCE / 'deep_dive' / 'records.js',
+LAN_WEB_SCRIPTS += (MODE_PACKAGES / 'deep_dive' / 'records.js',
                     MODE_PACKAGES / 'tide_race' / 'tide-records.js')
 LAN_WEB_PYTHON = tuple(path for group in ('adapters', 'shared', 'client')
                        for path in (ROOT / 'online' / group).glob('*.py')

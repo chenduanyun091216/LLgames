@@ -3,8 +3,8 @@ from time import monotonic
 import pygame
 
 from game_core import config
-from game_core.run_gun import RunGun
-from game_core.run_gun_art import draw_scene
+from .game import RunGun
+from .art import draw_scene
 
 
 class SideView:

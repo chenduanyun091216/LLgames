@@ -7,7 +7,7 @@ import pygame
 from game_core import config
 from game_core.asset_loader import cover_image_asset, image_asset, image_variant, scale_surface_cached
 from game_core.render import Draw, RenderSurface
-from game_core.modes.sub_courier import BOTTOM, ORDERS, POWER, STATIONS, TOP
+from .game import BOTTOM, ORDERS, POWER, STATIONS, TOP
 
 INK = (9, 29, 43)
 PANEL = (17, 48, 63)

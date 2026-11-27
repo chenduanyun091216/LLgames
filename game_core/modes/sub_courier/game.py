@@ -12,8 +12,7 @@ SIGNALS = {
     'signal_dive': '下潜', 'signal_slow': '减速',
     'signal_cargo': '货舱异常', 'signal_dock': '可以靠港',
 }
-CONTENT = json.loads((Path(__file__).resolve().parents[2] / 'assets' / 'modes' /
-                      'sub_courier' / 'routes.json').read_text(encoding='utf-8-sig'))
+CONTENT = json.loads((Path(__file__).with_name('routes.json')).read_text(encoding='utf-8-sig'))
 ORDERS = CONTENT['orders']
 
 

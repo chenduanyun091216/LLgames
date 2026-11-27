@@ -7,7 +7,7 @@ from pathlib import Path
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from game_core.modes.boss_duel import (
+from game_core.modes.boss_duel.game import (
     BOSSES, HERO_SPEED, LIMIT, BossDuel, compare, hits, make_cast, safe_route, shapes,
 )
 from online.server.app import HOST_KEY

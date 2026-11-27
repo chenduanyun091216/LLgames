@@ -3,10 +3,10 @@ import math
 
 import pygame
 
-from . import config
-from .entities import Player
-from .run_gun_art import draw_scene
-from .run_gun_encounter import Encounter, stage_layout
+from ... import config
+from ...entities import Player
+from .art import draw_scene
+from .encounter import Encounter, stage_layout
 
 
 class RunGun:

@@ -3,8 +3,8 @@ import unittest
 
 import pygame
 
-from game_core.run_gun import RunGun
-from online.adapters.run_gun import RunGunRoom
+from game_core.modes.run_gun.game import RunGun
+from game_core.modes.run_gun.room import RunGunRoom
 
 
 class SideViewTests(unittest.TestCase):

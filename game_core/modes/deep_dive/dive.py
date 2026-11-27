@@ -6,7 +6,7 @@ from pathlib import Path
 from uuid import uuid4
 
 
-CONTENT_PATH = Path(__file__).resolve().parents[2] / 'assets/modes/deep_dive/content.json'
+CONTENT_PATH = Path(__file__).with_name('content.json')
 CONTENT = json.loads(CONTENT_PATH.read_text(encoding='utf-8'))
 RULES = CONTENT['rules']
 TREASURES = CONTENT['treasures']

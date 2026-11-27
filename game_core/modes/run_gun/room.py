@@ -3,7 +3,7 @@ import math
 
 import pygame
 
-from game_core.run_gun import RunGun
+from .game import RunGun
 
 
 class RunGunRoom:

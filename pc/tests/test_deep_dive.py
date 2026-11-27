@@ -5,8 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from game_core.modes.deep_dive import CONTENT, HZ, TREASURES, Dive, center
-from game_core.modes.dive_records import DiveRecords
+from game_core.modes.deep_dive.dive import CONTENT, HZ, TREASURES, Dive, center
+from game_core.modes.deep_dive.records import DiveRecords
 
 
 def junction(edge, room):

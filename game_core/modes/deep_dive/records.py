@@ -53,7 +53,7 @@ class DiveRecords:
                        dict(self.db.execute('SELECT sea,value FROM dive_best_v1')))
 
     def save(self, dive, retry=False):
-        from .deep_dive import TREASURES
+        from .dive import TREASURES
 
         safe = bool(dive.result and dive.result['reason'] == 'safe')
         if not dive.pending and not safe and not retry:

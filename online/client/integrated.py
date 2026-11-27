@@ -305,20 +305,20 @@ class LAN:
                          lambda: settings(start_level=state['start_level'] % levels + 1)),
                     ])
                 if state['mode'] == 'boss_duel':
-                    from game_core.modes.boss_duel import BOSSES
+                    from game_core.modes.boss_duel.game import BOSSES
                     boss = state['mode_options']['boss']
                     if self.duel_picker:
-                        from .duel_art import boss_cards
+                        from game_core.modes.boss_duel.art import boss_cards
                         boss_cards(game, events, boss,
                                    lambda choice: settings(mode_options={'boss': choice}) if choice else None,
                                    lambda: setattr(self, 'duel_picker', False))
                         return
                     rows.append((BOSSES[boss]['name'], lambda: setattr(self, 'duel_picker', True)))
             elif state['mode'] == 'boss_duel':
-                from game_core.modes.boss_duel import BOSSES
+                from game_core.modes.boss_duel.game import BOSSES
                 detail = 'Boss 对决 · ' + BOSSES[state['mode_options']['boss']]['name'] + '　' + detail
             if state['mode'] == 'sub_courier':
-                from game_core.modes.sub_courier import ORDERS
+                from game_core.modes.sub_courier.game import ORDERS
                 order = state['mode_options']['order']
                 cargo = ORDERS[order]
                 order_ids = tuple(ORDERS)
@@ -418,12 +418,12 @@ class LAN:
             self.draw_illustrated(window, lambda: self.draw_join_form(game, events))
         elif state and state.get('world'):
             if state['world'].get('mode') == 'sub_courier':
-                from .sub_courier_view import CourierView
+                from game_core.modes.sub_courier.view import CourierView
                 if self.courier_view is None:
                     self.courier_view = CourierView()
                 self.courier_view.frame(self, game, state, events, away, window, touch_active)
             elif state['world'].get('mode') == 'boss_duel':
-                from .duel_view import DuelView
+                from game_core.modes.boss_duel.view import DuelView
                 if self.duel_view is None:
                     self.duel_view = DuelView()
                 self.duel_view.frame(self, game, state, events, away, window, touch_active)
@@ -433,7 +433,7 @@ class LAN:
                     self.tide_race_view = TideRaceView()
                 self.tide_race_view.frame(self, game, state, events, away, window)
             elif state['world'].get('kind')=='run_gun':
-                from online.client.side_view import SideView
+                from game_core.modes.run_gun.view import SideView
                 if self.side_view is None:
                     self.side_view=SideView()
                 self.side_view.frame(self,game,state,events,away,window)

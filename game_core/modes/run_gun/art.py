@@ -5,11 +5,12 @@ from functools import lru_cache
 
 import pygame
 
-from . import config
-from .asset_loader import cover_image_asset, image_asset, image_variant, scale_surface_cached
-from .entities import FireWall, IceFloor, MagneticStorm, SkillProjectile
-from .render import Draw, RenderSurface
-from .run_gun_encounter import BOSSES
+from ... import config
+from ...arcade import flipped, font_at
+from ...asset_loader import cover_image_asset, image_asset, image_variant, scale_surface_cached
+from ...entities import FireWall, IceFloor, MagneticStorm, SkillProjectile
+from ...render import Draw, RenderSurface
+from .encounter import BOSSES
 
 WEAPON_ART = {'pistol':'pistol','rifle':'rifle','shotgun':'shortgun','sniper':'awm'}
 BACKDROPS = ('bg3','bg9','trench-boss-wide')
@@ -25,16 +26,6 @@ def backdrop(stage,size,variant):
         if art is not None:
             return art.convert()
     return None
-
-
-@lru_cache(maxsize=32)
-def font_at(size,bold):
-    return config.make_font(size,bold)
-
-
-@lru_cache(maxsize=128)
-def flipped(image):
-    return pygame.transform.flip(image,True,False)
 
 
 @lru_cache(maxsize=128)

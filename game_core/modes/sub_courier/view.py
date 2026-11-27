@@ -4,9 +4,9 @@ from time import monotonic
 import pygame
 
 from game_core import config
-from game_core.modes.sub_courier import SIGNALS
+from .game import SIGNALS
 from game_core.sounds import make_sound, play_sound, stop_music
-from . import sub_courier_art as art
+from . import art
 
 PAUSE = {'disconnected': '等待搭档重连', 'suspended': '搭档切到后台，航行已暂停',
          'orientation_mismatch': '请恢复与房主一致的屏幕方向', 'manual_pause': '航行已暂停',

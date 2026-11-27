@@ -1,5 +1,5 @@
 """Room lifecycle and input adaptation for the submarine."""
-from game_core.modes.sub_courier import SIGNALS, SubCourier
+from .game import SIGNALS, SubCourier
 
 ACTIONS = frozenset(('power_next', 'station_next', 'deliver', 'swap_request', *SIGNALS))
 
