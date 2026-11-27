@@ -2729,6 +2729,53 @@ class Game:
                 return True
         return False
 
+    def _update_enemy_projectiles(self, now, fire_wall_rects):
+        self._pull_projectiles_to_storms(self.enemy_projectiles)
+        for ep in self.enemy_projectiles[:]:
+            target = self._nearest_player(ep.x, ep.y)
+            ep.update(target_x=target.x, target_y=target.y)
+            if not ep.alive:
+                if getattr(ep, 'bomb', False) and self._explode_enemy_bomb(ep, now):
+                    return True
+                self.enemy_projectiles.remove(ep)
+            elif not getattr(ep, 'unblockable', False) and self._blocked_by_fire_wall(ep.rect(), fire_wall_rects):
+                self.enemy_projectiles.remove(ep)
+            elif not getattr(ep, 'unblockable', False) and self._blocked_by_ice_floor(ep):
+                self.enemy_projectiles.remove(ep)
+            elif not getattr(ep, 'unblockable', False) and self._blocked_by_dart_shield(ep.block_rect(), now):
+                self._spawn_hit_effect(ep.x, ep.y, (140, 255, 150), False)
+                self.enemy_projectiles.remove(ep)
+            elif getattr(ep, 'bomb', False) and self._hit_player(ep.rect()):
+                self.enemy_projectiles.remove(ep)
+                if self._explode_enemy_bomb(ep, now): return True
+            elif (hit_player := self._hit_player(ep.rect())):
+                self.enemy_projectiles.remove(ep)
+                if self._resolve_enemy_shot(ep, hit_player, now):
+                    return True
+        return False
+
+    def _update_fire_walls(self, now):
+        for fw in self.fire_walls[:]:
+            if not self.infinite_mode and not fw.is_expired() and fw.can_damage(now):
+                contact = fw.rect().inflate(0, 4)
+                damage = 0.75 * self._field_damage_mult(getattr(fw, 'owner', None), now)
+                for enemy in self.enemies[:]:
+                    if contact.colliderect(enemy.rect()):
+                        enemy.hit_by('pistol', damage)
+                        self._spawn_hit_effect(*contact.clip(enemy.rect()).center, (255, 105, 35), enemy.is_large, element='fire')
+                        self._play_skill_hit_sound(now)
+                        if enemy.is_killed('pistol'):
+                            self._kill_enemy(enemy)
+                hitbox = next((box for box in self.boss.hitboxes() if box.colliderect(contact)), None) if self.boss else None
+                if hitbox:
+                    self.boss.hit_by('pistol', damage, hit_rect=contact)
+                    if self._settle_boss_if_killed():
+                        return True
+            if fw.is_expired():
+                self.fire_walls.remove(fw)
+                self._finish_skill_effect(getattr(fw, 'owner', None), getattr(fw, 'skill_type', None), now)
+        return False
+
     def _update_playing(self, now):
         if self.desktop_controls:
             # Refresh held keys during catch-up updates without draining queued events.
@@ -2759,28 +2806,8 @@ class Game:
             return
         if now >= self.enemy_freeze_until and self._damage_player_on_contacts(now):
             return
-        self._pull_projectiles_to_storms(self.enemy_projectiles)
-        for ep in self.enemy_projectiles[:]:
-            target = self._nearest_player(ep.x, ep.y)
-            ep.update(target_x=target.x, target_y=target.y)
-            if not ep.alive:
-                if getattr(ep, 'bomb', False) and self._explode_enemy_bomb(ep, now):
-                    return
-                self.enemy_projectiles.remove(ep)
-            elif not getattr(ep, 'unblockable', False) and self._blocked_by_fire_wall(ep.rect(), fire_wall_rects):
-                self.enemy_projectiles.remove(ep)
-            elif not getattr(ep, 'unblockable', False) and self._blocked_by_ice_floor(ep):
-                self.enemy_projectiles.remove(ep)
-            elif not getattr(ep, 'unblockable', False) and self._blocked_by_dart_shield(ep.block_rect(), now):
-                self._spawn_hit_effect(ep.x, ep.y, (140, 255, 150), False)
-                self.enemy_projectiles.remove(ep)
-            elif getattr(ep, 'bomb', False) and self._hit_player(ep.rect()):
-                self.enemy_projectiles.remove(ep)
-                if self._explode_enemy_bomb(ep, now): return
-            elif (hit_player := self._hit_player(ep.rect())):
-                self.enemy_projectiles.remove(ep)
-                if self._resolve_enemy_shot(ep, hit_player, now):
-                    return
+        if self._update_enemy_projectiles(now, fire_wall_rects):
+            return
         for b in self.bullets[:]:
             if now < getattr(b, 'guide_at', 0):
                 continue
@@ -2855,25 +2882,8 @@ class Game:
                         self._play_skill_hit_sound(now)
                         if e.is_killed('pistol'): self._kill_enemy(e)
                         self._remove_skill_projectile(sp, now); break
-        for fw in self.fire_walls[:]:
-            if not self.infinite_mode and not fw.is_expired() and fw.can_damage(now):
-                contact = fw.rect().inflate(0, 4)
-                damage = 0.75 * self._field_damage_mult(getattr(fw, 'owner', None), now)
-                for enemy in self.enemies[:]:
-                    if contact.colliderect(enemy.rect()):
-                        enemy.hit_by('pistol', damage)
-                        self._spawn_hit_effect(*contact.clip(enemy.rect()).center, (255, 105, 35), enemy.is_large, element='fire')
-                        self._play_skill_hit_sound(now)
-                        if enemy.is_killed('pistol'):
-                            self._kill_enemy(enemy)
-                hitbox = next((box for box in self.boss.hitboxes() if box.colliderect(contact)), None) if self.boss else None
-                if hitbox:
-                    self.boss.hit_by('pistol', damage, hit_rect=contact)
-                    if self._settle_boss_if_killed():
-                        return
-            if fw.is_expired():
-                self.fire_walls.remove(fw)
-                self._finish_skill_effect(getattr(fw, 'owner', None), getattr(fw, 'skill_type', None), now)
+        if self._update_fire_walls(now):
+            return
         for ice in self.ice_floors[:]:
             if not self.infinite_mode and getattr(ice, 'owner', None) and now >= ice.owner.skill_active_until.get('ice_floor', now):
                 self.ice_floors.remove(ice)
@@ -3316,28 +3326,8 @@ class Game:
             if self._damage_player_on_contacts(now):
                 return
             self._try_boss_absorb_minions(now)
-        self._pull_projectiles_to_storms(self.enemy_projectiles)
-        for ep in self.enemy_projectiles[:]:
-            target = self._nearest_player(ep.x, ep.y)
-            ep.update(target_x=target.x, target_y=target.y)
-            if not ep.alive:
-                if getattr(ep, 'bomb', False) and self._explode_enemy_bomb(ep, now):
-                    return
-                self.enemy_projectiles.remove(ep)
-            elif not getattr(ep, 'unblockable', False) and self._blocked_by_fire_wall(ep.rect(), fire_wall_rects):
-                self.enemy_projectiles.remove(ep)
-            elif not getattr(ep, 'unblockable', False) and self._blocked_by_ice_floor(ep):
-                self.enemy_projectiles.remove(ep)
-            elif not getattr(ep, 'unblockable', False) and self._blocked_by_dart_shield(ep.block_rect(), now):
-                self._spawn_hit_effect(ep.x, ep.y, (140, 255, 150), False)
-                self.enemy_projectiles.remove(ep)
-            elif getattr(ep, 'bomb', False) and self._hit_player(ep.rect()):
-                self.enemy_projectiles.remove(ep)
-                if self._explode_enemy_bomb(ep, now): return
-            elif (hit_player := self._hit_player(ep.rect())):
-                self.enemy_projectiles.remove(ep)
-                if self._resolve_enemy_shot(ep, hit_player, now):
-                    return
+        if self._update_enemy_projectiles(now, fire_wall_rects):
+            return
         opening_delay_elapsed = now - self.boss.fight_start_time >= config.BOSS_OPENING_DELAY_MS
         if not frozen and self.boss.entered and opening_delay_elapsed:
             self._try_boss_signature(now, opening=self.boss.signature_opening_pending)
@@ -3576,25 +3566,8 @@ class Game:
                 if not (sp.ptype == 'fireball' and sp.piercing): self._remove_skill_projectile(sp, now)
                 if self._settle_boss_if_killed():
                     return
-        for fw in self.fire_walls[:]:
-            if not self.infinite_mode and not fw.is_expired() and fw.can_damage(now):
-                contact = fw.rect().inflate(0, 4)
-                damage = 0.75 * self._field_damage_mult(getattr(fw, 'owner', None), now)
-                for enemy in self.enemies[:]:
-                    if contact.colliderect(enemy.rect()):
-                        enemy.hit_by('pistol', damage)
-                        self._spawn_hit_effect(*contact.clip(enemy.rect()).center, (255, 105, 35), enemy.is_large, element='fire')
-                        self._play_skill_hit_sound(now)
-                        if enemy.is_killed('pistol'):
-                            self._kill_enemy(enemy)
-                hitbox = next((box for box in self.boss.hitboxes() if box.colliderect(contact)), None) if self.boss else None
-                if hitbox:
-                    self.boss.hit_by('pistol', damage, hit_rect=contact)
-                    if self._settle_boss_if_killed():
-                        return
-            if fw.is_expired():
-                self.fire_walls.remove(fw)
-                self._finish_skill_effect(getattr(fw, 'owner', None), getattr(fw, 'skill_type', None), now)
+        if self._update_fire_walls(now):
+            return
         self._update_magnetic_storms(now, include_boss=True)
         if self.state != GameState.BOSS_FIGHT:
             return
