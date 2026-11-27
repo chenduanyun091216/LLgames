@@ -24,12 +24,8 @@ ART = 'modes/deep_dive/'
 
 @lru_cache(maxsize=2)
 def background(key, size, variant):
-    stem = 'backgrounds/' + key
-    for suffix in ('.jpg', '.png'):
-        art = cover_image_asset(stem + suffix, size, variant=variant)
-        if art is not None:
-            break
-    else:
+    art = cover_image_asset('backgrounds/' + key, size, variant=variant)
+    if art is None:
         return None
     tinted = art.convert()
     tinted.fill((120, 158, 177), special_flags=pygame.BLEND_RGB_MULT)

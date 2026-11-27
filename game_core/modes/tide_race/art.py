@@ -26,10 +26,7 @@ def stage_art(track_id, background, size, variant):
     width, height = size
     sky = cover_image_asset(f'modes/tide_race/{track_id}.png', (width, round(height*.59)), variant=variant)
     water_height = height-round(height*312/540)
-    stem = f'backgrounds/{background}'
-    art = cover_image_asset(stem+'.jpg', (width, water_height), variant=variant)
-    if art is None:
-        art = cover_image_asset(stem+'.png', (width, water_height), variant=variant)
+    art = cover_image_asset(f'backgrounds/{background}', (width, water_height), variant=variant)
     water = None
     if art is not None:
         art = art.convert_alpha()

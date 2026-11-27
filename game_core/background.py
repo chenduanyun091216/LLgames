@@ -5,7 +5,7 @@ import random, math
 from functools import lru_cache
 import pygame
 from . import config
-from .asset_loader import cover_image_asset, image_asset, image_variant, scale_surface_cached
+from .asset_loader import cover_image_asset, image_asset, image_variant
 from .config import (
     OCEAN_BLUE, SAND_COLOR, SAND_DARK, BEACH_HEIGHT,
     OCEAN_SURFACE, OCEAN_MID, OCEAN_DEEP,
@@ -44,40 +44,33 @@ def _draw_water_ripple(surf, y_base, amplitude, color, alpha=80, frequency=0.02)
 @lru_cache(maxsize=4)
 def background_art(level, size):
     for stem in (f'bg{level}', 'background'):
-        for suffix in ('jpg', 'png'):
-            image = cover_image_asset(f'backgrounds/{stem}.{suffix}', size)
-            if image is not None:
-                fade = pygame.Surface(size, pygame.SRCALPHA)
-                fade.fill((20, 39, 48, 76))
-                image.blit(fade, (0, 0))
-                return image.convert()
+        image = cover_image_asset(f'backgrounds/{stem}', size)
+        if image is not None:
+            fade = pygame.Surface(size, pygame.SRCALPHA)
+            fade.fill((20, 39, 48, 76))
+            image.blit(fade, (0, 0))
+            return image.convert()
     return None
 
 
 @lru_cache(maxsize=4)
 def trench_boss_art(size):
     layout = 'wide' if size[0] >= size[1] else 'portrait'
-    for suffix in ('jpg', 'png'):
-        art = image_asset(f'backgrounds/trench-boss-{layout}.{suffix}')
-        if art is not None:
-            # The painted openings and their gameplay anchors both use viewport fractions.
-            art = scale_surface_cached(art, size)
-            return art.convert(32) if suffix == 'jpg' else art
-    return None
+    # The painted openings and their gameplay anchors both use viewport fractions.
+    art = image_asset(f'backgrounds/trench-boss-{layout}', size)
+    return art.convert(32) if art is not None else None
 
 
 @lru_cache(maxsize=3)
 def load_panorama(level, size, variant):
-    for suffix in ('jpg', 'png'):
-        panorama = cover_image_asset(f'backgrounds/bg{level}.{suffix}', size, panorama=True, variant=variant)
-        if panorama is not None:
-            width, height = panorama.get_size()
-            fade = pygame.Surface((width, min(128, height)), pygame.SRCALPHA)
-            fade.fill((20, 39, 48, 76))
-            for y in range(0, height, fade.get_height()):
-                panorama.blit(fade, (0, y))
-            return panorama
-    return None
+    panorama = cover_image_asset(f'backgrounds/bg{level}', size, panorama=True, variant=variant)
+    if panorama is not None:
+        width, height = panorama.get_size()
+        fade = pygame.Surface((width, min(128, height)), pygame.SRCALPHA)
+        fade.fill((20, 39, 48, 76))
+        for y in range(0, height, fade.get_height()):
+            panorama.blit(fade, (0, y))
+    return panorama
 
 
 def _background_panorama(level, size):

@@ -181,7 +181,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     except Exception:
         pass
     browser_window = getattr(platform, 'window', None)
-    asset_loader.pc_4k_assets = False
+    asset_loader.select_pc_image_pack(False)
     viewport = None
     presenter = None
     hide_startup = browser_window is None and pygame.display.get_driver() == 'windows'
@@ -221,6 +221,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
         native_view = config.VIEW_SIZE
 
     from .game import Game, GameState
+    from .animation import clear_sprite_cache
     from .asset_loader import image_asset
     from .background import background_art, clear_background_cache, make_background
     from .bosses.skills import SKILL_IMAGES
@@ -373,7 +374,8 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             # Keep window input in display pixels while drawing into the selected pixel budget.
             config.VIEW_SIZE = _desktop_render_size(native_view, quality)
             if quality_changed:
-                asset_loader.pc_4k_assets = quality == 4
+                asset_loader.select_pc_image_pack(quality == 4)
+                clear_sprite_cache()
                 clear_background_cache()
                 game.title_image = image_asset('ui/title.png')
                 warmed_background = None

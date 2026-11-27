@@ -103,6 +103,12 @@ def _visible_height_ratio(sprite):
     return sprite.get_bounding_rect(min_alpha=33).height / sprite.get_height()
 
 
+def clear_sprite_cache():
+    square_frame.cache_clear()
+    _visible_height_ratio.cache_clear()
+    _body_pose.cache_clear()
+
+
 def boss_action_size(sprite, idle, size):
     """Compensate for frame padding while limiting changes from pose to pose."""
     visible = _visible_height_ratio(sprite)

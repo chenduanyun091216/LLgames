@@ -21,8 +21,7 @@ CARGO_ART = {'jelly': 'enemies/enemy_trench_jelly.png', 'calf': 'bosses/boss_anc
 
 @lru_cache(maxsize=2)
 def ocean(name, size, variant):
-    return cover_image_asset(f'backgrounds/{name}.jpg', size, variant=variant) or cover_image_asset(
-        f'backgrounds/{name}.png', size, variant=variant)
+    return cover_image_asset(f'backgrounds/{name}', size, variant=variant)
 
 
 @lru_cache(maxsize=32)

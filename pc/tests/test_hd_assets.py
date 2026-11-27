@@ -14,7 +14,7 @@ from game_core.render import RenderSurface
 
 
 class DesktopHDAssetsTests(unittest.TestCase):
-    def test_4k_uses_shared_art_for_effects_with_bad_transparent_edges(self):
+    def test_4k_pack_overrides_both_effects_and_missing_files_fall_back(self):
         effects = ('effects/lightning_reactor.png', 'bosses/mecha_lizard/effects/mecha_emp_ring.png')
         clean = 'ui/coin.png'
         with TemporaryDirectory() as folder:
@@ -28,11 +28,53 @@ class DesktopHDAssetsTests(unittest.TestCase):
             for name in effects:
                 with self.subTest(name=name):
                     self.assertEqual(Path(asset_loader._image_path(directory, name, 'images_lg')),
-                                     assets / 'images' / name)
+                                     assets / 'images_lg' / name)
                     self.assertEqual(Path(asset_loader._image_path(directory, name, 'images-hd')),
                                      assets / 'images-hd' / name)
             self.assertEqual(Path(asset_loader._image_path(directory, clean, 'images_lg')),
                              assets / 'images_lg' / clean)
+            (assets / 'images_lg' / clean).unlink()
+            asset_loader._image_path.cache_clear()
+            self.assertEqual(Path(asset_loader._image_path(directory, clean, 'images_lg')),
+                             assets / 'images' / clean)
+
+    def test_pc_image_packs_have_identical_relative_paths(self):
+        standard = Path(asset_loader.ASSET_DIR)
+        large = standard.with_name('images_lg')
+        images = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'}
+        def paths(root):
+            return {p.relative_to(root).as_posix() for p in root.rglob('*')
+                    if p.is_file() and p.suffix.lower() in images}
+
+        expected = paths(standard)
+        self.assertTrue(expected)
+        self.assertEqual(paths(large), expected)
+        for name in expected:
+            path = asset_loader._image_path(str(standard), name, 'images_lg')
+            self.assertIsNotNone(path, name)
+            self.assertEqual(Path(path), large / name)
+
+    def test_background_prefers_the_formats_of_the_selected_pack(self):
+        with TemporaryDirectory() as folder:
+            assets = Path(folder)
+            for variant in ('images', 'images_lg'):
+                background = assets / variant / 'backgrounds'
+                background.mkdir(parents=True)
+                for extension in ('jpg', 'png'):
+                    (background / f'bg1.{extension}').touch()
+            directory = str(assets / 'images')
+            name = 'backgrounds/bg1'
+            self.assertEqual(Path(asset_loader._image_path(directory, name, '')),
+                             assets / 'images/backgrounds/bg1.png')
+            large = assets / 'images_lg/backgrounds'
+            self.assertEqual(Path(asset_loader._image_path(directory, name, 'images_lg')), large / 'bg1.jpg')
+            (large / 'bg1.jpg').unlink()
+            asset_loader._image_path.cache_clear()
+            self.assertEqual(Path(asset_loader._image_path(directory, name, 'images_lg')), large / 'bg1.png')
+            (large / 'bg1.png').unlink()
+            asset_loader._image_path.cache_clear()
+            self.assertEqual(Path(asset_loader._image_path(directory, name, 'images_lg')),
+                             assets / 'images/backgrounds/bg1.png')
 
     def test_4k_campaign_reuses_panorama_for_logical_background(self):
         from game_core import background
@@ -56,7 +98,7 @@ class DesktopHDAssetsTests(unittest.TestCase):
             self.assertEqual(game._load_bg().get_size(), config.SCR.get_size())
             self.assertEqual(game.scrolling_background(size).get_size(), size)
 
-        load.assert_called_once_with('backgrounds/bg1.jpg', size, panorama=True, variant='images_lg')
+        load.assert_called_once_with('backgrounds/bg1', size, panorama=True, variant='images_lg')
 
     def test_native_pause_selects_4k_and_preserves_choice_across_runs(self):
         from game_core.game import Game, GameState

@@ -20,12 +20,8 @@ DECK_COLORS = (((98,61,45),(189,133,78)), ((49,68,82),(162,182,173)),
 
 @lru_cache(maxsize=2)
 def backdrop(stage,size,variant):
-    stem = 'backgrounds/' + BACKDROPS[stage]
-    for ext in ('jpg','png'):
-        art = cover_image_asset(stem+'.'+ext,size,variant=variant)
-        if art is not None:
-            return art.convert()
-    return None
+    art = cover_image_asset('backgrounds/' + BACKDROPS[stage], size, variant=variant)
+    return art.convert() if art is not None else None
 
 
 @lru_cache(maxsize=128)

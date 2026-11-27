@@ -3,6 +3,7 @@
 按画质读取对应的图片目录，缺图时回退到 assets/images。
 """
 import os
+import sys
 from collections import OrderedDict
 from functools import lru_cache
 
@@ -18,17 +19,23 @@ PC_4K_IMAGE_CACHE_LIMIT = 512 * 1024 ** 2
 SCALE_CACHE_LIMIT = 48 * 1024 ** 2
 _SCALED_CACHE = OrderedDict()
 _scaled_cache_bytes = 0
-_PC_4K_SHARED_ART = frozenset({
-    # These redraws have a visible matte around the light effects.
-    'effects/lightning_reactor.png',
-    'bosses/mecha_lizard/effects/mecha_emp_ring.png',
-})
+_JPEG_FIRST = ('jpg', 'png')
+_PNG_FIRST = ('png', 'jpg')
+_BROWSER = sys.platform in ('emscripten', 'wasi')
 
 
 def image_variant():
     if pc_4k_assets:
         return 'images_lg'
     return 'images-hd' if web_hd_assets else ''
+
+
+def select_pc_image_pack(use_4k):
+    global pc_4k_assets, _scaled_cache_bytes
+    pc_4k_assets = use_4k
+    _image_path.cache_clear()
+    _SCALED_CACHE.clear()
+    _scaled_cache_bytes = 0
 
 
 def _player_art_dir(name):
@@ -52,6 +59,21 @@ def sprite_sheet_path(name):
 
 @lru_cache(maxsize=256)
 def _image_path(directory, name, variant):
+    if name.startswith('backgrounds/') and '.' not in name:
+        if variant == 'images_lg':
+            # An old 4K pack may have just the PNG. Try both formats in the
+            # selected pack before consulting the standard pack.
+            for suffix in _JPEG_FIRST:
+                alternate = os.path.join(os.path.dirname(directory), variant, f'{name}.{suffix}')
+                if os.path.isfile(alternate):
+                    return alternate
+            variant = ''
+        suffixes = _JPEG_FIRST if variant or _BROWSER else _PNG_FIRST
+        for suffix in suffixes:
+            path = _image_path(directory, f'{name}.{suffix}', variant)
+            if path is not None:
+                return path
+        return None
     # Snapshots carry the original player and boss sprite names as identifiers.
     category, _, filename = name.partition('/')
     if '/' not in filename and filename.endswith('.png'):
@@ -60,7 +82,7 @@ def _image_path(directory, name, variant):
             name = f'{_player_art_dir(key)}/{filename}'
         elif category == 'bosses':
             name = f'bosses/{key.removeprefix("boss_")}/{filename}'
-    if variant and (variant != 'images_lg' or name not in _PC_4K_SHARED_ART):
+    if variant:
         alternate = os.path.join(os.path.dirname(directory), variant, name)
         if os.path.isfile(alternate):
             return alternate
