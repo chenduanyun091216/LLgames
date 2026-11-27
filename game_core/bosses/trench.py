@@ -5,12 +5,12 @@ import random
 
 import pygame
 
-from . import config
-from .abyss_bosses import AbyssBoss, AbyssProjectile, _blit
-from .asset_loader import image_asset, scale_surface_cached
-from .entities import BossProjectile
-from .render import Draw, RenderSurface, blit_effect, effect_layer, scaled_surface
-from .visuals import draw_glow
+from .. import config
+from .abyss import AbyssBoss, AbyssProjectile, _blit
+from ..asset_loader import image_asset, scale_surface_cached
+from ..entities import BossProjectile
+from ..render import Draw, RenderSurface, blit_effect, effect_layer, scaled_surface
+from ..visuals import draw_glow
 
 
 def wave_key(index):

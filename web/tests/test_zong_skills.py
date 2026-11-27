@@ -10,7 +10,7 @@ from game_core import config
 from game_core.entities import Enemy
 from game_core.game import Game
 from game_core.render import RenderSurface
-from game_core.special_bosses import ZongBoss, ZongReflectBullet
+from game_core.bosses.special import ZongBoss, ZongReflectBullet
 
 
 class ZongSkillsTests(unittest.TestCase):
@@ -76,7 +76,7 @@ class ZongSkillsTests(unittest.TestCase):
                 boss.next_fusion_time = 10000
                 boss.fusion_warning_mode = 'rage'
                 with patch('game_core.config.game_ticks', return_value=10000), \
-                        patch('game_core.special_bosses.random.random', return_value=0):
+                        patch('game_core.bosses.special.random.random', return_value=0):
                     boss.update()
                 self.assertEqual(boss.snow_until, 10000 + duration)
 
@@ -159,7 +159,7 @@ class ZongSkillsTests(unittest.TestCase):
         self.assertNotEqual(boss.x, start_x)
 
     def test_crescent_moves_and_rotates_at_arbitrary_angle(self):
-        from game_core.special_bosses import CrescentWave
+        from game_core.bosses.special import CrescentWave
         shot = CrescentWave(200, 200, 70, angle=90)
         before = shot.rect()
         frames = []

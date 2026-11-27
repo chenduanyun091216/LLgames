@@ -8,7 +8,7 @@ os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 import pygame
 from game_core import config
 from game_core.game import Game, GameState
-from game_core.orochi import OrochiBoss, OrochiSideOrb
+from game_core.bosses.orochi import OrochiBoss, OrochiSideOrb
 
 
 class OrochiTests(unittest.TestCase):
@@ -61,7 +61,7 @@ class OrochiTests(unittest.TestCase):
                 self.boss.y, self.boss.entered = 60, True
                 self.tick(interval - 1)
                 self.assertIsNone(self.boss.side_head)
-                with patch('game_core.orochi.random.choice', side_effect=(-1, 1)) as choose:
+                with patch('game_core.bosses.orochi.random.choice', side_effect=(-1, 1)) as choose:
                     for start, side in ((interval, -1), (interval * 2, 1)):
                         self.tick(start)
                         self.assertEqual(self.boss.side_head, side)
@@ -110,7 +110,7 @@ class OrochiTests(unittest.TestCase):
         self.assertEqual([round(x) for x, y in positions], [round(self.boss._lane_x(i)) for i in range(8)])
         self.assertEqual(len({y for x, y in positions}), 1)
         self.assertGreater(self.boss._snake_rect(*positions[0]).w, 34)
-        with patch('game_core.orochi.random.choice', return_value=3):
+        with patch('game_core.bosses.orochi.random.choice', return_value=3):
             self.tick(1000)
         self.tick(1100)
         self.assertGreater(self.boss.split_positions()[3][1], positions[3][1])
@@ -118,7 +118,7 @@ class OrochiTests(unittest.TestCase):
 
     def test_diving_head_exits_screen_before_returning_to_row(self):
         self.start('split')
-        with patch('game_core.orochi.random.choice', return_value=3):
+        with patch('game_core.bosses.orochi.random.choice', return_value=3):
             self.tick(700)
         crossed_bottom = False
         for age in range(800, 2000, 100):

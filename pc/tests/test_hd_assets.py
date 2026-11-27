@@ -139,7 +139,7 @@ class DesktopHDAssetsTests(unittest.TestCase):
         self.assertTrue(all(box.bottom <= rect.top for rect in game._mobile_menu_rects().values()))
 
     def test_orochi_idle_art_has_headroom_at_1440p(self):
-        from game_core.orochi import OrochiBoss
+        from game_core.bosses.orochi import OrochiBoss
 
         pygame.init()
         self.addCleanup(pygame.quit)
@@ -174,7 +174,7 @@ class DesktopHDAssetsTests(unittest.TestCase):
 
     def test_boss_entrance_draws_from_full_resolution_art_at_4k(self):
         from game_core import entities
-        from game_core.special_bosses import NiuBoss
+        from game_core.bosses.special import NiuBoss
 
         pygame.init()
         self.addCleanup(pygame.quit)

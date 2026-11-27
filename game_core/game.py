@@ -35,12 +35,12 @@ from .entities import (
     MagneticStorm, RadiationLaser, Lightning, Boss, BossProjectile,
     SpinningDarts, DragonFireball, draw_ice_status,
 )
-from .boss_skills import BOSS_COLORS, CRAB_BUBBLE_BURST_MS, CRAB_BUBBLE_COLORS, BossSignature, SIGNATURES, circle_hits_rect
-from .orochi import OrochiBoss, OrochiSideOrb
-from .abyss_bosses import AbyssProjectile, MechaLizardBoss, AncientWhaleBoss
-from .trench import (ShieldfishBoss, TrenchBolt, TrenchSpire, cannon_shots, draw_cannon_charge,
+from .bosses.skills import BOSS_COLORS, CRAB_BUBBLE_BURST_MS, CRAB_BUBBLE_COLORS, BossSignature, SIGNATURES, circle_hits_rect
+from .bosses.orochi import OrochiBoss, OrochiSideOrb
+from .bosses.abyss import AbyssProjectile, MechaLizardBoss, AncientWhaleBoss
+from .bosses.trench import (ShieldfishBoss, TrenchBolt, TrenchSpire, cannon_shots, draw_cannon_charge,
                      enemy_shots as trench_enemy_shots, wave_key as trench_wave_key)
-from .special_bosses import CrescentWave, NiuBoss, NiuShieldShard, ReturningAxe, ZongBomb, ZongBoss, ZongReflectBullet
+from .bosses.special import CrescentWave, NiuBoss, NiuShieldShard, ReturningAxe, ZongBomb, ZongBoss, ZongReflectBullet
 from .character_fields import delay_boss_actions, draw_air_wave, draw_player_fields, is_flying_enemy_shot
 
 class GameState:

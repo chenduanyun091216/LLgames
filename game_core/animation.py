@@ -5,7 +5,7 @@ import pygame
 
 from .asset_loader import image_asset
 from .config import CHARACTER_DEFS
-from .boss_skills import BITE_REPEAT_MS, CHASE_MS, CLAW_DELAY_MS, LASH_MS, TRIDENT_INTERVAL_MS
+from .bosses.skills import BITE_REPEAT_MS, CHASE_MS, CLAW_DELAY_MS, LASH_MS, TRIDENT_INTERVAL_MS
 
 DOWNWARD_LASER_POSES = {
     'boss_crab': (0, .50, .57),

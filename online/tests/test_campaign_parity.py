@@ -137,7 +137,7 @@ class CampaignParityTests(unittest.TestCase):
             view.draw()
 
     def test_each_new_skill_matches_shared_attack_and_json_render(self):
-        from game_core.abyss_bosses import AbyssProjectile
+        from game_core.bosses.abyss import AbyssProjectile
         for orientation, size in WORLD_SIZES.items():
             for difficulty in ('easy', 'medium', 'hard'):
                 for level in (9, 10):
@@ -239,7 +239,7 @@ class CampaignParityTests(unittest.TestCase):
         self.assertEqual(game.players[0].y, config.GAME_AREA_BOTTOM - 14)
 
     def test_new_projectile_damage_matches_single_and_hits_each_player_once(self):
-        from game_core.abyss_bosses import AbyssProjectile, EFFECT_ASSETS, RAIL_EXTEND_MS, RINGS, LANES
+        from game_core.bosses.abyss import AbyssProjectile, EFFECT_ASSETS, RAIL_EXTEND_MS, RINGS, LANES
         for difficulty in ('easy', 'medium', 'hard'):
             for skill in EFFECT_ASSETS:
                 with self.subTest(difficulty=difficulty, skill=skill):
@@ -296,7 +296,7 @@ class CampaignParityTests(unittest.TestCase):
                                      (850, 650, 550)[game._campaign_tier()])
 
     def test_precise_projectile_selection_excludes_dead_hit_and_invincible_teammate(self):
-        from game_core.abyss_bosses import AbyssProjectile, RAIL_EXTEND_MS
+        from game_core.bosses.abyss import AbyssProjectile, RAIL_EXTEND_MS
         game = OnlineGame()
         config.campaign_time_ms = 1000
         p1, p2 = game.all_players

@@ -9,7 +9,7 @@ os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 import pygame
 
 from game_core import config
-from game_core.abyss_bosses import (AbyssProjectile, AncientWhaleBoss,
+from game_core.bosses.abyss import (AbyssProjectile, AncientWhaleBoss,
                                     MechaLizardBoss, ABYSS_PROJECTILE_FIELDS,
                                     RAIL_EXTEND_MS, RAIL_GAP_MS, RAIL_LASH_MS)
 from game_core.render import RenderSurface
@@ -101,7 +101,7 @@ class AbyssBossTests(unittest.TestCase):
         surface = pygame.Surface((1, 1))
         for skill, (_, period) in boss.ANIMATION.items():
             with self.subTest(skill=skill), patch.object(boss, '_draw_suction'), \
-                    patch('game_core.abyss_bosses._blit') as blit:
+                    patch('game_core.bosses.abyss._blit') as blit:
                 boss.current_skill = skill
                 frames = set()
                 for frame in range(8):
@@ -309,9 +309,9 @@ class AbyssBossTests(unittest.TestCase):
         surface = pygame.Surface((960, 720), pygame.SRCALPHA)
         boss = self.boss(MechaLizardBoss)
         with patch.object(config, 'game_ticks', return_value=1000), \
-                patch('game_core.abyss_bosses.Draw.line') as line, \
-                patch('game_core.abyss_bosses.Draw.lines') as lines, \
-                patch('game_core.abyss_bosses.Draw.rect') as rect:
+                patch('game_core.bosses.abyss.Draw.line') as line, \
+                patch('game_core.bosses.abyss.Draw.lines') as lines, \
+                patch('game_core.bosses.abyss.Draw.rect') as rect:
             for skill in boss.SKILLS:
                 for shot in boss._skill_shots(skill, 480, 600):
                     shot.draw(surface)
@@ -557,7 +557,7 @@ class AbyssBossTests(unittest.TestCase):
 
     def test_missile_png_preserves_aspect_and_nose_anchor(self):
         from game_core.asset_loader import image_asset
-        from game_core.abyss_bosses import EFFECT_ASSETS
+        from game_core.bosses.abyss import EFFECT_ASSETS
         image = image_asset(EFFECT_ASSETS['guided_missile'])
         if image is None:
             self.skipTest('Final PNG assets unavailable in this checkout')
@@ -574,8 +574,8 @@ class AbyssBossTests(unittest.TestCase):
         pixels = pygame.Surface((640, 640), pygame.SRCALPHA)
         target = RenderSurface(pixels, (160, 160), pixels.get_size(), (0, 0))
         with patch.object(config, 'game_ticks', return_value=1000) as clock, \
-                patch('game_core.abyss_bosses.image_asset', return_value=art), \
-                patch('game_core.abyss_bosses._blit') as blit, \
+                patch('game_core.bosses.abyss.image_asset', return_value=art), \
+                patch('game_core.bosses.abyss._blit') as blit, \
                 patch.object(pygame.transform, 'rotate', wraps=pygame.transform.rotate) as rotate:
             shot = AbyssProjectile('guided_missile', 80, 100, scale=.5, warning_ms=180)
             shot.missile_pass = 2
@@ -604,7 +604,7 @@ class AbyssBossTests(unittest.TestCase):
         pixels = pygame.Surface((640, 640), pygame.SRCALPHA)
         target = RenderSurface(pixels, (160, 160), pixels.get_size(), (0, 0))
         with patch.object(config, 'game_ticks', return_value=1000), \
-                patch('game_core.abyss_bosses.image_asset', return_value=art), \
+                patch('game_core.bosses.abyss.image_asset', return_value=art), \
                 patch.object(target, 'blit_pixels') as blit, \
                 patch.object(pygame.transform, 'rotate', wraps=pygame.transform.rotate) as rotate:
             for x in (70, 100):

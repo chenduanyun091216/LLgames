@@ -7,8 +7,8 @@ from unittest.mock import patch
 import pygame
 from game_core import config, entities as E
 from game_core.game import Game
-from game_core.boss_skills import BossSignature
-from game_core import special_bosses as S, orochi as O
+from game_core.bosses.skills import BossSignature
+from game_core.bosses import special as S, orochi as O
 from online.adapters.snapshot import encode_world
 from online.adapters.presentation import Presentation
 from online.shared.world import configure_world

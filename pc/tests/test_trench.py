@@ -8,7 +8,7 @@ import pygame
 from game_core import animation, asset_loader, config, sprites
 from game_core.game import Game, GameState
 from game_core.render import RenderSurface
-from game_core.trench import (ShieldfishBoss, TrenchBolt, TrenchSpire, _pose,
+from game_core.bosses.trench import (ShieldfishBoss, TrenchBolt, TrenchSpire, _pose,
                               cannon_muzzle, cannon_shots, draw_cannon_charge, enemy_shots)
 from online.adapters.core_adapter import OnlineGame
 from online.adapters.presentation import Presentation

@@ -5,10 +5,10 @@ from functools import lru_cache
 import pygame
 
 from . import config
-from .abyss_bosses import AbyssProjectile
+from .bosses.abyss import AbyssProjectile
 from .asset_loader import image_asset
 from .render import Draw, RenderSurface, blit_effect, effect_layer
-from .special_bosses import NiuShieldShard, ReturningAxe
+from .bosses.special import NiuShieldShard, ReturningAxe
 from .visuals import panel_surface
 
 

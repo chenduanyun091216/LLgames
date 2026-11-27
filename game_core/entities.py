@@ -9,7 +9,7 @@ import pygame
 from .render import Draw, RenderSurface, blit_effect, effect_layer, scale_rect, scaled_surface
 from . import config
 from .visuals import blit_label, draw_electric_arc, draw_glow, draw_missile_trail
-from .boss_skills import BOSS_COLORS, DRAGON_FIREBALL_IMAGE, SIGNATURES, draw_bubble_crab
+from .bosses.skills import BOSS_COLORS, DRAGON_FIREBALL_IMAGE, SIGNATURES, draw_bubble_crab
 from .asset_loader import image_asset, image_asset_supersampled, scale_surface_cached
 from . import animation
 from .sounds import play_sound

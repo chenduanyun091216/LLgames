@@ -8,12 +8,12 @@ os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 import pygame
 
 from game_core import config
-from game_core.abyss_bosses import AbyssProjectile
+from game_core.bosses.abyss import AbyssProjectile
 from game_core.character_fields import draw_air_wave, draw_player_fields
 from game_core.entities import BossProjectile, Enemy, SkillProjectile
 from game_core.game import Game
 from game_core.render import RenderSurface
-from game_core.trench import TrenchSpire
+from game_core.bosses.trench import TrenchSpire
 
 
 class CharacterUpgradeTests(unittest.TestCase):

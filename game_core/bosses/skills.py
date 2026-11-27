@@ -4,11 +4,11 @@ from functools import lru_cache
 
 import pygame
 
-from . import config
-from .asset_loader import image_asset, scale_surface_cached
-from .render import Draw, RenderSurface, blit_effect, effect_layer
-from .sprites import blit_lit_sprite
-from .visuals import draw_glow
+from .. import config
+from ..asset_loader import image_asset, scale_surface_cached
+from ..render import Draw, RenderSurface, blit_effect, effect_layer
+from ..sprites import blit_lit_sprite
+from ..visuals import draw_glow
 
 
 CLAW_DROP_MS = 990

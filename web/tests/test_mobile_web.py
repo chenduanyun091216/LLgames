@@ -16,7 +16,7 @@ from game_core.game import Game, GameState
 from game_core.entities import Bullet, Enemy, GiftBox, SkillProjectile
 from game_core.entities import MagneticStorm, RadiationLaser, SpinningDarts
 from game_core.render import RenderSurface
-from game_core.special_bosses import ReturningAxe
+from game_core.bosses.special import ReturningAxe
 from game_core import sounds
 
 
@@ -517,7 +517,7 @@ class MobileWebTests(unittest.TestCase):
         with patch('pygame.time.get_ticks', return_value=1000), patch('game_core.entities.random.randint', return_value=7000):
             niu.update()
         self.assertEqual(niu.next_death_laser_time, 0)
-        with patch('game_core.special_bosses.random.choice', return_value='axes'):
+        with patch('game_core.bosses.special.random.choice', return_value='axes'):
             game._add_boss_projectiles(niu.attack(1000, game.player.x))
         self.assertEqual([projectile.damage for projectile in game.boss_projectiles], [1, 1])
         game.boss = None
@@ -779,7 +779,7 @@ class MobileWebTests(unittest.TestCase):
         boss = game.boss
         now = 4000
         boss.y = 60
-        with patch('game_core.special_bosses.random.choice', return_value='slam'), \
+        with patch('game_core.bosses.special.random.choice', return_value='slam'), \
                 patch.object(config, 'game_ticks', return_value=now):
             shots = boss.attack(now, game.player.x)
         self.assertEqual(shots, [])
@@ -824,7 +824,7 @@ class MobileWebTests(unittest.TestCase):
                 boss.y = 60
                 game.player.x = config.SCREEN_WIDTH // 2
                 game.player.y = game.player.bottom_limit()
-                with patch('game_core.special_bosses.random.choice', return_value='axes'):
+                with patch('game_core.bosses.special.random.choice', return_value='axes'):
                     axes = boss.attack(1000, game.player.x)
                 for axe in axes:
                     with patch.object(config, 'game_ticks', return_value=axe.spawn_time + axe.OUTBOUND_MS - 1):
@@ -2087,12 +2087,12 @@ class MobileWebTests(unittest.TestCase):
                     boss.attack_interval = 20000
                     game.last_spawn_time = 4000
                     with patch.object(boss, 'update'), patch.object(game, '_maybe_spawn_gift'), \
-                            patch('game_core.special_bosses.random.choice', return_value=skill), \
+                            patch('game_core.bosses.special.random.choice', return_value=skill), \
                             patch.object(config, 'game_ticks', return_value=3999):
                         game._update_boss_fight(3999)
                         self.assertIsNone(boss.last_pattern)
                     with patch.object(boss, 'update'), patch.object(game, '_maybe_spawn_gift'), \
-                            patch('game_core.special_bosses.random.choice', return_value=skill), \
+                            patch('game_core.bosses.special.random.choice', return_value=skill), \
                             patch.object(config, 'game_ticks', return_value=4000):
                         game._update_boss_fight(4000)
                     self.assertEqual(boss.last_pattern, skill)
@@ -2219,7 +2219,7 @@ class MobileWebTests(unittest.TestCase):
         self.assertEqual(boss.next_signature_time, 19000)
 
     def test_abyss_upward_bite_faces_up(self):
-        from game_core.boss_skills import BossSignature, BITE_REPEAT_MS
+        from game_core.bosses.skills import BossSignature, BITE_REPEAT_MS
         game = self.game
         game._start_game('easy', 6)
         game._trigger_boss()
@@ -2227,12 +2227,12 @@ class MobileWebTests(unittest.TestCase):
         surface = pygame.Surface((480, 850), pygame.SRCALPHA)
         for age, angle in ((100, 0), (BITE_REPEAT_MS + 100, 180)):
             signature.move(game.boss, 3000 + age, game.player)
-            with patch('game_core.boss_skills.blit_lit_sprite') as blit:
+            with patch('game_core.bosses.skills.blit_lit_sprite') as blit:
                 self.assertTrue(signature.draw_bite(surface, game.boss))
                 self.assertEqual(blit.call_args.kwargs['angle'], angle)
 
     def test_animated_boss_signatures_exclude_bosses_with_custom_skills(self):
-        from game_core.boss_skills import SIGNATURES
+        from game_core.bosses.skills import SIGNATURES
 
         game = self.game
         for size in ((844, 390), (390, 844)):
@@ -2262,7 +2262,7 @@ class MobileWebTests(unittest.TestCase):
                     self.assertIsNone(boss.signature)
 
     def test_tridents_use_distinct_transparent_sprites(self):
-        from game_core.boss_skills import _trident_image
+        from game_core.bosses.skills import _trident_image
 
         gold, red = (_trident_image(color) for color in (False, True))
         for sprite in (gold, red):
@@ -2272,7 +2272,7 @@ class MobileWebTests(unittest.TestCase):
         self.assertNotEqual(pygame.image.tostring(gold, 'RGBA'), pygame.image.tostring(red, 'RGBA'))
 
     def test_claws_damage_at_their_visible_impact(self):
-        from game_core.boss_skills import BossSignature
+        from game_core.bosses.skills import BossSignature
 
         game = self.game
         game._start_game('medium')
@@ -2292,7 +2292,7 @@ class MobileWebTests(unittest.TestCase):
                     self.assertGreater(attack._claws(990)[0][1] - 145, config.SCREEN_HEIGHT)
 
     def test_lobster_claws_drop_left_then_right(self):
-        from game_core.boss_skills import BossSignature
+        from game_core.bosses.skills import BossSignature
 
         game = self.game
         game._start_game('medium')
@@ -2311,7 +2311,7 @@ class MobileWebTests(unittest.TestCase):
         self.assertGreater(attack.end_at, attack.impact_at + 1230)
 
     def test_lobster_claw_arm_hits_during_drop(self):
-        from game_core.boss_skills import BossSignature
+        from game_core.bosses.skills import BossSignature
 
         game = self.game
         game._start_game('medium')
@@ -2348,7 +2348,7 @@ class MobileWebTests(unittest.TestCase):
         self.assertEqual(len(game.enemies), 2)
 
     def test_crab_bubbles_release_two_matching_chasers_once(self):
-        from game_core.boss_skills import CRAB_BUBBLE_COLORS
+        from game_core.bosses.skills import CRAB_BUBBLE_COLORS
 
         game = self.game
         game._start_game('medium')
@@ -2378,7 +2378,7 @@ class MobileWebTests(unittest.TestCase):
         self.assertEqual(len(game.enemies), 1)
 
     def test_shark_throws_three_tridents_at_the_players_current_lane(self):
-        from game_core.boss_skills import BossSignature
+        from game_core.bosses.skills import BossSignature
 
         game = self.game
         game._start_game('medium')
@@ -2400,7 +2400,7 @@ class MobileWebTests(unittest.TestCase):
         self.assertEqual(len(attack._tridents(660)), 3)
 
     def test_shark_trident_shaft_can_hit_once(self):
-        from game_core.boss_skills import BossSignature
+        from game_core.bosses.skills import BossSignature
 
         game = self.game
         game._start_game('medium')
@@ -2438,7 +2438,7 @@ class MobileWebTests(unittest.TestCase):
             self.assertTrue(shot.bomb)
 
     def test_octopus_lash_hits_between_tentacle_joints(self):
-        from game_core.boss_skills import BossSignature
+        from game_core.bosses.skills import BossSignature
 
         game = self.game
         game._start_game('medium')
@@ -2452,7 +2452,7 @@ class MobileWebTests(unittest.TestCase):
         self.assertFalse(attack.hit(boss, target, 1300))
 
     def test_octopus_lashes_three_times_and_abyss_bite_is_lethal(self):
-        from game_core.boss_skills import BossSignature, LASH_MS
+        from game_core.bosses.skills import BossSignature, LASH_MS
 
         game = self.game
         game._start_game('medium')
@@ -2506,7 +2506,7 @@ class MobileWebTests(unittest.TestCase):
             damage.assert_not_called()
 
     def test_abyss_dive_starts_at_current_position_and_moves_toward_target(self):
-        from game_core.boss_skills import BossSignature, CHASE_MS
+        from game_core.bosses.skills import BossSignature, CHASE_MS
 
         self.assertEqual(CHASE_MS, round(1520 / 1.15))
         game = self.game
@@ -2525,7 +2525,7 @@ class MobileWebTests(unittest.TestCase):
         self.assertAlmostEqual(boss.x, attack.target_x)
 
     def test_abyss_bite_waits_below_even_when_it_misses(self):
-        from game_core.boss_skills import BossSignature, CHASE_MS
+        from game_core.bosses.skills import BossSignature, CHASE_MS
 
         game = self.game
         for size in ((844, 390), (390, 844)):
@@ -2552,7 +2552,7 @@ class MobileWebTests(unittest.TestCase):
             self.assertEqual((boss.x, boss.y), origin)
 
     def test_campaign_abyss_dives_then_surfaces_after_two_seconds(self):
-        from game_core.boss_skills import BITE_REPEAT_MS, CHASE_MS
+        from game_core.bosses.skills import BITE_REPEAT_MS, CHASE_MS
 
         game = self.game
         game._start_game('medium')
@@ -2669,7 +2669,7 @@ class MobileWebTests(unittest.TestCase):
     def test_hd_projectiles_and_skills_render_without_changing_hitboxes(self):
         from game_core.entities import BossProjectile, Bullet, FireWall, IceFloor, MagneticStorm, RadiationLaser
         from game_core.render import RenderSurface
-        from game_core.special_bosses import CrescentWave, ReturningAxe, ZongBomb
+        from game_core.bosses.special import CrescentWave, ReturningAxe, ZongBomb
 
         for size in ((780, 1688), (1688, 780)):
             config.update_mobile_view(size)

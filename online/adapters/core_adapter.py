@@ -16,12 +16,12 @@ os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
 import pygame
 from game_core import config
 from game_core import game as core_game
-from game_core import orochi as core_orochi
-from game_core import special_bosses as core_special_bosses
+from game_core.bosses import orochi as core_orochi
+from game_core.bosses import special as core_special_bosses
 from game_core import entities as core_entities
 from game_core.game import Game, GameState, CONTACT_DAMAGE_COOLDOWN
 from game_core.entities import Player
-from game_core.boss_skills import BossSignature
+from game_core.bosses.skills import BossSignature
 from game_core.sprites import make_player_surface
 from online.shared.world import configure_world
 

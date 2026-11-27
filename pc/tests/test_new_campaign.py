@@ -10,9 +10,9 @@ import pygame
 from game_core import config, sounds
 from game_core.entities import Enemy
 from game_core.game import BACKGROUND_SCROLL_TICKS, Game, GameState
-from game_core.abyss_bosses import MechaLizardBoss, AncientWhaleBoss
-from game_core.orochi import OrochiBoss
-from game_core.trench import ShieldfishBoss
+from game_core.bosses.abyss import MechaLizardBoss, AncientWhaleBoss
+from game_core.bosses.orochi import OrochiBoss
+from game_core.bosses.trench import ShieldfishBoss
 
 
 class NewCampaignTests(unittest.TestCase):
@@ -398,7 +398,7 @@ class NewCampaignTests(unittest.TestCase):
                     attacks = []
                     for i in range(4):
                         rng = random.Random(i)
-                        with patch('game_core.abyss_bosses.random', rng), patch('game_core.entities.random', rng):
+                        with patch('game_core.bosses.abyss.random', rng), patch('game_core.entities.random', rng):
                             shots = boss.attack(1000 + i * 10000, 480, 610)
                         game._add_boss_projectiles(shots)
                         attacks.append([tuple(getattr(p, f) for f in fields) for p in shots])

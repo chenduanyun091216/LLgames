@@ -5,14 +5,14 @@ from functools import lru_cache
 
 import pygame
 
-from . import asset_loader, config
-from .asset_loader import image_asset, scale_surface_cached
-from .boss_skills import circle_hits_rect
-from .entities import Boss, BossProjectile, Enemy, Particle
-from .render import Draw, RenderSurface, blit_effect, effect_layer, scale_rect
-from .sounds import play_sound
-from .sprites import blit_lit_sprite
-from .visuals import draw_electric_arc, draw_glow
+from .. import asset_loader, config
+from ..asset_loader import image_asset, scale_surface_cached
+from .skills import circle_hits_rect
+from ..entities import Boss, BossProjectile, Enemy, Particle
+from ..render import Draw, RenderSurface, blit_effect, effect_layer, scale_rect
+from ..sounds import play_sound
+from ..sprites import blit_lit_sprite
+from ..visuals import draw_electric_arc, draw_glow
 
 
 def _load_art(path):

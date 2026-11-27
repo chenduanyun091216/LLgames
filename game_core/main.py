@@ -58,7 +58,7 @@ class _CampaignPreload:
         self.remaining = None
 
     def advance(self, level, size, *, browser_ready):
-        from .abyss_bosses import BOSS_EFFECT_IMAGES
+        from .bosses.abyss import BOSS_EFFECT_IMAGES
         from .background import make_background
         from .game import level_title_assets
 
@@ -223,7 +223,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     from .game import Game, GameState
     from .asset_loader import image_asset
     from .background import background_art, clear_background_cache, make_background
-    from .boss_skills import SKILL_IMAGES
+    from .bosses.skills import SKILL_IMAGES
     from .sounds import advance_music, make_sound, start_music
 
     start_music()

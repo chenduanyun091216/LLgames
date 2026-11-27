@@ -3,14 +3,14 @@ import math
 from functools import lru_cache, partial
 import random
 import pygame
-from .render import Draw, RenderSurface, blit_effect, effect_layer, scaled_surface
+from ..render import Draw, RenderSurface, blit_effect, effect_layer, scaled_surface
 
-from . import animation, config
-from .asset_loader import image_asset, scale_surface_cached
-from .entities import Boss, BossProjectile, Enemy
-from .sounds import play_sound
-from .sprites import _circle, _rect, blit_lit_sprite
-from .visuals import blit_label, draw_electric_arc
+from .. import animation, config
+from ..asset_loader import image_asset, scale_surface_cached
+from ..entities import Boss, BossProjectile, Enemy
+from ..sounds import play_sound
+from ..sprites import _circle, _rect, blit_lit_sprite
+from ..visuals import blit_label, draw_electric_arc
 
 
 class ReturningAxe(BossProjectile):
@@ -1051,7 +1051,6 @@ class ZongBoss(Boss):
             size = (int((self.w + 20) * scale), int((self.h + 20) * scale))
             image = scale_surface_cached(self.surface, size) if self.fusion_mode else self.surface
             wobble = 0
-            from . import animation
             sprite = animation.boss_frame(self, now)
             if not self.fusion_mode and self.crescent_started_at is not None:
                 sprite = animation.frame('boss_zongzong_expressions', 3) or sprite

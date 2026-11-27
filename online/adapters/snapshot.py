@@ -3,9 +3,9 @@ import math
 import weakref
 import pygame
 from game_core import config, entities as E
-from game_core.boss_skills import BossSignature
-from game_core import abyss_bosses as A, trench as T
-from game_core import special_bosses as S, orochi as O
+from game_core.bosses.skills import BossSignature
+from game_core.bosses import abyss as A, trench as T
+from game_core.bosses import special as S, orochi as O
 
 # Reviewed static allowlist, not runtime introspection or object-dictionary export.
 SCHEMA = {

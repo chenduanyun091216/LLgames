@@ -326,7 +326,8 @@ class CampaignAdapterTests(unittest.TestCase):
         self.assertEqual((p1.hp, p2.hp), (4, 2))
 
     def test_orochi_sound_capture_restores_both_bindings_even_on_error(self):
-        from game_core import orochi, entities
+        from game_core import entities
+        from game_core.bosses import orochi
         game = self.boss_game(12)
         original = core.play_sound, orochi.play_sound, entities.play_sound
         with self.assertRaises(RuntimeError):
@@ -350,8 +351,8 @@ class CampaignAdapterTests(unittest.TestCase):
         self.assertEqual([p.hp for p in game.all_players], [4, 4])
 
     def test_special_projectile_types_hit_living_player_two(self):
-        from game_core.special_bosses import NiuFanBullet, ZongFireball, ZongReflectBullet
-        from game_core.orochi import OrochiFireball
+        from game_core.bosses.special import NiuFanBullet, ZongFireball, ZongReflectBullet
+        from game_core.bosses.orochi import OrochiFireball
         cases = (
             (5, lambda x, y: core.DragonFireball(x, y, 1)),
             (7, lambda x, y: NiuFanBullet(x, y, 0, True)),

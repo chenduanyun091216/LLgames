@@ -2,12 +2,12 @@
 import pygame
 from functools import lru_cache
 from game_core import config, entities as E
-from game_core import special_bosses as S, orochi as O
+from game_core.bosses import special as S, orochi as O
 from game_core.background import make_background
 from game_core.sounds import play_sound, start_music, advance_music
 from game_core.game import Game, GameState
 from game_core.asset_loader import scale_surface_cached
-from game_core.boss_skills import BossSignature
+from game_core.bosses.skills import BossSignature
 from game_core.sprites import (make_player_surface, make_fire_player_surface,
     make_ice_player_surface, make_water_player_surface, make_radiation_player_surface)
 from online.shared.world import WORLD_SIZES, configure_world

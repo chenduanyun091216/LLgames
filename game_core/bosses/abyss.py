@@ -9,11 +9,11 @@ import math
 import random
 import pygame
 
-from . import animation, config
-from .asset_loader import image_asset, scale_surface_cached
-from .entities import Boss, BossProjectile
-from .render import Draw, RenderSurface, blit_effect, effect_layer
-from .visuals import draw_glow, draw_missile_trail
+from .. import animation, config
+from ..asset_loader import image_asset, scale_surface_cached
+from ..entities import Boss, BossProjectile
+from ..render import Draw, RenderSurface, blit_effect, effect_layer
+from ..visuals import draw_glow, draw_missile_trail
 
 
 ABYSS_PROJECTILE_FIELDS = (

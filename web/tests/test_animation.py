@@ -7,7 +7,8 @@ os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
 os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 import pygame
 
-from game_core import animation, config, entities, orochi, special_bosses
+from game_core import animation, config, entities
+from game_core.bosses import orochi, special as special_bosses
 from game_core.render import RenderSurface
 
 
@@ -140,12 +141,12 @@ class AnimationTests(unittest.TestCase):
         boss.shield_until = 2000
         canvas = pygame.Surface((1200, 1000), pygame.SRCALPHA)
         with patch.object(config, 'game_ticks', return_value=1000), \
-                patch('game_core.special_bosses.image_asset', wraps=special_bosses.image_asset) as load:
+                patch('game_core.bosses.special.image_asset', wraps=special_bosses.image_asset) as load:
             boss.draw(canvas)
             self.assertEqual(load.call_args.args[0], 'effects/boss_niu_shield.png')
             self.assertIsNotNone(special_bosses.image_asset(*load.call_args.args))
         with patch.object(config, 'game_ticks', return_value=2000), \
-                patch('game_core.special_bosses.image_asset') as load:
+                patch('game_core.bosses.special.image_asset') as load:
             boss.draw(canvas)
             load.assert_not_called()
 
