@@ -86,7 +86,7 @@ def decode(raw, version=VERSION):
             if not isinstance(options, dict) or options.keys() != {'order'} or options['order'] not in ('jelly', 'express', 'calf'):
                 raise ProtocolError('invalid_order')
         elif msg['mode'] == 'tide_race':
-            from game_core.modes.tide_race import TRACK_IDS
+            from game_core.modes.tide_race.race import TRACK_IDS
             options = msg.get('mode_options')
             if not isinstance(options, dict) or options.keys() != {'track'} or options['track'] not in TRACK_IDS:
                 raise ProtocolError('invalid_track')

@@ -17,7 +17,7 @@ TRACK_IDS = ('lighthouse', 'reef', 'storm')
 
 @lru_cache(maxsize=1)
 def content():
-    path = Path(__file__).resolve().parents[2] / 'assets/modes/tide_race/tracks.json'
+    path = Path(__file__).with_name('tracks.json')
     return json.loads(path.read_text(encoding='utf-8'))
 
 

@@ -4,9 +4,9 @@ from time import monotonic
 import pygame
 
 from game_core import config
-from game_core.modes.tide_race import content
-from game_core.modes.tide_race_art import draw_race
-from game_core.modes.tide_race_ui import (RaceControls, event_point, menu_pick,
+from .race import content
+from .art import draw_race
+from .ui import (RaceControls, event_point, menu_pick,
                                         overlay_buttons, play_combo, result_lines, touch_layout)
 
 

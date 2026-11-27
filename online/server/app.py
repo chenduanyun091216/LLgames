@@ -99,7 +99,7 @@ class Room:
             from online.adapters.sub_courier import SubCourierRoom
             factory = SubCourierRoom
         elif self.factory is None and options.get('mode') == 'tide_race':
-            from online.adapters.tide_race import TideRaceRoom
+            from game_core.modes.tide_race.room import TideRaceRoom
             factory = TideRaceRoom
         elif self.factory is None and options.get('mode') == 'boss_duel':
             from game_core.modes.boss_duel import BossDuel

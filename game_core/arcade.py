@@ -164,8 +164,8 @@ class ModeHub:
         self.choose_party('潮汐竞速', 'tide_race', self.tide_tracks)
 
     def tide_tracks(self):
-        from .modes.tide_race import content
-        from .modes.tide_race_ui import TideRaceMode
+        from .modes.tide_race.race import content
+        from .modes.tide_race.ui import TideRaceMode
 
         def select(track):
             self.active = TideRaceMode(track, self.game, self.tide_tracks,
@@ -208,7 +208,7 @@ class ModeHub:
         current=self.active
         from .run_gun import RunGun
         from .modes.deep_dive_ui import DeepDiveMode
-        from .modes.tide_race_ui import TideRaceMode
+        from .modes.tide_race.ui import TideRaceMode
         self.direct = isinstance(current, (RunGun, DeepDiveMode, TideRaceMode)) and target is not None
         args = (target,) if self.direct else ()
         if not current.frame(events,elapsed,suspended,font,*args):

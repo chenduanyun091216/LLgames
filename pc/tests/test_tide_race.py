@@ -3,8 +3,8 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from game_core.modes.tide_race import COUNTDOWN, LIMIT, Race, TRACK_IDS, wave
-from game_core.modes.tide_records import Ghost, RaceRecords, valid_record
+from game_core.modes.tide_race.race import COUNTDOWN, LIMIT, Race, TRACK_IDS, wave
+from game_core.modes.tide_race.records import Ghost, RaceRecords, valid_record
 
 
 def finish(track, dive=False, forward=0):

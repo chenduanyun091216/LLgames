@@ -330,7 +330,7 @@ class LAN:
                 briefing = (f"{cargo['name']} · {cargo['route']} · {cargo['estimate']}",
                             f"{role}｜{route}", cargo['brief'])
             if state['mode'] == 'tide_race':
-                from game_core.modes.tide_race import TRACK_IDS, content
+                from game_core.modes.tide_race.race import TRACK_IDS, content
                 track = state['mode_options']['track']
                 title = content()['tracks'][track]['name']
                 if host:
@@ -428,7 +428,7 @@ class LAN:
                     self.duel_view = DuelView()
                 self.duel_view.frame(self, game, state, events, away, window, touch_active)
             elif state['world'].get('mode') == 'tide_race':
-                from .tide_race_view import TideRaceView
+                from game_core.modes.tide_race.view import TideRaceView
                 if getattr(self, 'tide_race_view', None) is None:
                     self.tide_race_view = TideRaceView()
                 self.tide_race_view.frame(self, game, state, events, away, window)

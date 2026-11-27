@@ -4,10 +4,10 @@ from math import atan2, degrees, pi, sin
 
 import pygame
 
-from .. import config
-from ..asset_loader import cover_image_asset, image_asset, image_variant
-from ..render import Draw, RenderSurface
-from .tide_race import VIEW, clamp, deep_y, wave
+from ... import config
+from ...asset_loader import cover_image_asset, image_asset, image_variant
+from ...render import Draw, RenderSurface
+from .race import VIEW, clamp, deep_y, wave
 
 WHITE = (234, 252, 250)
 GOLD = (255, 209, 116)

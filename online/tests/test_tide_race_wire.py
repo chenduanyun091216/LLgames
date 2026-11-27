@@ -4,7 +4,7 @@ from pathlib import Path
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from game_core.modes.tide_race import COUNTDOWN, wave
+from game_core.modes.tide_race.race import COUNTDOWN, wave
 from online.server.app import HOST_KEY
 from online.server.host import create_host
 

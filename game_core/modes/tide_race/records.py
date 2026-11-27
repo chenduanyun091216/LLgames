@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import platform
 
-from .tide_race import LIMIT
+from .race import LIMIT
 
 
 def valid_record(track, ticks, samples):

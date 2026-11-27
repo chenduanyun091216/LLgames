@@ -1,5 +1,5 @@
 """Authoritative room adapter for flying fish racing."""
-from game_core.modes.tide_race import Race, VIEW
+from .race import Race, VIEW
 
 
 class TideRaceRoom:

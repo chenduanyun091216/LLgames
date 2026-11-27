@@ -5,10 +5,10 @@ import platform
 
 import pygame
 
-from .. import config, sounds
-from .tide_race import Race, VIEW, clamp
-from .tide_race_art import draw_race, field_rect, fmt
-from .tide_records import Ghost, RaceRecords
+from ... import config, sounds
+from .race import Race, VIEW, clamp
+from .art import draw_race, field_rect, fmt
+from .records import Ghost, RaceRecords
 
 TOUCH = (
     ('方向', (33, 414, 98, 98)), ('潜 K', (758, 451, 82, 60)),
