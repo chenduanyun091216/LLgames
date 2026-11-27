@@ -304,7 +304,7 @@ class ShieldfishBoss(AbyssBoss):
             self.y = -self.h + (self.h + 48) * fraction
 
     def draw(self, surf, *, visual_scale=1):
-        atlas = image_asset('animations/bosses/anim_boss_shieldfish.png')
+        atlas = image_asset('bosses/shieldfish/anim_boss_shieldfish.png')
         if atlas is None:
             super().draw(surf, visual_scale=visual_scale)
             return
@@ -321,7 +321,7 @@ class ShieldfishBoss(AbyssBoss):
         scale = surf.scale if isinstance(surf, RenderSurface) else 1
         size = (self.w * visual_scale, self.h * visual_scale)
         art = scale_surface_cached(_pose(atlas, row, index), tuple(round(v * scale) for v in size))
-        if roll and (rock := image_asset('effects/trench_roll.png')) is not None:
+        if roll and (rock := image_asset('bosses/shieldfish/effects/trench_roll.png')) is not None:
             morph = min(1, age / 850)
             turn = age * (.19 + .40 * morph)
             if morph < 1:

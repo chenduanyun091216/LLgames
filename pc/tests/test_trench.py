@@ -85,7 +85,7 @@ class TrenchTests(unittest.TestCase):
 
     def test_boss_frames_and_opening_rotation(self):
         boss = self.boss()
-        atlas = asset_loader.image_asset('animations/bosses/anim_boss_shieldfish.png')
+        atlas = asset_loader.image_asset('bosses/shieldfish/anim_boss_shieldfish.png')
         first = []
         for row in range(5):
             frames = [pygame.image.tobytes(_pose(atlas, row, n), 'RGBA') for n in range(6)]

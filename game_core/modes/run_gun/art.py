@@ -64,7 +64,7 @@ def draw_scene(a,target,*,teammates=(),notice=''):
     for kind,wx,wy,w,h in a.props:
         x=wx-cam
         if x+w<0 or x>960:continue
-        prop=image_asset('side_view/'+kind+'.png')
+        prop=image_asset(f'modes/run_gun/{kind}.png')
         if prop is not None:
             sprite(prop,x+w/2,wy,w,h)
         elif kind=='ladder':
@@ -85,7 +85,7 @@ def draw_scene(a,target,*,teammates=(),notice=''):
     for platform in [*a.platforms,a.cargo()]:
         x,y,w,h=platform.move(-cam,0)
         if x+w<0 or x>960:continue
-        deck=image_asset('side_view/dock.png')
+        deck=image_asset('props/dock.png')
         if deck is not None:
             count=max(1,round(w/(h*6)))
             for i in range(count):
@@ -114,12 +114,12 @@ def draw_scene(a,target,*,teammates=(),notice=''):
         x,y=u['x']-cam,u['y']
         if not u['hp'] or not -110<x<1070:continue
         kind=u['kind']
-        names={'turret':'side_view/'+('turret_light.png' if a.stage==0 else 'turret.png'),'jelly':'enemies/enemy_jellyfish.png',
+        names={'turret':'modes/run_gun/'+('turret_light.png' if a.stage==0 else 'turret.png'),'jelly':'enemies/enemy_jellyfish.png',
                'sentry':'enemies/enemy_mecha_crab.png','boss':f'bosses/{boss_asset}.png'}
         art=image_asset(names[kind]) or image_asset('enemies/enemy_mecha_crab.png')
         hitbox=e.box(u)
         sprite(art,x,hitbox.bottom,hitbox.w*1.2,hitbox.h*1.15,u['facing']>0)
-        if kind=='turret' and image_asset('side_view/turret.png') is None:
+        if kind=='turret' and image_asset('modes/run_gun/turret.png') is None:
             gun=image_asset('weapons/weapon_awm.png')
             sprite(gun,x+u['facing']*20,y+1,52,16,u['facing']>0)
         if kind=='turret':
@@ -144,7 +144,7 @@ def draw_scene(a,target,*,teammates=(),notice=''):
             line(s,(255,178,100),(x-21,397),(x+21,397),4)
             label({'shockwave':'跃过冲击波','drill':'避开钻击','geyser':'离开水柱'}[kind],x-32,340,12)
         elif kind=='shockwave':
-            sprite(image_asset('effects/whale_tidal_crescent.png'),x,473,53,99)
+            sprite(image_asset('bosses/ancient_whale/effects/whale_tidal_crescent.png'),x,473,53,99)
         else:
             effect='whale_rune_geyser' if kind=='geyser' else 'mecha_plasma_rail'
             sprite(image_asset('effects/'+effect+'.png'),x,484,50,318)
@@ -157,7 +157,8 @@ def draw_scene(a,target,*,teammates=(),notice=''):
         running=moving and not low and (t//8)%2==0
         casting=cast is not None and 0<=now-cast<380
         pose='low' if low else 'cast' if casting else 'run' if running else 'idle'
-        art=image_asset(f"side_view/{character or 'fisher'}_{pose}.png")
+        art=image_asset('props/water_idle.png' if (character, pose) == ('water', 'idle')
+                        else f"modes/run_gun/{character or 'fisher'}_{pose}.png")
         height=43 if low else 65
         width=height*art.get_width()/art.get_height() if art else 52
         recoil=2 if 0<=now-shot<75 else 0

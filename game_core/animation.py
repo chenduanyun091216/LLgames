@@ -3,7 +3,7 @@ from functools import lru_cache
 
 import pygame
 
-from .asset_loader import image_asset
+from .asset_loader import image_asset, sprite_sheet_path
 from .config import CHARACTER_DEFS
 from .bosses.skills import BITE_REPEAT_MS, CHASE_MS, CLAW_DELAY_MS, LASH_MS, TRIDENT_INTERVAL_MS
 
@@ -83,9 +83,7 @@ def _signature_pose(signature, now):
 
 
 def frame(name, index):
-    category = ('players' if name.startswith('player') else
-                'enemies' if name.startswith('enemy_') else 'bosses')
-    sheet = image_asset(f'animations/{category}/anim_{name}.png')
+    sheet = image_asset(sprite_sheet_path(name))
     if sheet is None:
         return None
     size = sheet.get_height()

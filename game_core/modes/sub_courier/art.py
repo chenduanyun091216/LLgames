@@ -200,7 +200,7 @@ def helm_scene(c, w, route, tick):
             rise = (tick + 13 * i) % 39
             c.art('effects/orochi_bubble_mint.png', x - (47 + rise) * scale,
                   y - rise * .42 * scale, (9 + i * 2) * scale, (9 + i * 2) * scale)
-    sprite = image_asset('modes/deep_dive/sub.png')
+    sprite = image_asset('props/sub.png')
     if sprite:
         sprite = scale_surface_cached(sprite, (c.s.length(100 * scale), c.s.length(40 * scale)))
         c.pixels.blit(sprite, sprite.get_rect(center=c.s.point((x, y))))
@@ -246,7 +246,7 @@ def engineer_scene(c, w, route, tick):
     for y in range(120, 215, 18):
         c.line((24, 58, 71), (24, y), (c.width - 24, y))
     c.text('艇体剖面', 28, 94, 18, MINT, True)
-    c.art('side_view/water_idle.png', c.width - 63, 145, 78, 88)
+    c.art('props/water_idle.png', c.width - 63, 145, 78, 88)
     submarine(c, c.width * .48, 165, 2.85 if p else 3.5, w, cutaway=True)
     c.text('双压载水箱', c.width * .48 - (97 if p else 122), 239, 13, MINT)
     c.text('货舱', c.width * .48 + (42 if p else 53), 239, 13, MINT)

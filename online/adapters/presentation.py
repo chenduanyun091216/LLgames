@@ -26,7 +26,7 @@ def _restore_value(v, live):
 @lru_cache(maxsize=2)
 def _orochi_fire_art(gold):
     # Rebuild the two original resource variants once, never once per frame.
-    art = O._load_art('effects/orochi_fireball.png')
+    art = O._load_art('bosses/orochi/effects/orochi_fireball.png')
     if art is not None and gold:
         return O._gold_fireball(art)
     return art

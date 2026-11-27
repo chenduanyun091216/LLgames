@@ -164,6 +164,11 @@ def prepare_image(path, target_images, hd_images):
     # UI icons are small on both tiers. A single copy also keeps the startup title shared.
     limits = {'enemies': 512, 'players': 512, 'bosses': 1024, 'effects': 768,
               'weapons': 384, 'ui': 1280, 'animations': 768}
+    category = path.parent.name
+    if category != 'effects' and path.is_relative_to(IMAGE_SOURCE):
+        root_category = path.relative_to(IMAGE_SOURCE).parts[0]
+        if root_category in ('players', 'bosses'):
+            category = root_category
     name = path.with_suffix('.jpg').name if background else path.name
     with Image.open(path) as source:
         original = source.convert('RGB' if background else 'RGBA')
@@ -172,11 +177,11 @@ def prepare_image(path, target_images, hd_images):
         elif atlas:
             columns, rows, edge = _atlas_layout(source, path.stem)
         else:
-            limit = 512 if path.name == 'coin.png' else limits.get(path.parent.name)
+            limit = 512 if path.name == 'coin.png' else limits.get(category)
             max_size = (limit, limit) if limit else source.size
 
         previous_size = None
-        default_scale = 1 if path.parent.name in ('ui', 'weapons') else DEFAULT_ASSET_SCALE
+        default_scale = 1 if category in ('ui', 'weapons') else DEFAULT_ASSET_SCALE
         variants = [(target_images, default_scale)]
         if default_scale < 1:
             variants.append((hd_images, 1))

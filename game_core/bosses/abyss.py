@@ -23,13 +23,13 @@ ABYSS_PROJECTILE_FIELDS = (
     'persistent', 'self_telegraphed', 'pearl_burst_at',
 )
 EFFECT_ASSETS = {
-    'plasma_rail': 'effects/mecha_plasma_rail.png',
-    'guided_missile': 'effects/mecha_guided_missile.png',
-    'emp_ring': 'effects/mecha_emp_ring.png',
-    'molten_burst': 'effects/mecha_molten_burst.png',
-    'tidal_crescent': 'effects/whale_tidal_crescent.png',
-    'rune_geyser': 'effects/whale_rune_geyser.png',
-    'ancient_pearl': 'effects/whale_ancient_pearl.png',
+    'plasma_rail': 'bosses/mecha_lizard/effects/mecha_plasma_rail.png',
+    'guided_missile': 'bosses/mecha_lizard/effects/mecha_guided_missile.png',
+    'emp_ring': 'bosses/mecha_lizard/effects/mecha_emp_ring.png',
+    'molten_burst': 'bosses/mecha_lizard/effects/mecha_molten_burst.png',
+    'tidal_crescent': 'bosses/ancient_whale/effects/whale_tidal_crescent.png',
+    'rune_geyser': 'bosses/ancient_whale/effects/whale_rune_geyser.png',
+    'ancient_pearl': 'bosses/ancient_whale/effects/whale_ancient_pearl.png',
 }
 RINGS = ('emp_ring',)
 LANES = ('plasma_rail', 'rune_geyser')
@@ -50,10 +50,10 @@ EMP_BURST_AT_MS = EMP_CHARGE_MS + 1500
 EMP_DASH_MS = 360
 EMP_RETURN_MS = 480
 EMP_ORB_COUNT = 8
-EMP_ORB_ASSET = 'effects/mecha_emp_iron_ball.png'
+EMP_ORB_ASSET = 'bosses/mecha_lizard/effects/mecha_emp_iron_ball.png'
 BOSS_EFFECT_IMAGES = {
     'boss_mecha_lizard': (EFFECT_ASSETS['guided_missile'], EFFECT_ASSETS['molten_burst'],
-                          EMP_ORB_ASSET, 'animations/bosses/anim_boss_mecha_lizard.png'),
+                          EMP_ORB_ASSET, 'bosses/mecha_lizard/anim_boss_mecha_lizard.png'),
     'boss_ancient_whale': (EFFECT_ASSETS['tidal_crescent'], EFFECT_ASSETS['rune_geyser'],
                            EFFECT_ASSETS['ancient_pearl'], 'enemies/enemy_ancient_rift.png'),
 }
@@ -793,7 +793,7 @@ class AncientWhaleBoss(AbyssBoss):
         elapsed = max(0, age if skill else now - self.breath_start_time)
         tick = min(period - 1, elapsed) if self.swallowing else elapsed % period
         frame = tick * 8 // period
-        atlas = image_asset('animations/bosses/anim_boss_ancient_whale.png')
+        atlas = image_asset('bosses/ancient_whale/anim_boss_ancient_whale.png')
         if atlas is None:
             art = image_asset(self.sprite_asset, (height, height))
             if art is None:

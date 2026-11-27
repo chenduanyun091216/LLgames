@@ -73,7 +73,7 @@ class ReturningAxe(BossProjectile):
         return pygame.transform.rotate(scale_surface_cached(axe, size), angle)
 
     def draw(self, surf):
-        axe = image_asset('effects/boss_niu_slam_axe.png')
+        axe = image_asset('bosses/niu/effects/boss_niu_slam_axe.png')
         if axe is None:
             super().draw(surf)
             return
@@ -211,7 +211,7 @@ class ZongBomb(BossProjectile):
         scale = surf.scale if isinstance(surf, RenderSurface) else 1
         color = getattr(self, 'color', 'black')
         size = max(1, round((self.r * 2 + 28) * scale))
-        image = image_asset(f'effects/zong_bomb_{color}.png', (size, size))
+        image = image_asset(f'bosses/zongzong/effects/zong_bomb_{color}.png', (size, size))
         if image is None:
             image = _zong_bomb_art(color, self.r, scale)
         pixel_center = surf.point(center) if isinstance(surf, RenderSurface) else center
@@ -324,7 +324,7 @@ def _niu_rotated_shield_fragment(piece, angle):
 
 def _niu_shield_image(surf, width, height):
     size = (surf.length(width), surf.length(height)) if isinstance(surf, RenderSurface) else (width, height)
-    return image_asset('effects/boss_niu_shield.png', size)
+    return image_asset('bosses/niu/effects/boss_niu_shield.png', size)
 
 
 class NiuBoss(Boss):
@@ -439,7 +439,7 @@ class NiuBoss(Boss):
         pose = self._attack_pose(now)
         if pose is not None:
             if pose in ('axes', 'slam'):
-                sheet = image_asset('animations/bosses/boss_niu_axe_sequence.png')
+                sheet = image_asset('bosses/niu/boss_niu_axe_sequence.png')
                 if sheet is not None:
                     if self.axe_slam_start is not None and 0 <= now - self.axe_slam_start < self.axe_slam_duration:
                         age = (now - self.axe_slam_start) % self.AXE_SLAM_CYCLE_MS
@@ -447,12 +447,12 @@ class NiuBoss(Boss):
                     else:
                         index = min(3, max(0, now - self.animation_attack_at) // 150)
                     return self._axe_frame(sheet, index)
-            sheet = image_asset('animations/bosses/boss_niu_actions.png')
+            sheet = image_asset('bosses/niu/boss_niu_actions.png')
             if sheet is not None:
                 return self._action_frame(sheet, pose)
             return None
         if self.entered:
-            sprite = image_asset('animations/bosses/boss_niu_scooter.png')
+            sprite = image_asset('bosses/niu/boss_niu_scooter.png')
             if sprite is not None:
                 lean = round(2 * math.sin(now * math.tau / 1200))
                 return self._scooter_frame(sprite, lean, self.running_left)
@@ -539,7 +539,7 @@ class NiuBoss(Boss):
         hitbox = self.axe_slam_rect(now)
         if hitbox is None:
             return
-        axe = image_asset('effects/boss_niu_slam_axe.png')
+        axe = image_asset('bosses/niu/effects/boss_niu_slam_axe.png')
         if axe is None:
             return
         width = max(70, round(self.w * 1.65))

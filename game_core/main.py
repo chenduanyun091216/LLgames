@@ -98,7 +98,7 @@ def _desktop_skill_art():
         animations.extend(f'player_{key}_{skill.skill_type}' for skill in character.skills)
         animations.extend((f'player_{key}_run', f'player_{key}_back'))
     return ([f'players/player_{key}.png' for key in config.CHARACTER_DEFS]
-            + [f'animations/players/anim_{name}.png' for name in animations])
+            + [asset_loader.sprite_sheet_path(name) for name in animations])
 
 
 def _new_enemy_action_art(enemies, prepared):

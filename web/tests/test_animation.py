@@ -143,7 +143,7 @@ class AnimationTests(unittest.TestCase):
         with patch.object(config, 'game_ticks', return_value=1000), \
                 patch('game_core.bosses.special.image_asset', wraps=special_bosses.image_asset) as load:
             boss.draw(canvas)
-            self.assertEqual(load.call_args.args[0], 'effects/boss_niu_shield.png')
+            self.assertEqual(load.call_args.args[0], 'bosses/niu/effects/boss_niu_shield.png')
             self.assertIsNotNone(special_bosses.image_asset(*load.call_args.args))
         with patch.object(config, 'game_ticks', return_value=2000), \
                 patch('game_core.bosses.special.image_asset') as load:
@@ -205,7 +205,7 @@ class AnimationTests(unittest.TestCase):
                 flash.assert_called_once()
 
     def test_niu_shield_break_uses_large_shield_fragments(self):
-        shield = special_bosses.image_asset('effects/boss_niu_shield.png', (450, 150))
+        shield = special_bosses.image_asset('bosses/niu/effects/boss_niu_shield.png', (450, 150))
         fragments = special_bosses._niu_shield_fragments(shield)
         self.assertEqual(len(fragments), 5)
         self.assertTrue(all(fragment.get_bounding_rect().width >= 70 for fragment in fragments))
@@ -260,7 +260,7 @@ class AnimationTests(unittest.TestCase):
         boss = special_bosses.NiuBoss(config.BOSS_DEFS[6], config.DIFFICULTY_PRESETS['easy'])
         boss.x, boss.y = 240, 60
         boss.axe_slam_start = 1000
-        art = special_bosses.image_asset('effects/boss_niu_slam_axe.png')
+        art = special_bosses.image_asset('bosses/niu/effects/boss_niu_slam_axe.png')
         for size, output in (((480, 960), (480, 960)), ((960, 540), (1920, 1080)),
                              ((960, 540), (2560, 1440))):
             with self.subTest(output=output), \
@@ -321,7 +321,7 @@ class AnimationTests(unittest.TestCase):
         boss = special_bosses.NiuBoss(config.BOSS_DEFS[6], config.DIFFICULTY_PRESETS['easy'])
         boss.entered = True
         right = boss._body_frame(1000)
-        self.assertIsNotNone(special_bosses.image_asset('animations/bosses/boss_niu_scooter.png'))
+        self.assertIsNotNone(special_bosses.image_asset('bosses/niu/boss_niu_scooter.png'))
         self.assertIsNot(boss._body_frame(1200), right)
         boss.running_left = True
         left = boss._body_frame(1000)
@@ -342,7 +342,7 @@ class AnimationTests(unittest.TestCase):
             boss.update()
         self.assertEqual(boss.x, x)
         self.assertIs(boss._body_frame(1599).get_parent(),
-                      special_bosses.image_asset('animations/bosses/boss_niu_actions.png'))
+                      special_bosses.image_asset('bosses/niu/boss_niu_actions.png'))
         with patch.object(config, 'game_ticks', return_value=1600):
             boss.update()
         self.assertNotEqual(boss.x, x)
@@ -353,7 +353,7 @@ class AnimationTests(unittest.TestCase):
         boss.entered = True
         boss.last_pattern = 'axes'
         boss.animation_attack_at = 1000
-        sheet = special_bosses.image_asset('animations/bosses/boss_niu_axe_sequence.png')
+        sheet = special_bosses.image_asset('bosses/niu/boss_niu_axe_sequence.png')
         frames = [boss._body_frame(1000 + 150 * index) for index in range(4)]
         self.assertTrue(all(frame.get_parent() is sheet for frame in frames))
         self.assertEqual(len({frame.get_offset() for frame in frames}), 4)

@@ -19,9 +19,9 @@ MUTED = (170, 211, 224)
 INK = (7, 25, 42)
 PALETTE = {'whale': (118, 225, 255), 'mecha': (255, 185, 103), 'orochi': (219, 168, 255)}
 EFFECTS = {
-    'geyser': 'effects/whale_rune_geyser.png', 'pearl': 'effects/whale_ancient_pearl.png',
-    'crescent': 'effects/whale_tidal_crescent.png', 'missile': 'effects/mecha_guided_missile.png',
-    'slam': 'animations/bosses/boss_orochi_slam.png',
+    'geyser': 'bosses/ancient_whale/effects/whale_rune_geyser.png', 'pearl': 'bosses/ancient_whale/effects/whale_ancient_pearl.png',
+    'crescent': 'bosses/ancient_whale/effects/whale_tidal_crescent.png', 'missile': 'bosses/mecha_lizard/effects/mecha_guided_missile.png',
+    'slam': 'bosses/orochi/boss_orochi_slam.png',
 }
 NAMES = {skill[1]: skill[0] for boss in BOSSES.values() for skill in boss['skills']}
 METRICS = {'defeated': '击倒首领', 'defeat_tick': '击倒用时', 'hp': '剩余生命',
@@ -62,7 +62,7 @@ def sheet_pose(art, columns, rows, index):
 
 def boss_sprite(boss, clock, cast=None):
     if boss == 'whale':
-        sheet = image_asset('animations/bosses/anim_boss_ancient_whale.png')
+        sheet = image_asset('bosses/ancient_whale/anim_boss_ancient_whale.png')
         if sheet is not None:
             row = {'crescent':1, 'geyser':2, 'pearl':3}.get(cast['kind'], 0) if cast else 0
             return square_frame(sheet, clock//7 % 8, min(sheet.get_width()//8, sheet.get_height()//6), row=row)
@@ -71,7 +71,7 @@ def boss_sprite(boss, clock, cast=None):
         if sprite is not None:
             return sprite
     else:
-        sheet = image_asset('animations/bosses/anim_boss_orochi_idle.png')
+        sheet = image_asset('bosses/orochi/anim_boss_orochi_idle.png')
         if sheet is not None:
             return sheet_pose(sheet, 6, 4, clock//4 % 24)
     return image_asset(BOSSES[boss]['art'])

@@ -21,7 +21,7 @@ _scaled_cache_bytes = 0
 _PC_4K_SHARED_ART = frozenset({
     # These redraws have a visible matte around the light effects.
     'effects/lightning_reactor.png',
-    'effects/mecha_emp_ring.png',
+    'bosses/mecha_lizard/effects/mecha_emp_ring.png',
 })
 
 
@@ -31,8 +31,35 @@ def image_variant():
     return 'images-hd' if web_hd_assets else ''
 
 
+def _player_art_dir(name):
+    character = name.split('_', 2)[1] if name.startswith('player_') else 'fisher'
+    return f'players/{character}'
+
+
+@lru_cache(maxsize=128)
+def sprite_sheet_path(name):
+    if name.startswith('player'):
+        directory = _player_art_dir(name)
+    elif name.startswith('enemy_'):
+        directory = 'animations/enemies'
+    else:
+        # These sheets are named for the whole boss rather than a single action.
+        whole_boss = name in ('boss_mecha_lizard', 'boss_ancient_whale', 'boss_shieldfish')
+        key = name if whole_boss else name.rsplit('_', 1)[0]
+        directory = f'bosses/{key.removeprefix("boss_")}'
+    return f'{directory}/anim_{name}.png'
+
+
 @lru_cache(maxsize=256)
 def _image_path(directory, name, variant):
+    # Snapshots carry the original player and boss sprite names as identifiers.
+    category, _, filename = name.partition('/')
+    if '/' not in filename and filename.endswith('.png'):
+        key = filename.removesuffix('.png')
+        if category == 'players':
+            name = f'{_player_art_dir(key)}/{filename}'
+        elif category == 'bosses':
+            name = f'bosses/{key.removeprefix("boss_")}/{filename}'
     if variant and (variant != 'images_lg' or name not in _PC_4K_SHARED_ART):
         alternate = os.path.join(os.path.dirname(directory), variant, name)
         if os.path.isfile(alternate):
@@ -96,7 +123,7 @@ def prepare_images(names, variant):
         path = _image_path(ASSET_DIR, name, variant)
         if path is None or path in prepared:
             continue
-        use_4k = variant == 'images_lg' and path != os.path.join(ASSET_DIR, name)
+        use_4k = variant == 'images_lg' and not path.startswith(ASSET_DIR + os.sep)
         cache = _PC_4K_IMAGE_CACHE if use_4k else _IMAGE_CACHE
         if path not in cache:
             surf = _load_image(path)
@@ -116,7 +143,7 @@ def image_asset(name, size=None):
     path = _image_path(ASSET_DIR, name, image_variant())
     if path is None:
         return None
-    use_4k = pc_4k_assets and path != os.path.join(ASSET_DIR, name)
+    use_4k = pc_4k_assets and not path.startswith(ASSET_DIR + os.sep)
     cache = _PC_4K_IMAGE_CACHE if use_4k else _IMAGE_CACHE
     surf = cache.get(path)
     if surf is None:

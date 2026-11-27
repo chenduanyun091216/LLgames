@@ -15,7 +15,7 @@ from game_core.render import RenderSurface
 
 class DesktopHDAssetsTests(unittest.TestCase):
     def test_4k_uses_shared_art_for_effects_with_bad_transparent_edges(self):
-        effects = ('effects/lightning_reactor.png', 'effects/mecha_emp_ring.png')
+        effects = ('effects/lightning_reactor.png', 'bosses/mecha_lizard/effects/mecha_emp_ring.png')
         clean = 'ui/coin.png'
         with TemporaryDirectory() as folder:
             assets = Path(folder)
@@ -112,16 +112,16 @@ class DesktopHDAssetsTests(unittest.TestCase):
 
         for name, count in (('boss_attack', 4), ('boss_mecha_lizard', 8)):
             with self.subTest(sheet=name):
-                sheet = asset_loader.image_asset(f'animations/bosses/anim_{name}.png')
+                sheet = asset_loader.image_asset(asset_loader.sprite_sheet_path(name))
                 self.assertEqual(sheet.get_size(), (512 * count, 512))
                 self.assertTrue(sheet.get_masks()[-1])
         for name in ('boss_niu_actions', 'boss_niu_axe_sequence'):
             with self.subTest(sheet=name):
-                sheet = asset_loader.image_asset(f'animations/bosses/{name}.png')
+                sheet = asset_loader.image_asset(f'bosses/niu/{name}.png')
                 self.assertEqual(sheet.get_size(), (1312, 1199))
                 self.assertTrue(sheet.get_masks()[-1])
         self.assertGreaterEqual(asset_loader.image_asset('ui/title.png').get_width(), 1595)
-        self.assertEqual(asset_loader.image_asset('effects/boss_claw.png').get_size(), (426, 640))
+        self.assertEqual(asset_loader.image_asset('bosses/lobster/effects/boss_claw.png').get_size(), (426, 640))
 
     def test_desktop_home_title_does_not_overlap_mode_buttons(self):
         from game_core import menu_ui

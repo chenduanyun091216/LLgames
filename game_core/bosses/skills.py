@@ -26,9 +26,9 @@ BOSS_COLORS = {key: values[1] for key, values in SIGNATURES.items()}
 BOSS_COLORS.update(boss_niu=(255, 117, 50), boss_zongzong=(116, 237, 255))
 TRIDENT_IMAGES = ('effects/boss_trident_gold.png', 'effects/boss_trident_red.png')
 TRIDENT_INTERVAL_MS = 220
-CRAB_BURST_IMAGE = 'effects/boss_crab_burst.png'
-DRAGON_FIREBALL_IMAGE = 'effects/boss_dragon_fireball.png'
-SKILL_IMAGES = ('effects/boss_bite.png', 'effects/boss_claw.png', *TRIDENT_IMAGES,
+CRAB_BURST_IMAGE = 'bosses/crab/effects/boss_crab_burst.png'
+DRAGON_FIREBALL_IMAGE = 'bosses/dragon/effects/boss_dragon_fireball.png'
+SKILL_IMAGES = ('bosses/boss/effects/boss_bite.png', 'bosses/lobster/effects/boss_claw.png', *TRIDENT_IMAGES,
                 CRAB_BURST_IMAGE, DRAGON_FIREBALL_IMAGE,
                 'effects/bubble_crab.png', 'effects/bubble_crab_red.png')
 
@@ -281,12 +281,12 @@ class BossSignature:
             return False
         width, height = round(boss.w * 1.47), round(boss.h * 1.45)
         size = round(width * visual_scale), round(height * visual_scale)
-        image = image_asset('effects/boss_bite.png', size)
+        image = image_asset('bosses/boss/effects/boss_bite.png', size)
         if image is None:
             return False
         blit_lit_sprite(surface, image, (boss.x - image.get_width() / 2,
                                         boss.y - boss.h * .22 + (height - size[1]) / 2), (130, 189, 207), 84,
-                        source='effects/boss_bite.png', angle=180 if self.chasing_up else 0)
+                        source='bosses/boss/effects/boss_bite.png', angle=180 if self.chasing_up else 0)
         return True
 
 
@@ -296,7 +296,7 @@ def _claw_image(image, side):
 
 
 def _draw_claw(surface, x, y, side):
-    image = image_asset('effects/boss_claw.png')
+    image = image_asset('bosses/lobster/effects/boss_claw.png')
     if image is not None:
         image = _claw_image(image, side)
         Draw.line(surface, (255, 132, 113, 195), (x, y - 109), (x, y - 37), 4)

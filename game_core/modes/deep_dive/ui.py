@@ -244,7 +244,7 @@ class DeepDiveMode:
         p.rect(PANEL,(30,28,740,484),radius=15)
         p.text('深潜寻宝',55,47,38,INK,True)
         p.text('单人探索  ·  装货或起吊，母船签收后计入图鉴',56,99,17,MUTED)
-        p.art('sub',671,99,150,125)
+        p.art('props/sub.png', 671, 99, 150, 125, external=True)
         p.art(self.pilot,705,104,37,39,external=True)
         for i,sea in enumerate(SEAS):
             x = 55+i*230

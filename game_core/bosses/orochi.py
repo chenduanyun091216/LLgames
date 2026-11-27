@@ -167,12 +167,12 @@ class OrochiBoss(Boss):
     def _load_artwork(self):
         self._hd_artwork = asset_loader.image_variant()
         self.idle_frames = self._load_idle_frames()
-        self.slam_art = _load_art('animations/bosses/boss_orochi_slam.png')
-        self.laser_art = _load_art('animations/bosses/boss_orochi_laser.png')
-        split_sheet = image_asset('animations/bosses/anim_boss_orochi_split.png')
+        self.slam_art = _load_art('bosses/orochi/boss_orochi_slam.png')
+        self.laser_art = _load_art('bosses/orochi/boss_orochi_laser.png')
+        split_sheet = image_asset('bosses/orochi/anim_boss_orochi_split.png')
         self.split_frames = self._slice_sheet(split_sheet, self.SPLIT_COLUMNS, self.SPLIT_ROWS) if split_sheet else ()
         self.bubble_art = tuple(image_asset(f'effects/orochi_bubble_{name}.png') for name in self.BUBBLE_NAMES)
-        self.fire_art = _load_art('effects/orochi_fireball.png')
+        self.fire_art = _load_art('bosses/orochi/effects/orochi_fireball.png')
         self.gold_fire_art = _gold_fireball(self.fire_art) if self.fire_art is not None else None
 
     def should_attack(self, now):
@@ -228,7 +228,7 @@ class OrochiBoss(Boss):
 
     @classmethod
     def _load_idle_frames(cls):
-        sheet = image_asset('animations/bosses/anim_boss_orochi_idle.png')
+        sheet = image_asset('bosses/orochi/anim_boss_orochi_idle.png')
         if sheet is None:
             return ()
         return cls._slice_sheet(sheet, cls.IDLE_COLUMNS, cls.IDLE_ROWS)

@@ -212,7 +212,7 @@ class Paint:
                 self.circle((42,139,139),point(cx,cy),10,1)
         home_x,home_y = center(dive.map['dock'])
         self.rect((37,94,103),(*point(*dive.map['dock'][:2]),*dive.map['dock'][2:]),1,8)
-        self.art('side_view/dock.png',home_x-ox,home_y-oy-48,190,55,external=True)
+        self.art('props/dock.png',home_x-ox,home_y-oy-48,190,55,external=True)
         self.text('母船 · 泊位',*point(home_x-44,home_y-35),13,MINT,True)
         ax,ay = dive.map['air']
         if visible(ax,ay):
@@ -260,7 +260,7 @@ class Paint:
                 arrow = pygame.Vector2(point(dive.x,dive.y)) + direction
                 wing = direction.normalize().rotate(144)*11
                 Draw.lines(self.s,MINT,False,[arrow+wing,arrow,arrow+wing.rotate(72)],2)
-        self.art('sub',*point(dive.x,dive.y),73,55,reverse=fx<0)
+        self.art('props/sub.png', *point(dive.x, dive.y), 73, 55, reverse=fx<0, external=True)
         self.art(pilot,*point(dive.x+(-17 if fx<0 else 17),dive.y+1),19,20,external=True)
         return seconds
 
