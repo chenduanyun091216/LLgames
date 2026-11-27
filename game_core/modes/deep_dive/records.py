@@ -9,6 +9,7 @@ class DiveRecords:
         self.browser = getattr(platform, 'window', None)
         self.error = False
         self.data = {'discovered': [], 'best': {}}
+        self.revision = -1
         self.db = None
         if self.browser is not None:
             self.browser.ttgamesDiveRead()
@@ -45,9 +46,13 @@ class DiveRecords:
 
     def refresh(self):
         if self.browser is not None:
+            revision = self.browser.ttgamesDiveRevision()
+            if revision == self.revision:
+                return
             state = json.loads(str(self.browser.ttgamesDiveStatus()))
             self.error = state['error']
             self.merge(state['data']['discovered'], state['data']['best'])
+            self.revision = revision
         elif self.db is not None:
             self.merge((row[0] for row in self.db.execute('SELECT treasure FROM dive_catalog_v1')),
                        dict(self.db.execute('SELECT sea,value FROM dive_best_v1')))

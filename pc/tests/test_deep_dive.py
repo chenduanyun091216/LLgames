@@ -4,6 +4,7 @@ from itertools import combinations
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import Mock, patch
 
 from game_core.modes.deep_dive.dive import CONTENT, HZ, TREASURES, Dive, center
 from game_core.modes.deep_dive.records import DiveRecords
@@ -73,6 +74,25 @@ class Route:
 
 
 class DeepDiveTest(unittest.TestCase):
+    def test_browser_snapshot_refreshes_only_on_change(self):
+        browser = Mock()
+        browser.ttgamesDiveRevision.return_value = 0
+        browser.ttgamesDiveStatus.return_value = '{"error":false,"data":{"discovered":[],"best":{}}}'
+        with patch('platform.window', browser, create=True):
+            records = DiveRecords()
+        records.refresh()
+        browser.ttgamesDiveStatus.reset_mock()
+        for _ in range(300):
+            records.refresh()
+        browser.ttgamesDiveStatus.assert_not_called()
+
+        browser.ttgamesDiveRevision.return_value = 1
+        browser.ttgamesDiveStatus.return_value = '{"error":true,"data":{"discovered":["compass"],"best":{"wreck":55}}}'
+        records.refresh()
+        browser.ttgamesDiveStatus.assert_called_once_with()
+        self.assertTrue(records.error)
+        self.assertEqual(records.data, {'discovered': ['compass'], 'best': {'wreck': 55}})
+
     def test_all_basic_contracts_can_be_driven_and_nine_treasures_persist(self):
         with TemporaryDirectory() as temporary:
             path = Path(temporary) / 'records.sqlite3'

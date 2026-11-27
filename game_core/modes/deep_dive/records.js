@@ -3,7 +3,29 @@
     function records(name) {
         if (stores.has(name)) return stores.get(name);
         const state = {error: false, data: {discovered: [], best: {}}};
+        let revision = 0;
         let db;
+
+        function setError(error) {
+            if (state.error !== error) {
+                state.error = error;
+                revision++;
+            }
+        }
+
+        function merge(discovered, best) {
+            const catalog = [...new Set([...state.data.discovered, ...discovered])];
+            let changed = catalog.length !== state.data.discovered.length;
+            if (changed) state.data.discovered = catalog;
+            for (const [sea, value] of Object.entries(best)) {
+                const high = Math.max(state.data.best[sea] ?? 0, value);
+                if (state.data.best[sea] !== high) {
+                    state.data.best[sea] = high;
+                    changed = true;
+                }
+            }
+            if (changed) revision++;
+        }
         function open() {
             if (db) return Promise.resolve(db);
             return new Promise((resolve, reject) => {
@@ -32,15 +54,16 @@
                 });
                 return true;
             } catch {
-                state.error = true;
+                setError(true);
                 return false;
             }
         }
         async function read() {
-            await transact('readonly', tx => {
+            let discovered = [];
+            const best = {};
+            if (await transact('readonly', tx => {
                 const catalog = tx.objectStore('catalog').getAllKeys();
-                catalog.onsuccess = () => { state.data.discovered = [...new Set([...state.data.discovered,...catalog.result])]; };
-                const best = {};
+                catalog.onsuccess = () => { discovered = catalog.result; };
                 const cursor = tx.objectStore('best').openCursor();
                 cursor.onsuccess = () => {
                     const item = cursor.result;
@@ -48,10 +71,8 @@
                         if (typeof item.key === 'string') best[item.key] = item.value;
                         item.continue();
                     }
-                    else for (const [sea,value] of Object.entries(best))
-                        state.data.best[sea] = Math.max(state.data.best[sea] ?? 0,value);
                 };
-            });
+            })) merge(discovered, best);
         }
         async function write(run, sea, receipts, safe) {
             if (await transact('readwrite', tx => {
@@ -73,19 +94,16 @@
                     };
                 }
             })) {
-                state.error = false;
+                setError(false);
                 await read();
             }
         }
         // Serialize reads and writes from this page. IndexedDB serializes readwrite transactions across tabs.
         let queue = Promise.resolve();
-        const store = {state, read: () => { queue = queue.then(read); },
+        const store = {state, get revision() { return revision; }, read: () => { queue = queue.then(read); },
             write: (run, sea, receipts, safe) => {
-                state.data.discovered = [...new Set([...state.data.discovered, ...receipts.map(row => row[1])])];
-                if (safe) {
-                    const value = receipts.reduce((sum,row) => sum+row[2],0);
-                    state.data.best[sea] = Math.max(state.data.best[sea] ?? 0,value);
-                }
+                const best = safe ? {[sea]: receipts.reduce((sum, row) => sum + row[2], 0)} : {};
+                merge(receipts.map(row => row[1]), best);
                 queue = queue.then(() => write(run, sea, receipts, safe));
             }};
         stores.set(name,store);
@@ -96,4 +114,5 @@
     globalThis.ttgamesDiveRead = () => main.read();
     globalThis.ttgamesDiveWrite = data => main.write(...JSON.parse(data));
     globalThis.ttgamesDiveStatus = () => JSON.stringify(main.state);
+    globalThis.ttgamesDiveRevision = () => main.revision;
 })();
