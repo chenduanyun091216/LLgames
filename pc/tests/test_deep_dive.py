@@ -1,10 +1,7 @@
 """Deep Dive task-book routes, boundary ordering and cross-client receipts."""
 from collections import deque
 from itertools import combinations
-import json
 from pathlib import Path
-import shutil
-import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 
@@ -22,12 +19,9 @@ class Route:
     def __init__(self, dive):
         self.dive = dive
         self.room = 'dock'
-        self.inputs = []
 
     def step(self, x=0, y=0, held=(), pressed=(), interact=False):
-        args = (x,y,held,pressed,interact)
-        self.inputs.append(args)
-        self.dive.step(*args)
+        self.dive.step(x, y, held, pressed, interact)
 
     def drive(self, point):
         from math import hypot
@@ -188,31 +182,3 @@ class DeepDiveTest(unittest.TestCase):
         self.assertFalse(records.error)
         self.assertEqual(records.data['best'],{'wreck':0})
         records.close()
-
-    @unittest.skipUnless(shutil.which('node'),'Node is required for independent Phaser parity')
-    def test_phaser_replays_first_voyage_and_lift(self):
-        if not Path('phaser/src/dive-rules.js').is_file():
-            self.skipTest('Local Phaser client is required for parity')
-        cases = []
-        for sea,item,tools in (('wreck','01',('cutter','sonar')),('grotto','03',('lift_bag','sonar'))):
-            dive = Dive(sea,tools,0,True)
-            route = Route(dive)
-            route.acquire(dive.items[item])
-            route.home()
-            cases.append([sea,tools,route.inputs,dive.result,dive.tick,[dive.x,dive.y]])
-        script = """
-            import fs from 'node:fs';
-            import assert from 'node:assert/strict';
-            import {Dive} from './phaser/src/dive-rules.js';
-            const content=JSON.parse(fs.readFileSync('assets/modes/deep_dive/content.json','utf8'));
-            for(const [sea,tools,inputs,result,tick,point] of JSON.parse(fs.readFileSync(0,'utf8'))){
-                const dive=new Dive(content,sea,tools,0,true,'test');
-                for(const input of inputs)dive.step(...input);
-                assert.deepEqual(dive.result,result);
-                assert.equal(dive.tick,tick);
-                assert.ok(Math.hypot(dive.x-point[0],dive.y-point[1])<1e-6);
-            }
-        """
-        completed = subprocess.run(['node','--input-type=module','-e',script],
-                                   input=json.dumps(cases),encoding='utf-8',capture_output=True)
-        self.assertEqual(completed.returncode,0,completed.stderr)

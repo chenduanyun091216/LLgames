@@ -13,7 +13,6 @@ __pycache__/
 /assets/images_lg/
 
 # Standalone demos and archived assets/screenshots
-/phaser/
 /outputs/
 /pelican-bicycle.html
 

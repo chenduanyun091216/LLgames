@@ -742,7 +742,7 @@ def main():
         try:
             tls, setup_certificate = load_lan_tls(args.cert, args.key, args.setup_ca)
         except (OSError, ValueError) as exc:
-            parser.error(f'无法加载 HTTPS 证书：{exc}。请按 docs/网页版使用与部署.md 配置证书。')
+            parser.error(f'无法加载 HTTPS 证书：{exc}。请按 README.md 的「手机 HTTPS」一节配置证书。')
 
     current = source_manifest()
     if args.force or not (WEBROOT / 'index.html').is_file() or not MANIFEST.is_file():
