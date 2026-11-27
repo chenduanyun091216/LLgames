@@ -135,4 +135,4 @@ python -m online.tools.test_mobile_runtime --unified --orientation portrait --ou
 python -m online.tools.test_mobile_runtime --orientation landscape --output online/.test-preview-landscape
 ```
 
-真机帧率对照须固定两台设备、同一 Wi‑Fi、画质、方向、关卡及操作路线。两位玩家分别从 `?perf=1` 记录实际提交 FPS、帧间隔 P95、最大间隔和超过 50 ms 的帧数，同时查看浏览器刷新与快照间隔。暂停、旋转和重连单独记录。 [重构实施方案](docs/项目重构整改方案.md)
+真机帧率对照须固定两台设备、同一 Wi‑Fi、画质、方向、关卡及操作路线。两位玩家分别从 `?perf=1` 记录实际提交 FPS、帧间隔 P95、最大间隔和超过 50 ms 的帧数，同时查看浏览器刷新与快照间隔。暂停、旋转和重连单独记录。 [重构实施方案](docs/项目重构整改方案.md) · [迁移与验收记录](docs/重构迁移与验收记录.md)
