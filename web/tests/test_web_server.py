@@ -7,14 +7,17 @@ import tempfile
 import threading
 import unittest
 import urllib.request
+from dataclasses import replace
 from datetime import datetime, timezone
 from functools import partial
 from http.server import HTTPServer, SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
-from web import run_web
-from web.run_web import OfflineHandler, SetupHandler, prepare_image
+from online.tools.build_web import PREVIEW_BUILD
+from web import build, run_web
+from web.build import MAIN_BUILD, prepare_image
+from web.run_web import OfflineHandler, SetupHandler
 
 
 class WebServerTests(unittest.TestCase):
@@ -29,19 +32,25 @@ class WebServerTests(unittest.TestCase):
             (source / 'index.html').write_text('<html><head></head><body>ttgames.tar.gz</body></html>')
             Image.new('RGB', (1, 1)).save(source / 'favicon.png')
             output = root / 'web'
-            with patch.multiple(run_web, WEBROOT=output, MANIFEST=root / 'manifest.json'), \
-                    patch.object(run_web, 'package_runtime'), patch.object(run_web, 'source_manifest', return_value={}), \
-                    patch.object(run_web.time, 'time', return_value=instant.timestamp()):
+            target = replace(MAIN_BUILD, webroot=output, manifest=root / 'manifest.json')
+            with patch.object(build, 'package_runtime'), patch.object(build.time, 'time', return_value=instant.timestamp()):
                 cache_names = []
                 for payload in (b'first', b'second'):
                     (source / 'ttgames.tar.gz').write_bytes(payload)
-                    run_web.finalize_webroot(source)
+                    build.finalize_webroot(target, source, {})
                     html = (output / 'index.html').read_text(encoding='utf-8')
                     self.assertIn('id="ttgames-version" hidden>Web 20261122173700</small>', html)
                     self.assertEqual((output / 'play.html').read_text(encoding='utf-8'), html)
                     worker = (output / 'sw.js').read_text(encoding='utf-8')
                     cache_names.append(next(line for line in worker.splitlines() if line.startswith('const version =')))
                 self.assertNotEqual(*cache_names)
+                preview = replace(PREVIEW_BUILD, webroot=root / 'preview', manifest=root / 'preview.json')
+                (source / 'ttgames.tar.gz').write_bytes(b'preview')
+                build.finalize_webroot(preview, source, {})
+                self.assertFalse((preview.webroot / 'play.html').exists())
+                html = (preview.webroot / 'index.html').read_text(encoding='utf-8')
+                self.assertIn('<head><script src="bridge.js"></script>', html)
+                self.assertTrue((preview.webroot / 'bridge.js').is_file())
 
     def test_tls_key_cannot_be_loaded_from_public_build(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -74,7 +83,9 @@ class WebServerTests(unittest.TestCase):
     @unittest.skipUnless(os.name == 'nt', 'Windows locks the current directory')
     def test_prepare_sources_reuses_staging_held_open_on_windows(self):
         with tempfile.TemporaryDirectory() as directory:
-            staging = Path(directory).resolve()
+            target = replace(MAIN_BUILD, work_dir=Path(directory).resolve())
+            staging = target.staging
+            staging.mkdir()
             stale = staging / 'stale'
             stale.mkdir()
             (stale / 'asset.png').touch()
@@ -82,11 +93,11 @@ class WebServerTests(unittest.TestCase):
             previous_directory = Path.cwd()
             os.chdir(staging)
             try:
-                with patch.multiple(run_web, STAGING=staging, IMAGE_SOURCE=staging / 'images',
+                with patch.multiple(build, IMAGE_SOURCE=staging / 'images',
                                     SOURCE_FILES=(), CUTSCENE_SOURCES=()), \
-                        patch.object(run_web, 'download', side_effect=RuntimeError('stop before download')):
+                        patch.object(build, 'download', side_effect=RuntimeError('stop before download')):
                     with self.assertRaisesRegex(RuntimeError, 'stop before download'):
-                        run_web.prepare_sources()
+                        build.prepare_sources(target)
                 self.assertFalse(stale.exists())
                 self.assertFalse((staging / 'stale.txt').exists())
                 self.assertTrue((staging / 'main.py').is_file())
@@ -150,6 +161,33 @@ class WebServerTests(unittest.TestCase):
                             self.assertEqual(image.getpixel((0, 0)), (10, 20, 30, 150))
                 with Image.open(source) as image:
                     self.assertEqual(image.size, source_size)
+
+    def test_replacing_the_pc_pack_cannot_change_staged_web_images(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            standard = root / 'assets' / 'images'
+            large = standard.with_name('images_lg')
+            sprite = Path('enemies/enemy_sample.png')
+            for pack in (standard, large):
+                (pack / sprite).parent.mkdir(parents=True)
+            Image.new('RGBA', (800, 600), (0, 255, 0, 128)).save(standard / sprite)
+            Image.new('RGBA', (960, 720), 'red').save(large / sprite)
+
+            def staged_images(work_dir):
+                build.prepare_game_images(work_dir)
+                return {p.relative_to(work_dir): p.read_bytes() for p in work_dir.rglob('*.png')}
+
+            with patch.object(build, 'IMAGE_SOURCE', standard):
+                before = staged_images(root / 'before')
+                large.rename(large.with_name('original-4k'))
+                (large / sprite).parent.mkdir(parents=True)
+                Image.new('RGBA', (1200, 800), 'blue').save(large / sprite)
+                after = staged_images(root / 'after')
+
+            self.assertEqual(set(before), {Path('assets/images') / sprite, Path('assets/images-hd') / sprite})
+            self.assertEqual(before, after)
 
     def test_web_atlas_preserves_each_frame_without_blending_into_its_neighbor(self):
         from PIL import Image

@@ -1,46 +1,27 @@
 #!/usr/bin/env python3
-"""Build original Pygbag renderer and vendored runtime, exclusively under online/."""
+"""Build the standalone twelve-stage co-op preview under online/."""
 import argparse
-import importlib.util
-import shutil
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]
+from web.build import BuildTarget, ROOT, build_web
+
 ONLINE = ROOT / 'online'
-
-
-def configured_builder():
-    spec = importlib.util.spec_from_file_location('llonline_web_builder', ROOT / 'web/run_web.py')
-    builder = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(builder)
-    builder.BUILD = ONLINE / 'build'
-    builder.WEB_BUILD_DIR = ONLINE / '.web-build'
-    builder.TLS_DIR = builder.WEB_BUILD_DIR / 'tls'
-    builder.STAGING = builder.WEB_BUILD_DIR / 'ttgames'
-    builder.RESOURCE_CACHE = builder.WEB_BUILD_DIR / 'resources'
-    builder.WEBROOT = builder.BUILD / 'web'
-    builder.MANIFEST = builder.BUILD / '.manifest.json'
-    builder.SHELL_FILES = tuple(ONLINE / 'web' / name for name in ('shell.css','shell.js','sw.js'))
-    return builder
+PREVIEW_BUILD = BuildTarget(
+    work_dir=ONLINE / '.web-build',
+    webroot=ONLINE / 'build' / 'web',
+    manifest=ONLINE / 'build' / '.manifest.json',
+    shell_dir=ONLINE / 'web',
+    offline=False,
+    entry=ONLINE / 'client/main.py',
+    early_scripts=(ONLINE / 'web/bridge.js',),
+)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--force', action='store_true', help='Rebuild (the default; cache downloads are reused)')
     parser.parse_args()
-    b = configured_builder()
-    b.prepare_sources()
-    # The shared builder has already staged the online Python package.
-    shutil.copy2(ONLINE / 'client/main.py', b.STAGING / 'main.py')
-    output = b.build_pygbag()
-    b.finalize_webroot(output)
-    # Transport is loaded before the deferred shell; no service worker or CDN requests at run time.
-    shutil.copy2(ONLINE / 'web/bridge.js', b.WEBROOT / 'bridge.js')
-    index = b.WEBROOT / 'index.html'
-    html = index.read_text()
-    html = html.replace('<head>', '<head><script src="bridge.js"></script>')
-    index.write_text(html)
-    print(f'Online web build: {b.WEBROOT}')
+    build_web(PREVIEW_BUILD, force=True)
+    print(f'Online web build: {PREVIEW_BUILD.webroot}')
 
 
 if __name__ == '__main__':
