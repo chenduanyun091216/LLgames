@@ -2,13 +2,11 @@
 import json
 import math
 
+from game_core.modes.run_gun import TITLE as RUN_GUN_TITLE
+
 VERSION = 1
 UNIFIED_VERSION = 2
-COOP_MODES = {'run_gun': '横版突围', 'boss_duel': '今天我当 Boss', 'sub_courier': '双人潜艇快递', 'tide_race': '潮汐竞速'}
-EXTRA_MODES = {'boss_duel': 1, 'sub_courier': 1, 'tide_race': 1}
-BOSS_IDS = ('whale', 'mecha', 'orochi')
-CAST_ACTIONS = ('cast_1', 'cast_2', 'cast_3')
-DUEL_RESULT_ACTIONS = ('result_seen', 'rematch_ready', 'back_lobby')
+COOP_MODES = {'run_gun': RUN_GUN_TITLE}
 MAX_MESSAGE = 2048
 ACTIONS = frozenset(('skill1', 'skill2', 'laser', 'dart', 'shop_open', 'shop_close', 'revive', 'weapon', 'character', 'restart', 'suspend', 'resume', 'pause', 'unpause', 'continue', 'rage', 'upgrade', 'add_gold'))
 
@@ -37,9 +35,9 @@ def decode(raw, version=VERSION):
         specs.update({
             'mode_caps': ({'type','modes'}, set()),
             'mode_input': ({'type','seq','match_id','epoch','x','y','held'}, {'aim'}),
-            'mode_action': ({'type','seq','match_id','epoch','action'}, {'target'}),
+            'mode_action': ({'type','seq','match_id','epoch','action'}, {'key'}),
             'hello': ({'type', 'version', 'code'}, {'token', 'host_token', 'extra_modes'}),
-            'room_settings': ({'type', 'mode', 'orientation'}, {'difficulty', 'start_level', 'mode_options'}),
+            'room_settings': ({'type', 'mode', 'orientation'}, {'difficulty', 'start_level'}),
             'ready': ({'type', 'ready', 'settings_revision'}, set()),
             'start': ({'type', 'settings_revision'}, set()),
             'ack_notice': ({'type', 'event_id', 'match_id'}, set()),
@@ -77,21 +75,6 @@ def decode(raw, version=VERSION):
                 raise ProtocolError('invalid_campaign_settings')
         elif 'difficulty' in msg or 'start_level' in msg:
             raise ProtocolError('invalid_infinite_settings')
-        if msg['mode'] == 'boss_duel':
-            options = msg.get('mode_options')
-            if not isinstance(options, dict) or set(options) != {'boss'} or options['boss'] not in BOSS_IDS:
-                raise ProtocolError('invalid_boss_settings')
-        elif msg['mode'] == 'sub_courier':
-            options = msg.get('mode_options')
-            if not isinstance(options, dict) or options.keys() != {'order'} or options['order'] not in ('jelly', 'express', 'calf'):
-                raise ProtocolError('invalid_order')
-        elif msg['mode'] == 'tide_race':
-            from game_core.modes.tide_race.race import TRACK_IDS
-            options = msg.get('mode_options')
-            if not isinstance(options, dict) or options.keys() != {'track'} or options['track'] not in TRACK_IDS:
-                raise ProtocolError('invalid_track')
-        elif 'mode_options' in msg:
-            raise ProtocolError('unexpected_mode_options')
     if kind == 'ack_notice' and not all(valid_id(msg[key]) for key in ('event_id', 'match_id')):
         raise ProtocolError('invalid_notice')
     if kind == 'ready' and type(msg['ready']) is not bool:
@@ -113,18 +96,12 @@ def decode(raw, version=VERSION):
             raise ProtocolError('invalid_aim')
         if kind == 'mode_action':
             action = msg['action']
-            if action not in ('jump', 'continue_solo', 'end_run', 'skill1', 'skill2', 'weapon', 'hero',
-                              'launch', 'dash', 'round_ready', *CAST_ACTIONS, *DUEL_RESULT_ACTIONS,
-                              'power_next', 'station_next', 'deliver', 'swap_request',
-                              'signal_dive', 'signal_slow', 'signal_cargo', 'signal_dock'):
+            if action not in ('jump', 'continue_solo', 'end_run', 'skill1', 'skill2', 'laser', 'dart',
+                              'weapon', 'weapon_prev', 'weapon_next', 'hero'):
                 raise ProtocolError('invalid_mode_action')
-            target = msg.get('target')
-            if action in CAST_ACTIONS:
-                if not isinstance(target, list) or len(target) != 2 or any(
-                        type(n) is not int or not 0 <= n <= 1000 for n in target):
-                    raise ProtocolError('invalid_target')
-            elif 'target' in msg:
-                raise ProtocolError('unexpected_target')
+            if 'key' in msg and (action not in ('weapon', 'hero') or not isinstance(msg['key'], str)
+                                 or not 1 <= len(msg['key']) <= 32):
+                raise ProtocolError('invalid_mode_key')
     if kind in ('input', 'action','mode_input','mode_action'):
         if type(msg['seq']) is not int or not 0 <= msg['seq'] < 2**53:
             raise ProtocolError('invalid_sequence')

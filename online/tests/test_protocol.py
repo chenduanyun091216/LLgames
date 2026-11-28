@@ -1,6 +1,6 @@
 import json
 import unittest
-from online.shared.protocol import decode, ProtocolError
+from online.shared.protocol import UNIFIED_VERSION, ProtocolError, decode
 from online.server.app import allowed_host
 
 class ProtocolTests(unittest.TestCase):
@@ -23,3 +23,10 @@ class ProtocolTests(unittest.TestCase):
             self.assertTrue(allowed_host(host), host)
         for host in ['evil.com', '127.0.0.1.evil.com', '8.8.8.8', '0.0.0.0', 'localhost@evil.com', '127.0.0.1/foo', '127.0.0.1:bad']:
             self.assertFalse(allowed_host(host), host)
+
+    def test_unified_room_accepts_side_scrolling_and_rejects_removed_modes(self):
+        settings = {'type': 'room_settings', 'mode': 'run_gun', 'orientation': 'landscape'}
+        self.assertEqual(decode(json.dumps(settings), UNIFIED_VERSION), settings)
+        for mode in ('boss_duel', 'deep_dive', 'sub_courier', 'tide_race'):
+            with self.subTest(mode=mode), self.assertRaisesRegex(ProtocolError, 'invalid_settings'):
+                decode(json.dumps(dict(settings, mode=mode)), UNIFIED_VERSION)

@@ -483,7 +483,10 @@ class NiuBoss(Boss):
         pattern = self._choose_attack_skill(skills)
         self.last_pattern = pattern
         tier = self.bdef.get('campaign_tier')
-        warning = 0 if opening else (1200, 1000, 850)[tier] if tier is not None else 900
+        if opening:
+            warning = self.bdef.get('opening_lightning_warning_ms', 0)
+        else:
+            warning = (1200, 1000, 850)[tier] if tier is not None else 900
         recovery = (2000, 1700, 1400)[tier] if tier is not None else 0
         if pattern == 'axes':
             return [ReturningAxe(self, -1, max(40, min(config.SCREEN_WIDTH - 40, player_x - 55)), True),
@@ -930,7 +933,7 @@ class ZongBoss(Boss):
         alive = [i for i in range(2) if self.body_hp[i] > 0]
         if len(alive) == 1:
             i = alive[0]
-            self.body_hp[i] = max(0, self.body_hp[i] - damage * 2)
+            self.body_hp[i] = max(0, self.body_hp[i] - damage * self.bdef.get('solo_body_damage_mult', 2))
         elif self.fusion_mode == 'rage':
             for i in alive:
                 self.body_hp[i] = max(0, self.body_hp[i] - damage / len(alive))

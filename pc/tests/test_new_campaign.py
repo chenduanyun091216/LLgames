@@ -2,6 +2,7 @@
 import os
 import random
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
@@ -337,32 +338,86 @@ class NewCampaignTests(unittest.TestCase):
 
     def test_infinite_rollover_increases_difficulty_in_desktop_and_web_controls(self):
         for desktop in (True, False):
-            with self.subTest(desktop=desktop):
-                game = self.game(desktop=desktop)
+            with self.subTest(desktop=desktop), patch.object(config, 'game_ticks', return_value=10000) as clock:
+                game = Game(web=not desktop, desktop_controls=desktop)
+                game.mobile_controls.auto_fire = False
                 game._begin_infinite_run(12)
                 self.assertIsInstance(game.boss, OrochiBoss)
-                self.assertEqual((game.boss.max_hp, game.boss.attack_interval), (292, 3300))
+                final_hp, final_interval = game.boss.max_hp, game.boss.attack_interval
+                self.assertTrue(game.try_switch_weapon('rifle'))
+                self.assertTrue(game.try_switch_character('fire'))
                 game.player.weapon_upgrades['rifle'] = 2
+                projectile = SimpleNamespace(owner=game.player, damage=config.SKILL_DAMAGE['fireball'])
+                with patch('game_core.game.random.random', return_value=.99):
+                    game._shoot(clock.return_value)
+                bullet_damage = game._bullet_damage(game.bullets[0], clock.return_value)
+                skill_damage = game._skill_projectile_damage(projectile, game.boss, clock.return_value)
+                wave_interval, enemy_speed = game.spawn_interval, game._enemy_speed_multiplier()
                 game.boss._start_death(config.game_ticks() - OrochiBoss.DEATH_DURATION)
                 self.assertTrue(game._settle_boss_if_killed())
                 self.assertEqual((game.chapter, game.infinite_background_level, game.state),
                                  (13, 1, GameState.PLAYING))
+                self.assertEqual((game.player.current_weapon, game.player.character), ('rifle', 'fire'))
                 self.assertEqual(game.player.weapon_upgrades['rifle'], 2)
-                self.assertEqual((game.spawn_interval, game._infinite_density(config.game_ticks())), (1190, 8))
+                self.assertLess(game.spawn_interval, wave_interval)
+                self.assertGreater(game._enemy_speed_multiplier(), enemy_speed)
+                self.assertEqual(game._infinite_density(), 8)
                 with patch('game_core.game.random.random', return_value=.99):
-                    game._update_playing(game.last_spawn_time + game.spawn_interval)
+                    clock.return_value += 1500
+                    game.update()
+                    game._shoot(clock.return_value)
+                self.assertEqual(game._bullet_damage(game.bullets[0], clock.return_value), bullet_damage)
+                self.assertEqual(game._skill_projectile_damage(projectile, None, clock.return_value), skill_damage)
                 enemy, = game.enemies
-                self.assertAlmostEqual(enemy.max_hp, 3 * 1.32)
-                self.assertEqual((enemy.attack_interval_min, enemy.attack_interval_max), (4900, 7700))
+                self.assertAlmostEqual(enemy.max_hp, 3 * 1.50)
+                self.assertEqual((enemy.attack_interval_min, enemy.attack_interval_max), (4450, 7100))
                 enemy.y = enemy.ENTRY_END_Y
                 enemy.hit_by('pistol', 3)
                 self.assertFalse(enemy.is_killed('pistol'))
-                enemy.hit_by('rifle', 1.5)
+                enemy.hit_by('rifle', 2.1)
                 self.assertTrue(enemy.is_killed('rifle'))
                 game.background_scroll_ticks = BACKGROUND_SCROLL_TICKS - 1
                 game.update()
                 self.assertEqual(game.boss.bdef['key'], 'boss_lobster')
-                self.assertEqual((game.boss.max_hp, game.boss.attack_interval), (299, 3168))
+                self.assertGreater(game.boss.max_hp, final_hp)
+                self.assertLess(game.boss.attack_interval, final_interval)
+
+                game.boss.y, game.boss.entered = 60, True
+                game.boss.fight_start_time = game.boss.last_attack_time = clock.return_value
+                clock.return_value += config.BOSS_OPENING_DELAY_MS
+                with patch('game_core.game.random.random', return_value=.99):
+                    game.update()
+                aimed = [shot for shot in game.boss_projectiles if shot.speed == 4.8]
+                self.assertEqual(len(aimed), 3)
+                for shot, offset in zip(aimed, (-16, 0, 16)):
+                    self.assertAlmostEqual(shot.angle - aimed[1].angle, offset)
+                    self.assertEqual(shot.damage, 1)
+
+    def test_second_infinite_rollover_adds_brief_tracking_fire(self):
+        for desktop in (True, False):
+            with self.subTest(desktop=desktop), patch.object(config, 'game_ticks', return_value=10000) as clock:
+                game = Game(web=not desktop, desktop_controls=desktop)
+                game.mobile_controls.auto_fire = False
+                game._begin_infinite_run(24)
+                orochi = game.boss
+                self.assertIsInstance(orochi, OrochiBoss)
+                self.assertGreater(orochi._head_health_base, config.INFINITE_PROGRESSION['orochi_head_health_cap'])
+                orochi._start_death(clock.return_value - OrochiBoss.DEATH_DURATION)
+                self.assertTrue(game._settle_boss_if_killed())
+                self.assertEqual((game.chapter, game.infinite_background_level), (25, 1))
+                game.background_scroll_ticks = BACKGROUND_SCROLL_TICKS - 1
+                game.update()
+                lobster = game.boss
+                self.assertEqual(lobster.bdef['key'], 'boss_lobster')
+                self.assertGreater(lobster.max_hp, orochi.max_hp)
+                lobster.y, lobster.entered = 60, True
+                lobster.fight_start_time = lobster.last_attack_time = clock.return_value
+                clock.return_value += config.BOSS_OPENING_DELAY_MS
+                with patch('game_core.game.random.random', return_value=.99):
+                    game.update()
+                tracking, = [shot for shot in game.boss_projectiles if shot.homing]
+                self.assertEqual(tracking.homing_duration, 650)
+                self.assertEqual(tracking.damage, 1)
 
     def test_temple_worm_inherits_thirty_percent_hp_and_pursues(self):
         game = self.game()

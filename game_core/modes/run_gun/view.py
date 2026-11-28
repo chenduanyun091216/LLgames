@@ -1,8 +1,11 @@
 """Local controls and rendering for the authoritative platform game."""
+import math
 from time import monotonic
 import pygame
 
 from game_core import config
+from game_core.entities import Bullet
+from .controls import KEYPAD_AIM, SPACE, command_for
 from .game import RunGun
 from .art import draw_scene
 
@@ -14,19 +17,36 @@ class SideView:
         self.last_input=None
         self.sent=0
 
+    @staticmethod
+    def snapshot_bullets(world):
+        styles = world.get('bullet_styles')
+        for i, (x, y, dx, dy, weapon, _) in enumerate(world['bullets']):
+            heading = math.degrees(math.atan2(dx, -dy))
+            # Older rooms only sent velocity. Their shot spread is relative to the closest 45° aim.
+            spread = round(heading - round(heading / 45) * 45)
+            bullet = Bullet(x, y, config.WEAPON_DEFS[weapon], weapon, angle=spread)
+            bullet.angle = heading
+            if styles is not None:
+                bullet.radius, color = styles[i]
+                bullet.color = tuple(color)
+            yield bullet
+
     def frame(self,lan,game,state,events,away,window):
         world=state['world']
         context=state['match_id'],world['epoch']
         if self.context!=context:
-            self.actor=RunGun(world['stage'],touch=game.mobile_web)
+            auto_fire = self.actor.auto_fire if self.actor is not None and self.context[0] == context[0] else False
+            self.actor = RunGun(world['stage'], touch=game.mobile_web, controls=game.controls, auto_fire=auto_fire)
             self.context=context
             self.last_input=None
         a=self.actor
         me=next(p for p in state['players'] if p['slot']==int(lan.transport.slot))
         a.x,a.y,a.hp=me['x'],me['y'],me['hp']
         a.facing,a.crouching=me['facing'],me['crouching']
+        a.grounded = me.get('grounded', True)
+        a.radiation_view = me.get('radiation', (None, None))
         a.camera,a.tick=world['camera'],world['clock']
-        a.bullets,a.crabs=world['bullets'],world['crabs']
+        a.bullets, a.crabs = list(self.snapshot_bullets(world)), world['crabs']
         a.objectives,a.objective_ticks=world['objectives'],world['winch']
         a.player.character=me.get('character')
         a.player.current_weapon=me.get('weapon','pistol')
@@ -40,64 +60,78 @@ class SideView:
         if 'encounter' in world:
             for key in ('units','boss','shots','zones','clock'):
                 setattr(a.encounter,key,world['encounter'][key])
+            a.combat_feedback.sync(world['encounter'].get('feedback', ()), a.encounter.clock, a.camera, a.WIDTH,
+                                   audible=not away and not state['paused'])
         a.state='playing'
-        def action(name):
-            lan.transport.send(dict(type='mode_action',epoch=world['epoch'],action=name))
+        def action(name, key=None):
+            message = dict(type='mode_action', epoch=world['epoch'], action=name)
+            if key is not None:
+                message['key'] = key
+            lan.transport.send(message)
         bounds=a.surface.get_rect().fit(config.SCR.get_rect())
         bounds.center=config.SCR.get_rect().center
         for e in events:
-            key=None
+            command = key = None
             if e.type==pygame.KEYDOWN:
-                key=e.key
+                if e.key == pygame.K_ESCAPE or (e.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and state['phase'] != 'playing'):
+                    command = 'leave'
+                elif e.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and world['choice']:
+                    command = 'continue_solo'
+                elif not getattr(e, 'repeat', False):
+                    command, key = command_for(a.bindings, e.key, getattr(e, 'mod', 0))
             elif e.type in (pygame.FINGERDOWN,pygame.MOUSEBUTTONDOWN):
                 if e.type==pygame.MOUSEBUTTONDOWN and getattr(e,'touch',False):continue
                 pos=(game.mobile_controls.event_position(e) if e.type==pygame.FINGERDOWN
                      else config.window_to_game(e.pos))
                 pt=((pos[0]-bounds.x)*960/bounds.w,(pos[1]-bounds.y)*540/bounds.h)
-                if state['phase']!='playing':key=pygame.K_ESCAPE
-                elif world['choice']:key=pygame.K_RETURN if pt[0]<480 else pygame.K_ESCAPE
+                if state['phase'] != 'playing':
+                    command = 'leave'
+                elif world['choice']:
+                    command = 'continue_solo' if pt[0] < 480 else 'leave'
                 else:
                     for name,r in a.buttons().items():
                         if r.collidepoint(pt):
                             a.touches[getattr(e,'finger_id','mouse')]=name
                             if name=='shoot' and e.type==pygame.FINGERDOWN:a.touch_aim[e.finger_id]=(e.x,e.y)
-                            if name in ('hero','weapon','skill1','skill2'):action(name)
-                            if name=='jump':key=pygame.K_k
-                            elif name=='pause':key=pygame.K_p
-                    a.auto=e.type==pygame.FINGERDOWN
+                            if name not in a.held_keys or name == 'jump':
+                                command = name
+                            break
+                    if e.type == pygame.FINGERDOWN:
+                        a.touch = True
             elif e.type==pygame.FINGERMOTION and e.finger_id in a.touch_aim:
                 ox,oy=a.touch_aim[e.finger_id]
                 if abs(e.x-ox)+abs(e.y-oy)>.015:a.manual_aim=a.octant((e.x-ox)*bounds.w,(e.y-oy)*bounds.h)
             elif e.type in (pygame.FINGERUP,pygame.MOUSEBUTTONUP):
                 if a.touch_aim.pop(getattr(e,'finger_id','mouse'),None) is not None:a.manual_aim=None
                 a.touches.pop(getattr(e,'finger_id','mouse'),None)
-            commands={pygame.K_c:'hero',pygame.K_TAB:'weapon',pygame.K_u:'skill1',pygame.K_i:'skill2'}
-            if key in commands and not state['paused'] and not getattr(e,'repeat',False):
-                action(commands[key])
-            if key==pygame.K_ESCAPE or (key==pygame.K_RETURN and state['phase']!='playing'):
+            if command == 'leave':
                 lan.leave()
                 return
-            if key==pygame.K_RETURN and world['choice']:action('continue_solo')
-            if key==pygame.K_p:lan.send('unpause' if state['paused'] else 'pause')
-            if key in (pygame.K_SPACE,pygame.K_k) and not state['paused'] and not getattr(e,'repeat',False):action('jump')
+            if command == 'pause':
+                lan.send('unpause' if state['paused'] else 'pause')
+            elif command == 'auto_fire':
+                a.command(command)
+            elif command and not state['paused'] and not away:
+                action(command, key)
         keys=pygame.key.get_pressed()
-        a.keys={k for k in (pygame.K_a,pygame.K_d,pygame.K_w,pygame.K_s,pygame.K_LEFT,pygame.K_RIGHT,
-                            pygame.K_DOWN,pygame.K_UP,pygame.K_j,pygame.K_e,pygame.K_l,pygame.K_SPACE,pygame.K_k,pygame.K_KP2,pygame.K_KP4,pygame.K_KP6,pygame.K_KP8) if keys[k]}
-        inputs=(int(a.pressed('right',pygame.K_d,pygame.K_RIGHT))-int(a.pressed('left',pygame.K_a,pygame.K_LEFT)),
-                int(a.pressed('down',pygame.K_s,pygame.K_DOWN))-int(a.pressed('up',pygame.K_w,pygame.K_UP)),
-                int(a.auto or a.pressed('shoot',pygame.K_j))+2*int(pygame.K_l in a.keys)+
-                4*int(a.pressed('use',pygame.K_e))+8*int(a.pressed('jump',pygame.K_k,pygame.K_SPACE)))
-        inputs=(*inputs,a.aim_direction())
+        a.keys = {key for bindings in a.held_keys.values() for key in bindings if keys[key]}
+        a.keys.update(key for key in KEYPAD_AIM if keys[key])
+        if a.bindings['laser'] == SPACE and pygame.key.get_mods() & pygame.KMOD_SHIFT:
+            a.keys.discard(SPACE)
+        inputs = a.room_input()
         if state['paused'] or away:
             a.reset_input()
             self.last_input=None
         elif state['phase']=='playing' and (inputs!=self.last_input or monotonic()-self.sent>.05):
-            lan.transport.send(dict(type='mode_input',epoch=world['epoch'],x=inputs[0],y=inputs[1],held=inputs[2],aim=list(inputs[3])))
+            msg = dict(type='mode_input', epoch=world['epoch'], x=inputs[0], y=inputs[1], held=inputs[2])
+            if inputs[3] is not None:
+                msg['aim'] = list(inputs[3])
+            lan.transport.send(msg)
             self.sent=monotonic()
             self.last_input=inputs
         notice=({'won':'撤离成功　回车返回','lost':'撤离失败　回车返回'}.get(state['phase']) or
                 ('队友离开　回车或点左侧继续　Esc 或点右侧退出' if world['choice'] else
-                 ('已暂停　P 继续' if state['paused'] else '')))
+                ('已暂停　H 继续' if state['paused'] else '')))
         target=window.subsurface((config.VIEW_OFFSET,config.VIEW_SIZE))
         draw_scene(a,target,teammates=[p for p in state['players'] if p['slot']!=me['slot']],notice=notice)
         lan.drawn_to_window=True

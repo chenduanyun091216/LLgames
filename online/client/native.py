@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
 
-from online.shared.protocol import EXTRA_MODES, UNIFIED_VERSION
+from online.shared.protocol import UNIFIED_VERSION
 
 
 class NativeTransport:
@@ -37,7 +37,6 @@ class NativeTransport:
         self.invite = ''
         self.leave_id = None
         self.create_id = None
-        self.extra_modes = {}
 
     @property
     def ready(self):
@@ -154,19 +153,12 @@ class NativeTransport:
 
     async def receive(self):
         tls = self.local_tls if self.target == self.origin else True
-        async with self.http().get(self.target + '/health', ssl=tls) as response:
-            info = await response.json() if response.ok else {}
-            remote_modes = info.get('extra_modes') or {}
-            self.extra_modes = {m: rev for m, rev in EXTRA_MODES.items()
-                                if remote_modes.get(m) == rev}
         async with self.http().ws_connect(self.target + '/ws', origin=self.target, heartbeat=10,
                                           ssl=tls,
                                           max_msg_size=16 * 1024 * 1024) as ws:
             self.socket = ws
             self.seq = 0
             hello = {'type': 'hello', 'version': UNIFIED_VERSION, 'code': self.code}
-            if self.extra_modes:
-                hello['extra_modes'] = self.extra_modes
             if self.token:
                 hello['token'] = self.token
             elif self.host_token:

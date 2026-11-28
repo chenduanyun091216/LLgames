@@ -488,7 +488,7 @@ CAMPAIGN_SPECIAL_ENEMY_ATTACKS = {
                    'speed': 5.2, 'aimed': True, 'color': (123, 241, 194)},
 }
 CAMPAIGN_ENEMY_ATTACK_MS = ((10500, 14500), (7500, 10500), (5500, 8200))
-INFINITE_ENEMY_ATTACK_MS = (4900, 7700)
+INFINITE_ENEMY_ATTACK_MS = (4750, 7400)
 CAMPAIGN_TEMPLE_FAN_ENEMIES = ('ancient_ray', 'ancient_seahorse')
 CAMPAIGN_TEMPLE_FAN_ANGLES = ((0,), (-9, 9), (-16, 0, 16))
 TRENCH_FAN_ANGLES = ((-24, 0, 24), (-24, -8, 8, 24), (-28, -14, 0, 14, 28))
@@ -556,30 +556,59 @@ WEAPON_UPGRADE_DESCRIPTIONS = {
     ),
 }
 
-# 无限模式 Boss 首轮参数，按 BOSS_DEFS 顺序排列。
-INFINITE_BOSS_HP = (32, 48, 68, 92, 120, 150, 176, 200, 226, 248, 270, 292)
-INFINITE_BOSS_ATTACK_MS = (4400, 4100, 3850, 3600, 3400, 3250, 5100, 3700, 4200, 4400, 3900, 3300)
-INFINITE_REINFORCEMENT_MS = (5500, 5000, 4600, 4300, 4000, 4200, 4300, 4600, 5800, 6200, 0, 0)
-INFINITE_REINFORCEMENT_CAP = (1, 1, 2, 2, 2, 2, 2, 2, 1, 1, 0, 0)
+# 无限模式首轮首领参数，按 BOSS_DEFS 顺序排列。
+INFINITE_BOSS_HP = (40, 58, 90, 122, 156, 204, 237, 268, 358, 408, 455, 489)
+INFINITE_BOSS_ATTACK_MS = (4200, 3975, 3775, 3600, 3510, 3460, 3400, 3340, 3275, 3200, 3040, 2700)
+# 补偿首领体型、可持续命中的时间与回轮招式的差异。
+INFINITE_BOSS_DAMAGE_TAKEN = {
+    'boss_zongzong': .96, 'boss_mecha_lizard': .79, 'boss_ancient_whale': .81,
+    'boss_shieldfish': .93, 'boss_orochi': .95,
+}
+INFINITE_RETURN_BOSS_DAMAGE_TAKEN = {
+    'boss_lobster': .80, 'boss_crab': .75, 'boss_octopus': .84, 'boss_shark': .82,
+    'boss_dragon': .86, 'boss': .91, 'boss_niu': .89, 'boss_zongzong': .93,
+    'boss_mecha_lizard': .75, 'boss_ancient_whale': .79, 'boss_shieldfish': .84, 'boss_orochi': .90,
+}
+INFINITE_LATE_BOSS_DAMAGE_TAKEN = {'boss_lobster': .84, 'boss_crab': .78}
+INFINITE_BOSS_AIMED_FANS = {
+    'boss_lobster': (4.8, (-16, 0, 16)),
+    'boss_crab': (5.0, (-18, 0, 18)),
+    'boss_shark': (5.1, (-22, 0, 22)),
+    'boss_dragon': (5.1, (-22, 0, 22)),
+    'boss_niu': (4.8, (-19, 0, 19)),
+}
+INFINITE_REINFORCEMENT_MS = (5400, 5110, 4700, 4450, 4200, 4200, 4225, 4325, 4750, 4875, 0, 0)
+INFINITE_REINFORCEMENT_CAP = (1, 1, 1, 2, 2, 2, 2, 2, 1, 1, 0, 0)
 INFINITE_PROGRESSION = {
-    'boss_hp_per_chapter': 7,
-    'boss_attack_reduction_per_round': 4,
-    'boss_attack_min_percent': 72,
+    'boss_hp_repeat_bonus': 40,
+    'boss_hp_per_chapter': 24,
+    'boss_attack_step_ms': 20,
+    'boss_attack_min_ms': 1950,
     'boss_signature_repeat_ms': 9400,
-    'reinforcement_reduction_per_round': 5,
-    'reinforcement_min_percent': 75,
+    'boss_signature_step_ms': 80,
+    'boss_signature_min_ms': 7200,
+    'classic_boss_move_start': 0.58,
+    'classic_boss_move_per_chapter': 0.025,
+    'classic_boss_move_max': 0.96,
+    'orochi_head_health_cap': 280,
+    'orochi_head_health_per_round': 30,
+    'orochi_head_health_max': 360,
+    'reinforcement_step_ms': 30,
+    'reinforcement_repeat_ms': 4300,
+    'reinforcement_min_ms': 2600,
     'reinforcement_extra_cap': 2,
-    'enemy_health_start_percent': 108,
-    'enemy_health_first_round_step': 2,
+    'enemy_health_start_percent': 114,
     'enemy_health_per_chapter': 3,
+    'enemy_attack_step_ms': 25,
+    'enemy_attack_max_reduction_ms': 600,
     'enemy_special_opening_reduction_ms': 200,
-    'enemy_move_start': 1.20,
-    'enemy_move_per_round': 0.04,
-    'enemy_move_max': 1.36,
+    'enemy_move_start': 1.22,
+    'enemy_move_per_chapter': 0.0075,
+    'enemy_move_max': 1.45,
     'zong_spawn_chance': 0.05,
     'large_spawn_chance': 0.16,
     'fast_spawn_chance': 0.12,
-    'wave_spawn_start_ms': 1550,
-    'wave_spawn_step_ms': 60,
-    'wave_spawn_min_ms': 850,
+    'wave_spawn_start_ms': 1490,
+    'wave_spawn_step_ms': 32,
+    'wave_spawn_min_ms': 830,
 }

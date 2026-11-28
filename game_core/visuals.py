@@ -5,8 +5,31 @@ from functools import lru_cache
 
 import pygame
 
-from .config import make_font
+from .config import WEAPON_DEFS, make_font
 from .render import Draw, RenderSurface, blit_effect, effect_layer
+
+
+def draw_muzzle_flash(target, origin, direction, weapon, strength, *, scale=1):
+    width, depth = {'pistol': (11, 24), 'rifle': (9, 30), 'shotgun': (22, 24), 'sniper': (12, 44)}[weapon]
+    width, depth = (round(width * strength) + 4) * scale, (round(depth * strength) + 6) * scale
+    color = WEAPON_DEFS[weapon].color
+    alpha = round(245 * strength)
+    x, y = origin
+    dx, dy = direction
+    length = math.hypot(dx, dy)
+    dx, dy = dx / length, dy / length
+
+    def point(side, back):
+        return x - dy * side - dx * back, y + dx * side - dy * back
+
+    draw_glow(target, tuple(map(round, point(0, -depth / 3))), round(28 * scale), color, alpha)
+    Draw.polygon(target, (*color, alpha), [point(0, -depth), point(-width, 3 * scale),
+                 point(0, 7 * scale), point(width, 3 * scale)])
+    Draw.polygon(target, (255, 245, 190, alpha), [point(0, -depth * .68),
+                 point(-width * .42, 2 * scale), point(width * .42, 2 * scale)])
+    for side in (-1, 1):
+        Draw.line(target, (*color, alpha * 2 // 3), point(side * width, -4 * scale),
+                  point(side * (width + 7 * scale), -depth * .62), 2)
 
 
 def draw_missile_trail(surf, trail, width, *, blue=False):

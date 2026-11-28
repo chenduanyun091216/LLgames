@@ -1,9 +1,10 @@
-"""Input and menus shared by independent arcade modes."""
+"""Entry menu and presentation helpers for the side-scrolling game."""
 from functools import lru_cache
 
 import pygame
 
 from . import config
+from .modes.run_gun import TITLE
 
 
 @lru_cache(maxsize=32)
@@ -74,89 +75,39 @@ class ArcadeMenu:
         return True
 
 
-class ModeHub:
-    def __init__(self,game):
-        self.game=game
-        self.closed=False
-        self.tide_best = {}
-        self.tide_intro = False
-        self.home()
+class RunGunMenu:
+    def __init__(self, game):
+        self.game = game
+        self.lan = getattr(game, 'arcade_lan', None)
+        self.closed = False
+        options = [('单人出发', self.solo)]
+        if self.lan is not None:
+            options.extend([('创建双人房间', self.create), ('加入房间', self.join)])
+        options.append(('返回首页', self.close))
+        self.menu = self.active = ArcadeMenu(TITLE, options)
 
-    def home(self):
-        self.menu=ArcadeMenu('玩法大厅',[
-            ('横版突围　·　单人或双人合作',self.run_gun),
-            ('深潜寻宝　·　单人探索',self.deep_dive),
-            ('今天我当 Boss　·　双人换边对决',self.boss_duel),
-            ('双人潜艇快递　·　双人合作',self.sub_courier),
-            ('潮汐竞速　·　单人计时或双人竞速',self.tide_race),
-            ('返回首页',self.exit)])
-        self.active=self.menu
-
-    def restore_home(self):
-        self.active = self.menu
-
-    def exit(self):
-        self.closed=True
-
-    def run_gun(self):
+    def solo(self):
         from .modes.run_gun.game import RunGun
-        def solo():
-            self.active=RunGun(player=self.game.player,touch=self.game.mobile_web)
-            self.active.choose_stage()
-        self.choose_party('横版突围','run_gun',solo)
 
-    def tide_race(self):
-        self.choose_party('潮汐竞速', 'tide_race', self.tide_tracks)
+        self.active = RunGun(player=self.game.player, touch=self.game.mobile_web, controls=self.game.controls)
+        self.active.choose_stage()
 
-    def tide_tracks(self):
-        from .modes.tide_race.race import content
-        from .modes.tide_race.ui import TideRaceMode
+    def create(self):
+        self.lan.requested_mode = 'run_gun'
+        self.lan.start_room('create')
+        self.close()
 
-        def select(track):
-            self.active = TideRaceMode(track, self.game, self.tide_tracks,
-                                       show_tip=track == 'lighthouse' and not self.tide_intro,
-                                       session=self.tide_best)
-            if track == 'lighthouse':
-                self.tide_intro = True
+    def join(self):
+        self.lan.join_form()
+        self.close()
 
-        tracks = content()['tracks']
-        self.active = ArcadeMenu('潮汐竞速 · 选择赛道', [
-            *[(item['name'], lambda track=track: select(track)) for track, item in tracks.items()],
-            ('返回玩法大厅', self.restore_home)])
+    def close(self):
+        self.closed = True
 
-    def sub_courier(self):
-        self.choose_party('双人潜艇快递', 'sub_courier')
-
-    def deep_dive(self):
-        from .modes.deep_dive.ui import DeepDiveMode
-        self.active = DeepDiveMode(self.game.player, touch=self.game.mobile_web)
-
-    def choose_party(self,title,mode,solo=None):
-        lan=getattr(self.game,'arcade_lan',None)
-        choices=[('单人出发',solo)] if solo else []
-        if lan:
-            def create():
-                lan.requested_mode=mode
-                lan.start_room('create')
-                self.closed=True
-            def join():
-                lan.join_form()
-                self.closed=True
-            choices.extend([('创建双人房间',create),('加入房间',join)])
-        choices.append(('返回玩法大厅',self.restore_home))
-        self.active=ArcadeMenu(title,choices)
-
-    def boss_duel(self):
-        self.choose_party('今天我当 Boss', 'boss_duel')
-
-    def frame(self,events,elapsed,suspended,font,target=None):
-        current=self.active
-        from .modes.run_gun.game import RunGun
-        from .modes.deep_dive.ui import DeepDiveMode
-        from .modes.tide_race.ui import TideRaceMode
-        self.direct = isinstance(current, (RunGun, DeepDiveMode, TideRaceMode)) and target is not None
-        args = (target,) if self.direct else ()
-        if not current.frame(events,elapsed,suspended,font,*args):
-            if current is self.menu:return False
-            self.restore_home()
+    def frame(self, events, elapsed, suspended, font, target=None):
+        self.direct = self.active is not self.menu and target is not None
+        if self.active is self.menu:
+            return self.menu.frame(events, elapsed, suspended, font) and not self.closed
+        if not self.active.frame(events, elapsed, suspended, font, target):
+            self.active = self.menu
         return not self.closed

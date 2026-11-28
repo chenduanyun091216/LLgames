@@ -1194,6 +1194,23 @@ class Explosion:
 #  FireWall — 扩大范围，居中放置
 # ═══════════════════════════════════════════════════════════════════════════════
 
+def add_hit_effect(explosions, particles, x, y, color, heavy=False, *, element=None):
+    explosions.append(Explosion(x, y, color, 14 if heavy else 10, heavy=heavy, element=element))
+    particles.append(Particle(x, y, color, 18 if heavy else 12))
+    particles.append(Particle(x, y, (255, 255, 255), 6 if heavy else 4))
+
+
+def add_defeat_effect(explosions, particles, x, y, *, heavy=False, frozen=False):
+    if frozen:
+        explosions.append(Explosion(x, y, (137, 220, 255), 28 if heavy else 18, element='ice'))
+        return
+    explosions.append(Explosion(x, y, (255, 185, 70), 28 if heavy else 18))
+    particles.append(Particle(x, y, (255, 200, 50) if heavy else (255, 255, 100), 22 if heavy else 14))
+    explosions.append(Explosion(x, y, (255, 245, 170), 14 if heavy else 9))
+    particles.append(Particle(x, y, (255, 90, 40) if heavy else (255, 130, 50), 12 if heavy else 8))
+    particles.append(Particle(x + random.randint(-6, 6), y + random.randint(-6, 6), (255, 255, 255), 7 if heavy else 4))
+
+
 class FireWall:
     def __init__(self, x, y, lifetime=5000):
         self.x = x
@@ -1643,9 +1660,9 @@ class RadiationLaser:
         target.x = max(min_x, min(max_x, target.x + (1 if dx > 0 else -1) * 8))
         target.y = max(-target.h, target.y - 14)
 
-    def draw(self, surf):
+    def draw(self, surf, *, now=None):
         r = self.rect()
-        now = config.game_ticks()
+        now = config.game_ticks() if now is None else now
         decay = max(0.0, 1.0 - (now - self.last_whip_time) / 900.0) if self.last_whip_time else 0.0
         swing = self.swing_power * decay
         speed = max(0.01, self.swing_speed)
@@ -1788,15 +1805,15 @@ class SpinningDarts:
             self._fly_discs.append([float(dx), float(dy),
                                     vx / dist * self.FLY_SPEED, vy / dist * self.FLY_SPEED])
 
-    def update(self):
+    def update(self, *, bounds=None):
         """飞出阶段：移动飞盘并移除出屏的。"""
         if not self.released:
             return
+        width, height = bounds or (config.SCREEN_WIDTH, config.SCREEN_HEIGHT)
         for d in self._fly_discs[:]:
             d[0] += d[2]
             d[1] += d[3]
-            if (d[0] < -70 or d[0] > config.SCREEN_WIDTH + 70
-                    or d[1] < -70 or d[1] > config.SCREEN_HEIGHT + 70):
+            if d[0] < -70 or d[0] > width + 70 or d[1] < -70 or d[1] > height + 70:
                 self._fly_discs.remove(d)
 
     def center(self):
@@ -1884,8 +1901,8 @@ class SpinningDarts:
         _circle(surf, (255, 250, 235), (dx, dy), 2)
         _circle(surf, light, (dx, dy), 1)
 
-    def draw(self, surf, *, visual_scale=1):
-        now = config.game_ticks()
+    def draw(self, surf, *, visual_scale=1, now=None):
+        now = config.game_ticks() if now is None else now
         remaining = max(0.0, 1.0 - (now - self.spawn_time) / self.duration)
         flash = not self.released and remaining < 0.25 and (now // 120) % 2 == 0
         positions = list(self.dart_positions(now))

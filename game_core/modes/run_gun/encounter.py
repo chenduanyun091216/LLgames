@@ -1,6 +1,9 @@
 """Stage landmarks and shared hostile simulation for the side-scrolling campaign."""
+from collections import deque
 import math
 import pygame
+
+from .feedback import FEEDBACK_TICKS
 
 BOSSES = (
     ('铁钳船长','boss_crab',24),
@@ -12,7 +15,7 @@ def stage_layout(stage,length):
     # Routes are authored as linked silhouettes: cargo stacks, lift shafts, tunnel galleries.
     platforms = [(0,400,475,45),(580,345,285,32),(970,400,420,35),(1510,365,340,35),
                  (1950,400,555,45),(400,485,2120,55),(1800,440,130,18)]
-    props = [('crate',356,400,65,58),('ladder',710,485,38,140),
+    props = [('crate',510,485,65,58),('ladder',710,485,38,140),
              ('crane',140,400,190,170),('ladder',1750,485,38,120)]
     if stage==1:
         platforms[1]=(565,326,285,28)
@@ -54,6 +57,8 @@ class Encounter:
         self.zones=[]
         self.cover=[pygame.Rect(x,y-h,w,h) for kind,x,y,w,h in game.props if kind=="crate"]
         self.clock=0
+        self.events = deque(maxlen=96)
+        self.event_count = 0
         self.stage=game.stage
         self.exit=game.EXIT
         for i,x in enumerate([465,765,1310,1980,*range(2650,game.length-1200,590)]):
@@ -62,7 +67,13 @@ class Encounter:
             hp={'turret':4,'jelly':2,'sentry':3}[kind]
             high_mount=kind=='turret' and game.stage==2 and i%2==0
             y=ground-(124 if high_mount else 26 if kind!='jelly' else 108)
-            self.add(kind,x,y,hp)
+            unit = self.add(kind, x, y, hp)
+            if kind == 'turret':
+                box = self.box(unit)
+                crate = next((c for c in self.cover if c.colliderect(box)), None)
+                if crate is not None:
+                    unit['x'] = crate.centerx
+                    unit['y'] = unit['home_y'] = crate.top - 24
             if high_mount:
                 game.platforms.append(pygame.Rect(x-39,y+24,78,14))
         self.boss=self.add('boss',game.EXIT-30,360,BOSSES[game.stage][2])
@@ -75,11 +86,17 @@ class Encounter:
 
     @staticmethod
     def box(u):
-        w,h={'turret':(54,47),'jelly':(48,49),'sentry':(46,52),'boss':(143,145)}[u['kind']]
+        if u['kind'] == 'turret':
+            rect = pygame.Rect(0, 0, 65, 54)
+            rect.midbottom = (round(u['x']), round(u['y'] + 24))
+            return rect
+        w,h={'jelly':(48,49),'sentry':(46,52),'boss':(143,145)}[u['kind']]
         return pygame.Rect(u['x']-w/2,u['y']-h/2,w,h)
 
     def advance(self,actors):
         self.clock+=1
+        while self.events and self.clock - self.events[0][1] >= FEEDBACK_TICKS:
+            self.events.popleft()
         alive=[a for a in actors if a.state=='playing']
         if not alive:return
         for i,u in enumerate(self.units):
@@ -124,19 +141,23 @@ class Encounter:
         if u['kind']=='turret' and self.stage==2:fans=(-12,0,12)
         if boss and self.stage==1:fans=(-27,-9,9,27)
         if boss and self.stage==2:fans=(-35,-18,0,18,35)
-        speed=3.6 if boss else 2.6
+        speed = 4.2 if u['kind'] == 'turret' else 3.6 if boss else 2.6
         bearing=math.atan2(u['dy'],u['dx'])
         for angle in fans:
             dx=math.cos(bearing+math.radians(angle))
             dy=math.sin(bearing+math.radians(angle))
             self.shots.append([u['x']+dx*22,u['y']+dy*16,dx*speed,dy*speed,self.clock+240,int(boss)])
 
-    def hit(self,start,end,damage):
-        for u in self.units:
-            if u['hp']>0 and abs(u['x']-end[0])<96 and self.box(u).clipline(start,end):
-                u['hp']=max(0,u['hp']-damage)
-                return True
-        return False
+    def effect(self, kind, point, color=None, *, heavy=False, element=None):
+        self.event_count += 1
+        self.events.append((self.event_count, self.clock, kind, *point, color, heavy, element))
+
+    def damage(self, unit, amount, point, color, element=None):
+        unit['hp'] = max(0, unit['hp'] - amount)
+        heavy = unit['kind'] == 'boss'
+        self.effect('boss_hit' if heavy else 'hit', point, color, heavy=heavy, element=element)
+        if not unit['hp']:
+            self.effect('kill', self.box(unit).center, heavy=heavy, element=element)
 
     def strikes(self,body):
         for b in self.shots[:]:
@@ -151,4 +172,5 @@ class Encounter:
 
     def snapshot(self,camera):
         return {'units':[u for u in self.units if abs(u['x']-camera-480)<740],
-                'boss':self.boss,'zones':self.zones,'shots':self.shots,'clock':self.clock}
+                'boss':self.boss,'zones':self.zones,'shots':self.shots,'clock':self.clock,
+                'feedback':[event for event in self.events if camera - 160 < event[3] < camera + 1120]}

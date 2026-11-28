@@ -1,8 +1,8 @@
 """Authority for a two-seat side-scrolling evacuation."""
 import math
 
-import pygame
-
+from ... import config
+from .controls import AIM_LOCK, INTERACT, JUMP, LOCK, SHOOT, SPACE, USE
 from .game import RunGun
 
 
@@ -34,23 +34,24 @@ class RunGunRoom:
         actor = self.actors[slot-1]
         if msg['type']=='mode_action':
             action = msg['action']
+            key = msg.get('key')
+            if key is not None and key not in (config.WEAPON_DEFS if action == 'weapon' else config.CHARACTER_DEFS):
+                return 'invalid_equipment'
             if self.choice and action in ('continue_solo','end_run'):
                 self.choice = False
                 if action=='end_run':
                     self.phase='lost'
-            elif action=='jump' and actor.state=='playing':
-                actor.jump_buffer=6
-            elif action in ('skill1','skill2','weapon','hero') and actor.state=='playing':
-                actor.command({'skill1':pygame.K_u,'skill2':pygame.K_i,'weapon':pygame.K_TAB,'hero':pygame.K_c}[action])
+            elif actor.state == 'playing':
+                actor.command(action, key)
             return
-        keys=set()
-        for enabled,key in ((msg['x']<-.25,pygame.K_a),(msg['x']>.25,pygame.K_d),
-                            (msg['y']<-.25,pygame.K_w),(msg['y']>.25,pygame.K_s),
-                            (msg['held']&1,pygame.K_j),(msg['held']&2,pygame.K_l),
-                            (msg['held']&4,pygame.K_e),(msg['held']&8,pygame.K_k)):
-            if enabled:
-                keys.add(key)
-        actor.keys=keys
+        held = msg['held']
+        bindings = actor.bindings
+        actor.keys = {key for active, key in (
+            (msg['x'] < -.25, bindings['left']), (msg['x'] > .25, bindings['right']),
+            (msg['y'] < -.25, bindings['up']), (msg['y'] > .25, bindings['down']),
+            (held & SHOOT, bindings['shoot']), (held & LOCK, AIM_LOCK[0]),
+            (held & USE, INTERACT), (held & JUMP, SPACE),
+        ) if active}
         actor.manual_aim=tuple(msg['aim']) if msg.get('aim') else None
 
     def action(self,slot,action,key=None):
@@ -58,6 +59,7 @@ class RunGunRoom:
 
     def remove_player(self,slot):
         self.departed.add(slot)
+        self.actors[slot - 1].bullets.clear()
         party=tuple(a for i,a in enumerate(self.actors,1) if i not in self.departed)
         for actor in party:actor.party=party
         self.choice = self.phase=='playing'
@@ -94,7 +96,7 @@ class RunGunRoom:
             a.objective_ticks=winch
             if i+1 in self.departed or a.state!='down':
                 continue
-            near=any(pygame.K_e in other.keys and math.hypot(a.x-other.x,a.y-other.y)<75 for other in alive)
+            near=any(other.pressed('use') and math.hypot(a.x-other.x,a.y-other.y)<75 for other in alive)
             self.rescue[i]=self.rescue[i]+1 if near else 0
             if self.rescue[i]>=72 or leader.marker_index>marker:
                 a.x,a.y=leader.x,leader.y
@@ -116,12 +118,20 @@ class RunGunRoom:
         players=[dict(slot=i,x=a.x,y=a.y,hp=a.hp,alive=a.state=='playing',
                       character=a.player.character,weapon=a.player.current_weapon,moving=abs(a.vx)>5,
                       cooldowns=a.cast_ready,aim=getattr(a,"aim",None),skill=a.player.animation_skill,cast=a.player.animation_skill_at,shot=a.player.last_shot_time,
-                      facing=a.facing,crouching=getattr(a,'crouching',False))
+                      facing=a.facing,crouching=getattr(a,'crouching',False),grounded=a.grounded,
+                      radiation=a.radiation.snapshot())
                  for i,a in enumerate(self.actors,1) if i not in self.departed]
         a=self.actors[0]
+        bullets = [bullet for actor in self.actors for bullet in actor.bullets]
+        # Keep the original snapshot rows readable by clients that are still open.
+        rounds = []
+        for bullet in bullets:
+            angle = math.radians(bullet.angle)
+            rounds.append((bullet.x, bullet.y, math.sin(angle) * bullet.speed, -math.cos(angle) * bullet.speed,
+                           bullet.weapon_name, bullet.damage))
         return dict(tick=self.tick,phase=self.phase,players=players,world=dict(
             kind='run_gun',stage=self.stage,epoch=self.epoch,choice=self.choice,
             camera=getattr(self,'camera',0),clock=max(p.tick for p in self.actors),
             encounter=a.encounter.snapshot(getattr(self,'camera',0)),crabs=a.crabs,objectives=a.objectives,winch=a.objective_ticks,
             effects=[e for actor in self.actors for e in actor.effects],
-            bullets=[b for actor in self.actors for b in actor.bullets]))
+            bullets=rounds, bullet_styles=[(bullet.radius, bullet.color) for bullet in bullets]))

@@ -179,20 +179,19 @@ class AbyssBossTests(unittest.TestCase):
 
     def test_whale_suction_has_a_damage_cap_and_a_five_second_deadline(self):
         from types import SimpleNamespace
-        from unittest.mock import Mock
         from game_core.game import Game
 
-        game = Game.__new__(Game)
+        game = Game(desktop_controls=True)
         game.boss = boss = self.boss(AncientWhaleBoss)
         boss._pending_attack_skill = 'whale_suction'
         boss.hp = boss.max_hp * .75
-        game.player = SimpleNamespace(x=boss.x + 100, y=500, move=Mock())
+        game.player.x, game.player.y = boss.x + 100, 500
         enemy = SimpleNamespace(x=boss.x + 100, y=300, h=50, temple_kind='')
         game.enemies = [enemy]
         boss.attack(1000, 480)
         self.assertEqual(game._player_fire_interval_multiplier(1000), 2)
         self.assertFalse(game._update_whale_suction(2000))
-        self.assertLess(game.player.move.call_args.args[1], 0)
+        self.assertLess(game.player.y, 500)
         self.assertLess(enemy.y, 300)
         boss.hp = boss.suction_start_hp - 10
         self.assertFalse(game._update_whale_suction(5999))
@@ -319,6 +318,8 @@ class AbyssBossTests(unittest.TestCase):
             lines.assert_not_called()
             rect.assert_not_called()
 
+    @patch.multiple(config, SCREEN_HEIGHT=config.BASE_SCREEN_HEIGHT,
+                    GAME_AREA_LEFT=0, GAME_AREA_RIGHT=config.BASE_SCREEN_WIDTH)
     def test_missile_tracks_on_both_descents_and_returns_from_below(self):
         with patch.object(config, 'game_ticks', return_value=1000):
             shot = AbyssProjectile('guided_missile', 400, 150, speed=4,

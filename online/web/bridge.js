@@ -9,7 +9,6 @@ class Bridge {
     this.storage = options.storage || root.sessionStorage;
     this.onState = options.onState || (() => {});
     this.onStatus = options.onStatus || (() => {});
-    this.beforeHello = options.beforeHello;
     this.getOrientation = options.getOrientation || (() => (root.innerWidth >= root.innerHeight ? 'landscape' : 'portrait'));
     this.isHidden = options.isHidden || (() => root.document?.hidden === true);
     this.retryCount = 0; this.lastError = '';
@@ -26,14 +25,12 @@ class Bridge {
     const scheme = this.location.protocol === 'https:' ? 'wss:' : 'ws:';
     const ws = this.socket = new this.WebSocket(`${scheme}//${this.location.host}/ws`);
     this.seq = 0; this.latest = ''; this.match = null; this.slot = 0; this.welcomed = false; this.onStatus('connecting');
-    ws.onopen = async () => {
-      if (this.beforeHello) await this.beforeHello();
+    ws.onopen = () => {
       if (generation !== this.generation) return;
       if (ws.readyState !== 1) return;
       let token = null;
       try { token = this.storage.getItem('llonline:' + this.code); } catch (_) {}
       ws.send(JSON.stringify({type:'hello', version:this.version, code:this.code,
-        ...(this.extraModes ? {extra_modes: this.extraModes} : {}),
         ...(token ? {token} : this.hostToken ? {host_token:this.hostToken} : {})}));
     };
     ws.onmessage = e => {

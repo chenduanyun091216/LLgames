@@ -410,6 +410,34 @@ class IntegratedPauseTests(unittest.TestCase):
 
 
 class IllustratedHomeTests(unittest.TestCase):
+    def test_number_four_opens_the_side_scrolling_menu_on_desktop_pc_and_web(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        import pygame
+
+        from game_core import config, menu_ui
+        from game_core.game import Game
+        from online.client.integrated import LAN
+
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        window = pygame.display.set_mode((960, 540))
+        config.update_mobile_view(window.get_size())
+        for web in (False, True):
+            with self.subTest(web=web):
+                game = Game(desktop_controls=not web, web=web)
+                client = LAN(SimpleNamespace(address=''))
+                game.arcade_lan = client
+                event = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_4)
+                with patch.object(menu_ui, '_text', wraps=menu_ui._text) as draw_text:
+                    client.draw_home(game, [event], window)
+                self.assertIn('4  横版撤离', [call.args[1] for call in draw_text.call_args_list])
+                self.assertEqual(client.page, 'single')
+                self.assertEqual(game.side_game.active.title, '横版撤离')
+                self.assertEqual([label for label, _ in game.side_game.active.options],
+                                 ['单人出发', '创建双人房间', '加入房间', '返回首页'])
+
     def test_pc_join_dialog_submits_four_digits_and_preserves_leading_zero(self):
         from types import SimpleNamespace
         from unittest.mock import Mock

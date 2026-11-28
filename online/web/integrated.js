@@ -7,28 +7,21 @@
     if (invite && invite !== resumeCode) resumeCode = '';
     const transport = window.ttgamesLAN = {
         address: location.origin, gameUrl: location.origin + '/', setupUrl: '',
-        invite, resumeCode, requestedMode: invite || resumeCode ? '' : (params.get('mode') || ''), error: '', leaveResult: false,
+        invite, resumeCode, requestedMode: !invite && !resumeCode && params.get('mode') === 'run_gun' ? 'run_gun' : '',
+        error: '', leaveResult: false,
         state: '', stateRevision: 0, slot: 0, ended: false, ready: false, createId: '', leaveId: '',
         lastSnapshotAt: null, maxSnapshotGap: 0,
         perf: new URL(location.href).searchParams.get('perf') === '1',
     };
-    const health = () => fetch('/health', {signal: AbortSignal.timeout(4000)})
+    fetch('/health', {signal: AbortSignal.timeout(4000)})
         .then(response => response.ok ? response.json() : {})
         .then(info => {
             transport.setupUrl = info.setup_url || '';
-            const modes = Object.fromEntries(['boss_duel', 'sub_courier', 'tide_race']
-                .filter(mode => info.extra_modes?.[mode] === 1).map(mode => [mode, 1]));
-            bridge.extraModes = Object.keys(modes).length ? modes : null;
         })
         .catch(() => {});
     transport.openHomeLink = url => window.open(url, '_blank', 'noopener');
     const bridge = new LLBridge({
         version: 2,
-        beforeHello: () => {
-            const pending = initialHealth || health();
-            initialHealth = null;
-            return pending;
-        },
         onStatus(kind, detail) {
             if (kind === 'ended' || kind === 'stopped') {
                 try { sessionStorage.removeItem('ttgames-lan-active'); } catch (_) {}
@@ -54,7 +47,6 @@
             }
         },
     });
-    let initialHealth = health();
     const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
     async function request(path, body) {
         const response = await fetch(path, {

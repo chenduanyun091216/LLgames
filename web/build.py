@@ -29,7 +29,6 @@ CUTSCENE_SOURCES = tuple(ROOT / 'assets' / name for name in ('opening', 'ending'
 MODE_PACKAGES = GAME_SOURCE / 'modes'
 SOURCE_FILES = tuple(path for path in sorted(GAME_SOURCE.rglob('*.py'))
                      if not (path.name == 'room.py' and path.is_relative_to(MODE_PACKAGES)))
-MODE_DATA = tuple(sorted(MODE_PACKAGES.glob('*/*.json')))
 PYGAME_WHEEL = 'cp312/pygame_ce-2.5.7-cp312-cp312-wasm32_bi_emscripten.whl'
 PACKAGE_INDEX = f'index-{PYGBAG_VERSION}-cp{PYBUILD.replace(".", "")}.json'
 RUNTIME_VERSION = hashlib.sha256(
@@ -81,8 +80,6 @@ MAIN_BUILD = BuildTarget(
     deferred_scripts=(
         ROOT / 'online/web/bridge.js',
         ROOT / 'online/web/integrated.js',
-        MODE_PACKAGES / 'deep_dive/records.js',
-        MODE_PACKAGES / 'tide_race/tide-records.js',
     ),
 )
 
@@ -108,7 +105,7 @@ def _standard_images():
 
 def source_manifest(target):
     entries = []
-    paths = [*_python_files(target), *MODE_DATA, *target.shell_files, Path(__file__),
+    paths = [*_python_files(target), *target.shell_files, Path(__file__),
              ROOT / 'requirements.txt', *target.early_scripts, *target.deferred_scripts, *_standard_images()]
     for source in CUTSCENE_SOURCES:
         paths.extend(sorted(path for path in source.iterdir() if path.is_file()))
@@ -253,7 +250,7 @@ def prepare_sources(target):
             shutil.rmtree(path)
         else:
             path.unlink()
-    for source in (*_python_files(target), *MODE_DATA):
+    for source in _python_files(target):
         destination = staging / source.relative_to(ROOT)
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, destination)
@@ -276,7 +273,7 @@ def prepare_sources(target):
     shutil.copytree(cached_font_dir, font_dir, dirs_exist_ok=True)
     from fontTools import subset
     # Include all source characters plus basic Latin used by dynamic HUD numbers.
-    font_sources = (*_python_files(target), *MODE_DATA, *target.early_scripts, *target.deferred_scripts)
+    font_sources = (*_python_files(target), *target.early_scripts, *target.deferred_scripts)
     text = ''.join(path.read_text(encoding='utf-8') for path in font_sources)
     options = subset.Options()
     font = subset.load_font(str(font_dir / 'NotoSansCJKsc-Regular.otf'), options)

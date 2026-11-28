@@ -18,6 +18,7 @@ from .config import (
     DIFFICULTY_PRESETS, BOSS_DEFS, LEVEL_CONFIGS,
     get_level_enemy_defs,
 )
+from .controls import CONTROL_DEFS, DEFAULT_CONTROLS, DESKTOP_BATTLE_KEYS, DESKTOP_WEAPON_KEYS, key_name
 from .sprites import (
     _circle, _rect, _ellipse, _line, _polygon, _aaline,
     make_player_surface, make_fire_player_surface, make_ice_player_surface,
@@ -27,13 +28,13 @@ from .sprites import (
 from .mobile_controls import MobileControls
 from .ending import Ending
 from .opening import CUTS as OPENING_CUTS, Opening
-from .visuals import blit_label, draw_electric_arc, draw_glow, draw_water_drift, panel_surface, small_desktop_label
+from .visuals import blit_label, draw_electric_arc, draw_glow, draw_muzzle_flash, draw_water_drift, panel_surface, small_desktop_label
 from .sounds import music_volume_percent, play_sound, set_music_volume_percent, start_music
 from .entities import (
     Player, Enemy, Bullet, Coin, GiftBoat, Particle, Explosion,
     FireWall, IceFloor, SkillProjectile,
     MagneticStorm, RadiationLaser, Lightning, Boss, BossProjectile,
-    SpinningDarts, DragonFireball, draw_ice_status,
+    SpinningDarts, DragonFireball, add_defeat_effect, add_hit_effect, draw_ice_status,
 )
 from .bosses.skills import BOSS_COLORS, CRAB_BUBBLE_BURST_MS, CRAB_BUBBLE_COLORS, BossSignature, SIGNATURES, circle_hits_rect
 from .bosses.orochi import OrochiBoss, OrochiSideOrb
@@ -108,33 +109,6 @@ GIFT_LIGHTNING_DAMAGE = 5.0
 BG_FADE_MS = 900
 LEVEL_FADE_MS = 450
 BACKGROUND_SCROLL_TICKS = 40 * config.FPS
-CONTROL_DEFS = [
-    ('p1_left', 'P1 左移', pygame.K_a), ('p1_right', 'P1 右移', pygame.K_d),
-    ('p1_up', 'P1 上移', pygame.K_w), ('p1_down', 'P1 下移', pygame.K_s),
-    ('p1_shoot', 'P1 射击', pygame.K_j), ('p1_skill1', 'P1 技能1', pygame.K_k),
-    ('p1_skill2', 'P1 技能2', pygame.K_l), ('p1_laser', 'P1 辐射激光', pygame.K_SPACE),
-    ('p1_dart', 'P1 飞镖', pygame.K_r), ('p1_weapon_prev', 'P1 上个武器', pygame.K_q),
-    ('p1_weapon_next', 'P1 下个武器', pygame.K_e), ('p1_char_ice', 'P1 冰人', pygame.K_1),
-    ('p1_char_water', 'P1 水人', pygame.K_2), ('p1_char_fire', 'P1 火人', pygame.K_3),
-    ('p1_char_radiation', 'P1 辐射工程师', pygame.K_4),
-]
-DEFAULT_CONTROLS = {key: default for key, _, default in CONTROL_DEFS}
-KEY_LABELS = {
-    pygame.K_0: '数字0', pygame.K_1: '数字1', pygame.K_2: '数字2', pygame.K_3: '数字3',
-    pygame.K_4: '数字4', pygame.K_5: '数字5', pygame.K_6: '数字6', pygame.K_7: '数字7',
-    pygame.K_8: '数字8', pygame.K_9: '数字9', pygame.K_KP0: '小键盘0', pygame.K_KP1: '小键盘1',
-    pygame.K_KP2: '小键盘2', pygame.K_KP3: '小键盘3', pygame.K_KP4: '小键盘4',
-    pygame.K_KP5: '小键盘5', pygame.K_KP6: '小键盘6', pygame.K_KP7: '小键盘7',
-    pygame.K_KP8: '小键盘8', pygame.K_KP9: '小键盘9', pygame.K_SPACE: '空格',
-    pygame.K_KP_ENTER: '小键盘Enter', pygame.K_KP_PLUS: '小键盘+',
-    pygame.K_LEFT: '左箭头', pygame.K_RIGHT: '右箭头', pygame.K_UP: '上箭头', pygame.K_DOWN: '下箭头',
-    pygame.K_RETURN: '回车', pygame.K_ESCAPE: 'Esc',
-}
-
-DESKTOP_WEAPON_KEYS = dict(zip(_WEAPON_KEYS_ORDERED, (
-    pygame.K_F1, pygame.K_F2, pygame.K_F3, pygame.K_F4,
-)))
-DESKTOP_BATTLE_KEYS = {'shop': pygame.K_b, 'pause': pygame.K_h, 'auto_fire': pygame.K_t}
 SHOP_KEYPAD_KEYS = (pygame.K_KP1, pygame.K_KP2, pygame.K_KP3, pygame.K_KP4,
                     pygame.K_KP5, pygame.K_KP6, pygame.K_KP7, pygame.K_KP8)
 DESKTOP_HUD_KEYS = (pygame.K_LEFTBRACKET, pygame.K_p, pygame.K_RIGHTBRACKET)
@@ -165,6 +139,7 @@ class Game:
         self.font_med = make_font(28, bold=True)
         self.font_small = make_font(20)
         self.font_tiny = make_font(16)
+        self.font_home_hint = make_font(13)
         self.font_countdown = make_font(16, bold=True)
         self._ui_labels = None
         self._desktop_fonts = {}
@@ -172,6 +147,7 @@ class Game:
         self._ui_font_styles = {
             self.font_large: (48, True), self.font_med: (28, True),
             self.font_small: (20, False), self.font_tiny: (16, False),
+            self.font_home_hint: (13, False),
             self.font_countdown: (16, True),
         }
         if self.desktop_controls:
@@ -431,10 +407,7 @@ class Game:
         return self.controls.get(action, DEFAULT_CONTROLS[action])
 
     def _key_name(self, key):
-        if key in KEY_LABELS:
-            return KEY_LABELS[key]
-        name = pygame.key.name(key)
-        return name.upper() if len(name) == 1 else name
+        return key_name(key)
 
     def _control_name(self, action):
         return self._key_name(self._key(action))
@@ -735,7 +708,7 @@ class Game:
         elif s == GameState.MENU:
             if not self.web and k in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
                 k = pygame.K_1
-            for action, _, shortcut in menu_ui.HOME_ACTIONS:
+            for action, _, shortcut in menu_ui.home_actions(self):
                 if k == shortcut:
                     self._activate_home_action(action)
                     break
@@ -847,8 +820,8 @@ class Game:
     # ═══ Game Flow ════════════════════════════════════════════════════════════
     def _activate_home_action(self, action):
         if action == 'modes':
-            from .arcade import ModeHub
-            self.side_game = ModeHub(self)
+            from .arcade import RunGunMenu
+            self.side_game = RunGunMenu(self)
         elif action == 'back' and self.on_return_home is not None:
             self.on_return_home()
         elif action == 'infinite':
@@ -1158,11 +1131,13 @@ class Game:
         if not self.infinite_mode:
             return config.CAMPAIGN_MOVE_MULT[self._campaign_tier()]
         progression = config.INFINITE_PROGRESSION
-        cycle = self.infinite_boss_index // len(config.INFINITE_BOSS_HP)
         return min(progression['enemy_move_max'],
-                   progression['enemy_move_start'] + cycle * progression['enemy_move_per_round'])
+                   progression['enemy_move_start'] + self.infinite_boss_index * progression['enemy_move_per_chapter'])
 
     def _boss_skill_damage(self, skill):
+        if self.infinite_mode and (skill == 'abyss_rush'
+                or skill == 'niu_slam' and self.infinite_boss_index >= 2 * len(BOSS_DEFS)):
+            return 2
         tier = 1 if self.infinite_mode else self._campaign_tier()
         return config.CAMPAIGN_BOSS_SKILL_DAMAGE[skill][tier]
 
@@ -1308,27 +1283,53 @@ class Game:
         first_round = config.INFINITE_BOSS_HP
         if self.infinite_boss_index < len(first_round):
             return first_round[self.infinite_boss_index]
+        rounds = self.infinite_boss_index // len(first_round)
         chapters_past_first_round = self.infinite_boss_index + 1 - len(first_round)
-        return first_round[-1] + chapters_past_first_round * config.INFINITE_PROGRESSION['boss_hp_per_chapter']
+        progression = config.INFINITE_PROGRESSION
+        return (first_round[-1] + rounds * progression['boss_hp_repeat_bonus']
+                + chapters_past_first_round * progression['boss_hp_per_chapter'])
 
     def _trigger_infinite_boss(self):
         boss_number = self.infinite_boss_index
-        cycle, index = divmod(boss_number, len(config.INFINITE_BOSS_HP))
+        rounds, index = divmod(boss_number, len(BOSS_DEFS))
         bdef = BOSS_DEFS[index]
         progression = config.INFINITE_PROGRESSION
-        interval_percent = max(progression['boss_attack_min_percent'],
-                               100 - progression['boss_attack_reduction_per_round'] * cycle)
-        base_interval = config.INFINITE_BOSS_ATTACK_MS[-1 if cycle else index]
+        interval = config.INFINITE_BOSS_ATTACK_MS[index]
+        if rounds:
+            past_first_round = boss_number + 1 - len(BOSS_DEFS)
+            interval = max(progression['boss_attack_min_ms'], config.INFINITE_BOSS_ATTACK_MS[-1]
+                           - past_first_round * progression['boss_attack_step_ms'])
         bdef = {**bdef,
                 'fixed_hp': self._infinite_boss_hp(),
-                'attack_interval': round(base_interval * interval_percent / 100),
-                'campaign_tier': 1, 'campaign_level': index + 1, 'damage_cap': 2}
-        if bdef['key'] == 'boss_niu':
-            bdef.update(shield_thresholds=(0.65, 0.30))
+                'attack_interval': interval,
+                'campaign_tier': 2 if rounds and index >= 8 else 1,
+                'campaign_level': index + 1, 'damage_cap': 2}
+        if index < 6:
+            bdef['speed'] = min(progression['classic_boss_move_max'], progression['classic_boss_move_start']
+                                + boss_number * progression['classic_boss_move_per_chapter'])
+            if bdef['key'] == 'boss_crab' and rounds == 1:
+                bdef['crab_summon_health_mult'] = 2.8
+        elif bdef['key'] == 'boss_niu':
+            thresholds = (0.75, 0.50, 0.25) if rounds >= 2 else (0.65, 0.30)
+            bdef.update(shield_thresholds=thresholds, opening_lightning_warning_ms=1000)
         elif bdef['key'] == 'boss_zongzong':
-            bdef['easy_campaign'] = False
-            bdef['resistance_tier'] = 2
+            bdef.update(easy_campaign=True, resistance_tier=2, solo_body_damage_mult=1.6 if rounds else 1.7)
+        elif bdef['key'] == 'boss_mecha_lizard' or (rounds and bdef['key'] == 'boss_shieldfish'):
+            bdef['damage_cap'] = 1
+        elif bdef['key'] == 'boss_ancient_whale':
+            bdef['suction_interrupt_hp'] = min(22, 15 + rounds * 2)
+        elif bdef['key'] == 'boss_orochi':
+            head_health = progression['orochi_head_health_cap'] + rounds * progression['orochi_head_health_per_round']
+            bdef.update(head_health_cap=min(progression['orochi_head_health_max'], head_health),
+                        side_head_interval_ms=10500 if rounds else 11750)
         self.boss = self._make_boss(bdef)
+        key = bdef['key']
+        damage_taken = config.INFINITE_BOSS_DAMAGE_TAKEN.get(key, 1.0)
+        if rounds:
+            damage_taken = config.INFINITE_RETURN_BOSS_DAMAGE_TAKEN.get(key, damage_taken)
+        if rounds >= 2:
+            damage_taken = config.INFINITE_LATE_BOSS_DAMAGE_TAKEN.get(key, damage_taken)
+        self.boss.damage_mult = damage_taken
         self.boss_projectiles.clear()
         self.last_spawn_time = config.game_ticks()
         start_music(self.infinite_background_level, boss=True, infinite=True)
@@ -2415,26 +2416,18 @@ class Game:
     def _mobile_fire_active(self):
         return self.mobile_controls.auto_fire or self.mobile_controls.is_pressed('attack')
 
-    def _infinite_density(self, now):
-        if not self.infinite_mode:
-            return 1
-        limit = 7 if self.infinite_background_level in (9, 10, 11) else 12
-        return min(limit, 4 + self.infinite_boss_index // 3)
+    def _infinite_density(self):
+        return min(10, 4 + self.infinite_boss_index // 3)
 
     def _infinite_spawn_interval(self):
         progression = config.INFINITE_PROGRESSION
         return max(progression['wave_spawn_min_ms'], progression['wave_spawn_start_ms']
-                   - progression['wave_spawn_step_ms'] * (self.infinite_boss_index // 2))
+                   - progression['wave_spawn_step_ms'] * self.infinite_boss_index)
 
     def _infinite_health_mult(self):
         progression = config.INFINITE_PROGRESSION
-        chapters = self.infinite_boss_index
-        first_round_steps = min(chapters, len(config.INFINITE_BOSS_HP))
-        return (progression['enemy_health_start_percent'] + first_round_steps * progression['enemy_health_first_round_step']
-                + (chapters - first_round_steps) * progression['enemy_health_per_chapter']) / 100
-
-    def _infinite_damage_mult(self):
-        return 1.0
+        return (progression['enemy_health_start_percent']
+                + self.infinite_boss_index * progression['enemy_health_per_chapter']) / 100
 
     def _expire_radiation_lasers(self, now, cd_mult=None):
         if cd_mult is None:
@@ -2787,7 +2780,7 @@ class Game:
             self._shoot(now, self.player)
         if now - self.last_spawn_time >= self.spawn_interval:
             if self.infinite_mode:
-                if sum(not enemy.temple_kind for enemy in self.enemies) < self._infinite_density(now):
+                if sum(not enemy.temple_kind for enemy in self.enemies) < self._infinite_density():
                     self.spawn_enemy()
                 self.last_spawn_time = now
             elif sum(not e.temple_kind for e in self.enemies) < self._campaign_value(config.CAMPAIGN_ENEMY_CAP):
@@ -3075,6 +3068,13 @@ class Game:
             self.boss.next_death_laser_time = max(self.boss.next_death_laser_time,
                                                  self.warned_boss_shots_at + 1400)
 
+    def _infinite_signature_repeat_ms(self):
+        progression = config.INFINITE_PROGRESSION
+        interval = progression['boss_signature_repeat_ms'] - self.infinite_boss_index * progression['boss_signature_step_ms']
+        if self.boss.bdef['key'] == 'boss_lobster' and self.infinite_boss_index >= len(BOSS_DEFS):
+            interval -= 650
+        return max(progression['boss_signature_min_ms'], interval)
+
     def _try_boss_signature(self, now, *, opening=False):
         boss = self.boss
         key = boss.bdef.get('key')
@@ -3100,7 +3100,7 @@ class Game:
             if not self.infinite_mode:
                 boss.next_signature_time = now + 8000 if opening else boss.next_signature_time + 8000
             elif key not in ('boss', 'boss_crab'):
-                boss.next_signature_time = now + config.INFINITE_PROGRESSION['boss_signature_repeat_ms']
+                boss.next_signature_time = now + self._infinite_signature_repeat_ms()
         else:
             boss.signature_health_pending = False
             boss.signature_half_health_cast = True
@@ -3120,7 +3120,7 @@ class Game:
             signature.stop(boss)
             boss.signature = None
             if self.infinite_mode and signature.key == 'boss':
-                boss.next_signature_time = now + config.INFINITE_PROGRESSION['boss_signature_repeat_ms']
+                boss.next_signature_time = now + self._infinite_signature_repeat_ms()
             return False
         if signature.key == 'boss_dragon' and now >= signature.next_fireball_at:
             signature.next_fireball_at = now + 400
@@ -3146,7 +3146,12 @@ class Game:
         crab = Enemy(definition)
         crab.chase_color = CRAB_BUBBLE_COLORS[index]
         crab.chase_side = (-1, 1)[index]
-        crab.max_hp = self.boss.max_hp * (.15, .20, .25)[self._campaign_tier()]
+        # 召唤蟹按小怪曲线成长，进到后续轮次也能及时清掉。
+        if self.infinite_mode:
+            multiplier = self.boss.bdef.get('crab_summon_health_mult', 2.5)
+            crab.max_hp = config.wave_enemy_hp(definition) * self._infinite_health_mult() * multiplier
+        else:
+            crab.max_hp = self.boss.max_hp * (.15, .20, .25)[self._campaign_tier()]
         crab.speed = 1.9 * .70
         crab.x = x
         crab.y = max(Enemy.ENTRY_DAMAGE_Y, y - crab.h / 2)
@@ -3275,6 +3280,35 @@ class Game:
                     return True
         return False
 
+    def _infinite_reinforcements(self):
+        rounds, index = divmod(self.infinite_boss_index, len(BOSS_DEFS))
+        interval = config.INFINITE_REINFORCEMENT_MS[index]
+        if not interval:
+            return 0, 0  # Shieldfish and Orochi have their own supporting fire.
+        cap = config.INFINITE_REINFORCEMENT_CAP[index]
+        progression = config.INFINITE_PROGRESSION
+        if rounds:
+            interval = min(interval, progression['reinforcement_repeat_ms'])
+            cap += min(progression['reinforcement_extra_cap'], rounds)
+        return (max(progression['reinforcement_min_ms'],
+                    interval - progression['reinforcement_step_ms'] * self.infinite_boss_index), cap)
+
+    def _infinite_aimed_shots(self, target):
+        boss = self.boss
+        x, y = boss.x, boss.y + boss.h * .7
+        if target.y - y <= 90:
+            return []
+        aim = math.degrees(math.atan2(target.x - x, target.y - y))
+        key = boss.bdef['key']
+        speed, offsets = config.INFINITE_BOSS_AIMED_FANS.get(key, (4.6, (-12, 12)))
+        shots = [BossProjectile(x, y, aim + offset, speed) for offset in offsets]
+        late_round = self.infinite_boss_index >= 2 * len(BOSS_DEFS)
+        if late_round or key in ('boss_lobster', 'boss_crab'):
+            shot = BossProjectile(x, y, 0, 5.0, homing=True)
+            shot.homing_duration = 650 if late_round else 500
+            shots.append(shot)
+        return shots
+
     def _update_boss_fight(self, now):
         if not self.boss: return
         if self._settle_boss_if_killed():
@@ -3297,12 +3331,7 @@ class Game:
         if not frozen and self._update_boss_actor(now):
             return
         if self.infinite_mode:
-            cycle, index = divmod(self.infinite_boss_index, len(config.INFINITE_BOSS_HP))
-            progression = config.INFINITE_PROGRESSION
-            percent = max(progression['reinforcement_min_percent'],
-                          100 - progression['reinforcement_reduction_per_round'] * cycle)
-            interval = config.INFINITE_REINFORCEMENT_MS[index] * percent // 100
-            cap = config.INFINITE_REINFORCEMENT_CAP[index] + min(progression['reinforcement_extra_cap'], cycle)
+            interval, cap = self._infinite_reinforcements()
         else:
             interval = self._campaign_value(config.CAMPAIGN_REINFORCEMENT_MS)
             cap = self._campaign_value(config.CAMPAIGN_REINFORCEMENT_CAP)
@@ -3347,6 +3376,8 @@ class Game:
             self.boss.opening_skill_pending = False
             self.boss.animation_attack_at = now
             shots = self.boss.attack(now, self._nearest_player(self.boss.x, self.boss.y).x, opening=True)
+            if self.infinite_mode:
+                self._extend_ground_warning(self.boss, now)
             self._add_boss_projectiles(shots)
         elif not frozen and opening_delay_elapsed and self.boss.should_attack(now):
             self.boss.animation_attack_at = now
@@ -3355,9 +3386,11 @@ class Game:
                 shots = self.boss.attack(now, target.x, target.y)
             else:
                 shots = self.boss.attack(now, target.x)
+            if self.infinite_mode and interval and self.infinite_boss_index >= len(BOSS_DEFS):
+                shots.extend(self._infinite_aimed_shots(target))
             if isinstance(self.boss, ShieldfishBoss) and self.boss.current_skill == 'trench_spires':
                 play_sound('boss_appear')
-            if not self.infinite_mode and isinstance(self.boss, NiuBoss):
+            if isinstance(self.boss, NiuBoss):
                 self._extend_ground_warning(self.boss, now)
             self._queue_boss_shots(shots, now)
         self._pull_projectiles_to_storms(self.boss_projectiles)
@@ -3422,6 +3455,8 @@ class Game:
         if ((self._mobile_fire_active() or self._key_pressed(keys, 'p1_shoot'))
                 and self.player.can_shoot(now, self._player_fire_interval_multiplier(now))):
             self._shoot(now, self.player)
+        # An infinite chapter can replace the boss while keeping BOSS_FIGHT.
+        boss = self.boss
         for b in self.bullets[:]:
             self._advance_bullet(b, now)
             if b.is_offscreen(): self.bullets.remove(b)
@@ -3434,7 +3469,7 @@ class Game:
                 if self._hit_crab_bubble(br, now):
                     if getattr(b, 'sniper_missile', False):
                         self._detonate_sniper_missile(b, now)
-                        if self.state != GameState.BOSS_FIGHT:
+                        if self.boss is not boss:
                             return
                         continue
                     play_sound('hit')
@@ -3452,12 +3487,12 @@ class Game:
                         hit_enemy = True
                         if getattr(b, 'sniper_missile', False):
                             self._detonate_sniper_missile(b, now, e)
-                            if self.state != GameState.BOSS_FIGHT:
+                            if self.boss is not boss:
                                 return
                             break
                         if getattr(b, 'rifle_explosive', False):
                             self._detonate_rifle_bullet(b, now, e)
-                            if self.state != GameState.BOSS_FIGHT:
+                            if self.boss is not boss:
                                 return
                             break
                         self._apply_bullet_passive(e, b, now); b.hit_targets.add(id(e)); play_sound('hit')
@@ -3474,12 +3509,12 @@ class Game:
                         continue
                     if getattr(b, 'sniper_missile', False):
                         self._detonate_sniper_missile(b, now, self.boss)
-                        if self.state != GameState.BOSS_FIGHT:
+                        if self.boss is not boss:
                             return
                         continue
                     if getattr(b, 'rifle_explosive', False):
                         self._detonate_rifle_bullet(b, now, self.boss)
-                        if self.state != GameState.BOSS_FIGHT:
+                        if self.boss is not boss:
                             return
                         continue
                     damage = self._bullet_damage(b, now, self.boss)
@@ -3906,7 +3941,10 @@ class Game:
         if isinstance(self.boss, ShieldfishBoss) and now >= self.trench_cannon_at:
             self.enemy_projectiles.extend(cannon_shots(self.trench_cannon_side))
             self.trench_cannon_side ^= 1
-            self.trench_cannon_at = now + config.TRENCH_CANNON['interval']
+            interval = config.TRENCH_CANNON['interval']
+            if self.infinite_mode:
+                interval = max(3100, interval - 12 * self.infinite_boss_index)
+            self.trench_cannon_at = now + interval
 
     def _resolve_enemy_shot(self, shot, player, now):
         if isinstance(shot, TrenchBolt):
@@ -4084,9 +4122,10 @@ class Game:
             e.factory_kind = 'original'
         e.speed *= 0.82
         e.speed *= config.CAMPAIGN_ENEMY_MOVE_BOOST.get(edef['key'], 1)
-        e.damage_mult = self._infinite_damage_mult()
         e.haste_pending = not (e.is_large or e.is_zongzong) and random.random() < progression['fast_spawn_chance']
-        e.attack_interval_min, e.attack_interval_max = config.INFINITE_ENEMY_ATTACK_MS
+        attack_reduction = min(progression['enemy_attack_max_reduction_ms'],
+                               progression['enemy_attack_step_ms'] * self.infinite_boss_index)
+        e.attack_interval_min, e.attack_interval_max = (ms - attack_reduction for ms in config.INFINITE_ENEMY_ATTACK_MS)
         e.attack_interval = random.randint(e.attack_interval_min, e.attack_interval_max)
         skill = self._special_enemy_attack(e)
         if skill:
@@ -4106,7 +4145,7 @@ class Game:
             signature = self.boss.signature
             if ((signature is None or all(signature.bubble_released))
                     and not any(enemy.chase_color is not None for enemy in self.enemies)):
-                self.boss.next_signature_time = config.game_ticks() + config.INFINITE_PROGRESSION['boss_signature_repeat_ms']
+                self.boss.next_signature_time = config.game_ticks() + self._infinite_signature_repeat_ms()
         if not self.infinite_mode:
             self.campaign_enemies_defeated += 1
         if credit and any(player.character == 'water' for player in self.players):
@@ -4121,15 +4160,7 @@ class Game:
         play_sound('kill')
         cx, cy = e.x, e.y+e.h//2
         for _ in range(e.gold_value): self.coins.append(Coin(cx+random.randint(-10,10), cy+random.randint(-5,5), 1))
-        if e.frozen:
-            self.explosions.append(Explosion(cx, cy, (137, 220, 255), 28 if e.is_large else 18, element='ice'))
-        else:
-            self.explosions.append(Explosion(cx, cy, (255, 185, 70), 28 if e.is_large else 18))
-            self.particles.append(Particle(e.x, e.y+e.h//2, (255,200,50) if e.is_large else (255,255,100), 22 if e.is_large else 14))
-            # 副爆层：白闪核心 + 橙红飞散 + 残余火光，让死亡更有冲击力
-            self.explosions.append(Explosion(cx, cy, (255, 245, 170), 14 if e.is_large else 9))
-            self.particles.append(Particle(cx, cy, (255, 90, 40) if e.is_large else (255, 130, 50), 12 if e.is_large else 8))
-            self.particles.append(Particle(cx + random.randint(-6, 6), cy + random.randint(-6, 6), (255, 255, 255), 7 if e.is_large else 4))
+        add_defeat_effect(self.explosions, self.particles, cx, cy, heavy=e.is_large, frozen=e.frozen)
         if self._is_zongzong(e):
             for color, count in (
                 ((255, 90, 35), 48),
@@ -4178,10 +4209,7 @@ class Game:
             self.last_laser_hit_sound = now
 
     def _spawn_hit_effect(self, x, y, color, heavy=False, *, element=None):
-        # 冲击波 + 火花 + 白色闪光，打击感更强
-        self.explosions.append(Explosion(x, y, color, 14 if heavy else 10, heavy=heavy, element=element))
-        self.particles.append(Particle(x, y, color, 18 if heavy else 12))
-        self.particles.append(Particle(x, y, (255, 255, 255), 6 if heavy else 4))
+        add_hit_effect(self.explosions, self.particles, x, y, color, heavy, element=element)
 
     # ═══ Shop ═════════════════════════════════════════════════════════════════
     def _buy_or_equip_shop_item(self, category, key):
@@ -4481,8 +4509,10 @@ class Game:
             for end in linked[index + 1:]:
                 draw_electric_arc(config.SCR, start, end, (110, 230, 255), 235, config.game_ticks(), index,
                                   visual_scale=self._combat_zoom())
+        mobile_solo = self.mobile_web and not self.online_view
         for e in self.enemies:
-            e.draw(self._combat_surface(e.rect().center, actor=True), visual_scale=actor_scale)
+            enemy_scale = actor_scale * 1.10 if mobile_solo and e.edef['key'] == 'octopus' else actor_scale
+            e.draw(self._combat_surface(e.rect().center, actor=True), visual_scale=enemy_scale)
             if freeze_until > e.frozen_until and now < freeze_until + 420:
                 bounds = e.rect()
                 draw_ice_status(self._combat_surface(bounds.center, actor=True), *bounds.center, bounds.w, bounds.h, now,
@@ -4571,7 +4601,7 @@ class Game:
             badge_obstacles = self._field_badge_obstacles() if active else ()
         water_badges = []
         for i, player in enumerate(self._players_to_draw(), 1):
-            visual_scale = config.ACTOR_BASE_SCALE if visual_only else self._player_visual_scale(player)
+            visual_scale = config.ACTOR_BASE_SCALE if self.online_view else self._player_visual_scale(player)
             player_surface = self._combat_surface((player.x, player.y), actor=True)
             downed_age = self._player_downed_age(player, now)
             if downed_age is not None and player.character in CHARACTER_DEFS:
@@ -4915,21 +4945,7 @@ class Game:
                 self.muzzle_flashes.remove((player, start, weapon))
                 continue
             target = self._combat_surface((player.x, player.y))
-            strength = 1 - progress
-            alpha = round(245 * strength)
-            x, y = player.x, player.y - 34
-            width, height = {'pistol': (11, 24), 'rifle': (9, 30),
-                             'shotgun': (22, 24), 'sniper': (12, 44)}[weapon]
-            width, height = round(width * strength) + 4, round(height * strength) + 6
-            color = WEAPON_DEFS[weapon].color
-            draw_glow(target, (round(x), round(y - height / 3)), 28, color, alpha)
-            _polygon(target, (*color, alpha),
-                     [(x, y - height), (x - width, y + 3), (x, y + 7), (x + width, y + 3)])
-            _polygon(target, (255, 245, 190, alpha),
-                     [(x, y - height * 0.68), (x - width * 0.42, y + 2), (x + width * 0.42, y + 2)])
-            for side in (-1, 1):
-                _line(target, (*color, alpha * 2 // 3), (x + side * width, y - 4),
-                      (x + side * (width + 7), y - height * 0.62), 2)
+            draw_muzzle_flash(target, (player.x, player.y - 34), (0, -1), weapon, 1 - progress)
 
     def _draw_player_label(self, player, label):
         bounds = player.rect()

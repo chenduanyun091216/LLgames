@@ -723,7 +723,7 @@ class AncientWhaleBoss(AbyssBoss):
 
     @property
     def suction_damage_remaining(self):
-        cap = config.CAMPAIGN_WHALE_INTERRUPT_CAP[self.bdef.get('campaign_tier', 1)]
+        cap = self.bdef.get('suction_interrupt_hp', config.CAMPAIGN_WHALE_INTERRUPT_CAP[self.bdef.get('campaign_tier', 1)])
         damage = min(self.max_hp * .20, cap)
         target_hp = max(0, self.suction_start_hp - damage)
         return max(0, self.hp - target_hp)

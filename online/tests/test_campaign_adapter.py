@@ -5,15 +5,18 @@ from unittest.mock import patch
 import pygame
 from game_core import config
 from game_core import game as core
-from game_core.entities import BossProjectile
+from game_core.entities import BossProjectile, Bullet
 from online.adapters.core_adapter import OnlineGame, SharedReturningAxe
+from online.adapters.presentation import Presentation
 
 
 class CampaignAdapterTests(unittest.TestCase):
-    def boss_game(self, level, difficulty='medium'):
-        game = OnlineGame(difficulty)
-        game._start_level(level)
-        if not game.boss:
+    def boss_game(self, level, difficulty='medium', *, mode='campaign'):
+        game = OnlineGame(difficulty, mode=mode, start_level=level)
+        if mode == 'infinite':
+            game._begin_infinite_run(level)
+            game._trigger_infinite_boss()
+        elif not game.boss:
             game._trigger_boss()
         game.boss.entered = True
         game.boss.y = 60
@@ -43,6 +46,68 @@ class CampaignAdapterTests(unittest.TestCase):
                     self.assertEqual(game.phase, 'playing')
         finally:
             random.setstate(rng)
+
+    def test_infinite_rollover_and_orochi_bubble_health_in_shared_view(self):
+        game = self.boss_game(12, mode='infinite')
+        boss = game.boss
+        boss._start_skill('storm', config.game_ticks())
+        cap = config.INFINITE_PROGRESSION['orochi_head_health_cap']
+        bubble_hp = cap * boss.STORM_HEAD_HP_RATIO
+        self.assertEqual(boss.head_hp, [bubble_hp] * 8)
+
+        view = Presentation(pygame.Surface(game.world_size))
+        view.apply(game.snapshot(), 2)
+        self.assertEqual(view.view.boss._head_health_base, cap)
+        self.assertEqual(view.view.boss.head_hp, boss.head_hp)
+
+        game.tick = boss.DEATH_DURATION * config.FPS // 1000
+        boss._start_death(0)
+        game.step()
+        self.assertEqual((game.chapter, game.infinite_background_level), (13, 1))
+        game.background_scroll_ticks = core.BACKGROUND_SCROLL_TICKS - 1
+        game.step()
+        self.assertEqual(game.boss.bdef['key'], 'boss_lobster')
+        self.assertGreater(game.boss.max_hp, boss.max_hp)
+        self.assertLess(game.boss.attack_interval, boss.attack_interval)
+        self.assertTrue(all(player.alive for player in game.players))
+
+    def test_explosive_shot_ends_tick_when_next_infinite_boss_starts_immediately(self):
+        for weapon, explosive_flag in (('rifle', 'rifle_explosive'), ('sniper', 'sniper_missile')):
+            with self.subTest(weapon=weapon):
+                game = self.boss_game(5, mode='infinite')
+                boss = game.boss
+                boss.hp = 0.1
+                game.enemy_freeze_until = 1000
+                x, y = boss.hitboxes()[0].center
+                lethal = Bullet(x, y, config.WEAPON_DEFS[weapon], weapon)
+                lethal.speed = 0
+                lethal.damage = 10
+                lethal.source_player = game.player
+                setattr(lethal, explosive_flag, True)
+                lethal.split_count = 2
+                stray = Bullet(0, -200, config.WEAPON_DEFS['pistol'], 'pistol')
+                game.bullets.extend([lethal, stray])
+
+                game.step()
+
+                self.assertEqual(game.chapter, 6)
+                self.assertEqual(game.state, core.GameState.BOSS_FIGHT)
+                self.assertIsNot(game.boss, boss)
+                self.assertEqual(game.bullets, [])
+                game.step()
+                self.assertEqual(game.tick, 2)
+
+    def test_infinite_whale_interrupt_hint_matches_shared_battle(self):
+        game = self.boss_game(22, mode='infinite')
+        boss = game.boss
+        boss.current_skill = 'whale_suction'
+        boss.skill_started_at = config.game_ticks()
+        boss.suction_start_hp = boss.hp
+        boss.hp -= 5
+        view = Presentation(pygame.Surface(game.world_size))
+        view.apply(game.snapshot(), 2)
+        self.assertEqual(boss.suction_damage_remaining, 12)
+        self.assertEqual(view.view.boss.suction_damage_remaining, boss.suction_damage_remaining)
 
     def test_signatures_preserve_original_geometry_and_per_player_hits(self):
         for level in (1, 3, 4, 6):
@@ -82,8 +147,8 @@ class CampaignAdapterTests(unittest.TestCase):
         game.all_players[0].alive = False
         self.assertIs(game._nearest_player(a.x, a.y), game.all_players[1])
 
-    def test_crab_summon_cooldown_starts_when_last_summon_dies(self):
-        game = self.boss_game(2)
+    def test_infinite_crab_summon_cooldown_starts_when_last_summon_dies(self):
+        game = self.boss_game(2, mode='infinite')
         self.assertTrue(game._try_boss_signature(0, opening=True))
         game._update_boss_signature(game.boss.signature.end_at)
         first, last = game.enemies
@@ -97,12 +162,13 @@ class CampaignAdapterTests(unittest.TestCase):
 
         with patch.object(config, 'game_ticks', return_value=24000):
             game._kill_enemy(last)
-        self.assertEqual(game.boss.next_signature_time, 34000)
-        self.assertFalse(game._try_boss_signature(33999))
-        self.assertTrue(game._try_boss_signature(34000))
+        due = 24000 + game._infinite_signature_repeat_ms()
+        self.assertEqual(game.boss.next_signature_time, due)
+        self.assertFalse(game._try_boss_signature(due - 1))
+        self.assertTrue(game._try_boss_signature(due))
 
-    def test_crab_summon_cooldown_waits_for_unpopped_second_bubble(self):
-        game = self.boss_game(2)
+    def test_infinite_crab_summon_cooldown_waits_for_unpopped_second_bubble(self):
+        game = self.boss_game(2, mode='infinite')
         self.assertTrue(game._try_boss_signature(0, opening=True))
         game._release_crab_bubble(0, 200)
         with patch.object(config, 'game_ticks', return_value=400):
@@ -113,7 +179,7 @@ class CampaignAdapterTests(unittest.TestCase):
         last, = game.enemies
         with patch.object(config, 'game_ticks', return_value=1000):
             game._kill_enemy(last)
-        self.assertEqual(game.boss.next_signature_time, 11000)
+        self.assertEqual(game.boss.next_signature_time, 1000 + game._infinite_signature_repeat_ms())
 
     def test_dragon_signature_emits_original_fireballs_once_per_tick(self):
         game = self.boss_game(5)
@@ -127,16 +193,23 @@ class CampaignAdapterTests(unittest.TestCase):
         self.assertEqual(len(game.boss_projectiles), 2)
 
     def test_abyss_restores_origin_and_delays_next_signature(self):
-        game = self.boss_game(6)
-        game.boss.laser_warning_start = game.boss.laser_active_until = 0
-        game._try_boss_signature(0, opening=True)
-        sig = game.boss.signature
-        origin = game.boss.x, game.boss.y
-        game._update_boss_signature(100)
-        game._update_boss_signature(sig.end_at)
-        self.assertIsNone(game.boss.signature)
-        self.assertEqual((game.boss.x, game.boss.y), origin)
-        self.assertEqual(game.boss.next_signature_time, sig.end_at + 10000)
+        for mode in ('campaign', 'infinite'):
+            with self.subTest(mode=mode):
+                game = self.boss_game(6, mode=mode)
+                boss = game.boss
+                boss.laser_warning_start = boss.laser_active_until = 0
+                self.assertTrue(game._try_boss_signature(0, opening=True))
+                sig = boss.signature
+                origin = boss.x, boss.y
+                game._update_boss_signature(100)
+                game._update_boss_signature(sig.end_at)
+                self.assertIsNone(boss.signature)
+                self.assertEqual((boss.x, boss.y), origin)
+                due = (8000 if mode == 'campaign'
+                       else sig.end_at + game._infinite_signature_repeat_ms())
+                self.assertEqual(boss.next_signature_time, due)
+                self.assertFalse(game._try_boss_signature(due - 1))
+                self.assertTrue(game._try_boss_signature(due))
 
     def test_all_boss_direct_projectiles_hit_actual_player_two(self):
         for level in range(1, len(config.LEVEL_CONFIGS) + 1):

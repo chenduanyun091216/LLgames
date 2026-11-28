@@ -9,7 +9,11 @@ from game_core import config, menu_ui
 from game_core.render import RenderSurface
 from game_core.game import BACKGROUND_SCROLL_TICKS, BG_FADE_MS, GameState
 from game_core.sounds import start_music
+from online.shared.protocol import COOP_MODES
 from .interpolation import PositionBuffer, LocalPrediction
+
+
+ROOM_MODES = {'campaign': '战役', 'infinite': '无限模式', **COOP_MODES}
 
 
 class BrowserTransport:
@@ -72,9 +76,6 @@ class LAN:
         self.settings_sent = False
         self.caps_sent = False
         self.side_view = None
-        self.duel_view = None
-        self.courier_view = None
-        self.duel_picker = False
         self.requested_mode = None
         self.presentation = None
         self.scene = None
@@ -107,11 +108,6 @@ class LAN:
         if isinstance(transport, BrowserTransport) and str(transport.resumeCode):
             self.start_room('join', str(transport.resumeCode))
 
-    def close_courier_view(self):
-        if self.courier_view is not None:
-            self.courier_view.silence()
-            self.courier_view = None
-
     def message(self, text):
         self.notice = text
         self.notice_until = monotonic() + 4
@@ -123,12 +119,9 @@ class LAN:
         self.transport.send(msg)
 
     def home(self):
-        self.close_courier_view()
         self.transport.reset()
         self.caps_sent = False
         self.side_view = None
-        self.duel_view = None
-        self.duel_picker = False
         self.requested_mode = None
         self.page = 'home'
         self.presentation = None
@@ -228,7 +221,6 @@ class LAN:
     def lobby(self, game, events, state, direction):
         reset = self.home if not self.transport.slot else self.leave
         rows = []
-        briefing = ()
         error = str(self.transport.error)
         detail = '' if error == 'orientation_mismatch' else error
         if error == 'update_required':
@@ -238,13 +230,11 @@ class LAN:
         elif error == 'room_in_use':
             detail = '已有房间。加入请输入房主的四位房间号，重新创建需等原房间关闭。'
             rows.append(('重新创建', lambda: self.start_room('create')))
-        elif error == 'update_required':
-            detail = '请更新游戏后重连'
         if not state and not self.transport.slot and error in ('room_in_use', 'wrong_room_code'):
             rows.append(('输入房间号', self.join_form))
         if state:
             if 'extra_modes' in state and not self.caps_sent:
-                self.transport.send({'type':'mode_caps','modes':[m for m in state['extra_modes'] if m=='run_gun']})
+                self.transport.send({'type': 'mode_caps', 'modes': [m for m in state['extra_modes'] if m in COOP_MODES]})
                 self.caps_sent = True
             orientation = state['orientation']
             wrong_direction = [f"P{p['slot']}" for p in state['players']
@@ -262,37 +252,20 @@ class LAN:
                 if msg['mode'] == 'campaign':
                     msg.setdefault('difficulty', state['difficulty'])
                     msg.setdefault('start_level', state['start_level'])
-                elif msg['mode'] == 'boss_duel':
-                    msg.setdefault('mode_options', state['mode_options'] if state['mode'] == 'boss_duel'
-                                   else {'boss': 'whale'})
-                elif msg['mode'] == 'sub_courier':
-                    msg.setdefault('mode_options', state['mode_options'] if state['mode'] == 'sub_courier'
-                                   else {'order': 'jelly'})
-                elif msg['mode'] == 'tide_race':
-                    msg.setdefault('mode_options', state.get('mode_options') if state['mode'] == 'tide_race' else {'track': 'lighthouse'})
                 self.transport.send(msg)
             if host and not state['orientation'] and not self.settings_sent:
                 settings()
                 self.settings_sent = True
             if host:
-                from online.shared.protocol import COOP_MODES
-                names = {'campaign':'战役','infinite':'无限模式', **COOP_MODES}
-                modes = ['campaign','infinite',*state.get('available_modes',[])]
-                requested=getattr(self,'requested_mode',None)
+                modes = ['campaign', 'infinite', *(m for m in state.get('available_modes', []) if m in COOP_MODES)]
+                requested = self.requested_mode
                 if requested in modes and orientation:
-                    self.requested_mode=None
+                    self.requested_mode = None
                     settings(mode=requested)
-                elif requested == 'boss_duel' and len(state['players']) == 2 and not detail:
-                    detail = '请两位玩家使用支持 Boss 对决的版本'
-                if requested == 'sub_courier' and not detail:
-                    detail = ('等待搭档加入后选单' if len(state['players']) < 2 else
-                              '请两位玩家使用支持潜艇快递的版本')
-                if requested == 'tide_race' and not detail:
-                    detail = ('等待对手加入后选赛道' if len(state['players']) < 2 else
-                              '请两位玩家使用支持潮汐竞速的版本')
                 if state['mode'] not in modes:
                     modes.append(state['mode'])
-                rows.append((names[state['mode']],lambda: settings(mode=modes[(modes.index(state['mode'])+1)%len(modes)] if state['mode'] in modes else 'campaign')))
+                next_mode = modes[(modes.index(state['mode']) + 1) % len(modes)]
+                rows.append((ROOM_MODES[state['mode']], lambda: settings(mode=next_mode)))
                 rows.append((('竖屏' if state['orientation'] == 'portrait' else '横屏'),
                              lambda: settings(orientation='portrait' if state['orientation'] != 'portrait' else 'landscape')))
                 if state['mode'] == 'campaign':
@@ -304,40 +277,6 @@ class LAN:
                         (f"第 {state['start_level']} 关",
                          lambda: settings(start_level=state['start_level'] % levels + 1)),
                     ])
-                if state['mode'] == 'boss_duel':
-                    from game_core.modes.boss_duel.game import BOSSES
-                    boss = state['mode_options']['boss']
-                    if self.duel_picker:
-                        from game_core.modes.boss_duel.art import boss_cards
-                        boss_cards(game, events, boss,
-                                   lambda choice: settings(mode_options={'boss': choice}) if choice else None,
-                                   lambda: setattr(self, 'duel_picker', False))
-                        return
-                    rows.append((BOSSES[boss]['name'], lambda: setattr(self, 'duel_picker', True)))
-            elif state['mode'] == 'boss_duel':
-                from game_core.modes.boss_duel.game import BOSSES
-                detail = 'Boss 对决 · ' + BOSSES[state['mode_options']['boss']]['name'] + '　' + detail
-            if state['mode'] == 'sub_courier':
-                from game_core.modes.sub_courier.game import ORDERS
-                order = state['mode_options']['order']
-                cargo = ORDERS[order]
-                order_ids = tuple(ORDERS)
-                if host:
-                    rows.append((cargo['name'], lambda: settings(mode_options={
-                        'order': order_ids[(order_ids.index(order) + 1) % len(order_ids)]})))
-                route = ' → '.join(label for _, label in cargo['landmarks'])
-                role = '舵手 · 驾驶和慢靠' if host else '轮机员 · 压载、修理和签收'
-                briefing = (f"{cargo['name']} · {cargo['route']} · {cargo['estimate']}",
-                            f"{role}｜{route}", cargo['brief'])
-            if state['mode'] == 'tide_race':
-                from game_core.modes.tide_race.race import TRACK_IDS, content
-                track = state['mode_options']['track']
-                title = content()['tracks'][track]['name']
-                if host:
-                    rows.append((title, lambda: settings(mode_options={
-                        'track': TRACK_IDS[(TRACK_IDS.index(track)+1)%len(TRACK_IDS)]})))
-                else:
-                    detail = '潮汐竞速 · ' + title + '　' + detail
             if me:
                 revision = state['settings_revision']
                 rows.append(('取消准备' if me['ready'] else '准备', lambda: self.transport.send(
@@ -353,11 +292,11 @@ class LAN:
             if not detail and self.transport.slot == 1 and address.startswith('联机证书'):
                 detail = address
             detail = (' · '.join(labels) + '　' + detail).strip()
-        self.draw_room(game, rows, events, detail or '正在连接房间…', str(self.transport.invite), briefing=briefing)
+        self.draw_room(game, rows, events, detail or '正在连接房间…', str(self.transport.invite))
 
-    def draw_room(self, game, rows, events, detail, invite, *, briefing=()):
+    def draw_room(self, game, rows, events, detail, invite):
         rects = menu_ui.room_action_rects(len(rows))
-        menu_ui.draw_room(game, rows, rects, detail, invite, briefing=briefing)
+        menu_ui.draw_room(game, rows, rects, detail, invite)
         shortcuts = dict(zip(menu_ui.room_shortcuts(len(rows)), (action for _, action in rows)))
         for event in events:
             pos = None
@@ -416,23 +355,11 @@ class LAN:
             self.draw_home(game, events, window)
         elif self.page == 'join':
             self.draw_illustrated(window, lambda: self.draw_join_form(game, events))
+        elif state and state['mode'] not in ROOM_MODES:
+            self.draw_illustrated(window, lambda: self.draw_room(
+                game, [('离开房间', self.leave)], events, '此玩法已下线，请房主更新游戏', ''))
         elif state and state.get('world'):
-            if state['world'].get('mode') == 'sub_courier':
-                from game_core.modes.sub_courier.view import CourierView
-                if self.courier_view is None:
-                    self.courier_view = CourierView()
-                self.courier_view.frame(self, game, state, events, away, window, touch_active)
-            elif state['world'].get('mode') == 'boss_duel':
-                from game_core.modes.boss_duel.view import DuelView
-                if self.duel_view is None:
-                    self.duel_view = DuelView()
-                self.duel_view.frame(self, game, state, events, away, window, touch_active)
-            elif state['world'].get('mode') == 'tide_race':
-                from game_core.modes.tide_race.view import TideRaceView
-                if getattr(self, 'tide_race_view', None) is None:
-                    self.tide_race_view = TideRaceView()
-                self.tide_race_view.frame(self, game, state, events, away, window)
-            elif state['world'].get('kind')=='run_gun':
+            if state['world'].get('kind') == 'run_gun':
                 from game_core.modes.run_gun.view import SideView
                 if self.side_view is None:
                     self.side_view=SideView()
@@ -440,9 +367,6 @@ class LAN:
             else:
                 self.battle(game, state, events, away, touch_active, window)
         else:
-            self.duel_view = None
-            self.tide_race_view = None
-            self.close_courier_view()
             self.draw_illustrated(window, lambda: self.lobby(game, events, state, direction))
         return True
 
@@ -462,11 +386,10 @@ class LAN:
 
     def draw_home(self, game, events, window):
         requested = str(getattr(self.transport.bridge, 'requestedMode', '')) if isinstance(self.transport, BrowserTransport) else ''
-        if requested in ('run_gun', 'boss_duel', 'sub_courier', 'tide_race'):
+        if requested == 'run_gun':
             self.transport.bridge.requestedMode = ''
             self.page = 'single'
             game._activate_home_action('modes')
-            getattr(game.side_game, requested)()
             return
         rects = menu_ui.entrance_rects()
         links = [(label, url) for label, url in (
@@ -481,7 +404,7 @@ class LAN:
             if event.type == pygame.KEYDOWN:
                 action = {pygame.K_RETURN: 'single', pygame.K_KP_ENTER: 'single',
                           pygame.K_k: 'keys'}.get(event.key)
-                if game.desktop_controls:
+                if not game.mobile_web:
                     action = next((name for name, key in menu_ui.ENTRANCE_SHORTCUTS.items()
                                    if key == event.key), action)
             elif event.type == pygame.FINGERDOWN:

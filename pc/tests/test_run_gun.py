@@ -1,10 +1,15 @@
 """Regression checks for the PC, browser and room's shared side-view rules."""
 import unittest
+from unittest.mock import patch
 
 import pygame
 
+from game_core.entities import Player
+from game_core import config
+from game_core.modes.run_gun.feedback import CombatFeedback
 from game_core.modes.run_gun.game import RunGun
 from game_core.modes.run_gun.room import RunGunRoom
+from game_core.modes.run_gun.view import SideView
 
 
 class SideViewTests(unittest.TestCase):
@@ -13,6 +18,7 @@ class SideViewTests(unittest.TestCase):
         world = game.encounter
         turret = world.units[0]
         game.x, game.y = 265, 400
+        world.cover = [pygame.Rect(356, 342, 65, 58)]
         world.advance([game])
         warning = turret['fire']
         self.assertGreater(warning, world.clock)
@@ -25,7 +31,7 @@ class SideViewTests(unittest.TestCase):
             world.advance([game])
         self.assertFalse(any(b[0] < 350 and abs(b[1]-375)<18 for b in world.shots))
 
-    def test_ground_and_air_shots_obey_eight_directions(self):
+    def test_directional_shots_crouch_on_ground_and_aim_down_in_air(self):
         for grounded in (True,False):
             for x,y in ((1,0),(-1,0),(0,1),(0,-1),(1,1),(-1,1),(1,-1),(-1,-1)):
                 with self.subTest(grounded=grounded,x=x,y=y):
@@ -36,10 +42,55 @@ class SideViewTests(unittest.TestCase):
                     if x:game.keys.add(pygame.K_a if x<0 else pygame.K_d)
                     if y:game.keys.add(pygame.K_w if y<0 else pygame.K_s)
                     game.step()
-                    self.assertEqual(game.aim,(x,y))
-                    dx,dy=game.bullets[0][2:4]
-                    self.assertAlmostEqual(dx*y-dy*x,0)
-                    self.assertGreater(dx*x+dy*y,0)
+                    crouching = grounded and (x, y) == (0, 1)
+                    ax, ay = (1, 0) if crouching else (x, y)
+                    self.assertEqual(game.crouching, crouching)
+                    self.assertEqual(game.aim, (ax, ay))
+                    bullet = game.bullets[0]
+                    mx, my = game.encounter.events[0][3:5]
+                    dx, dy = bullet.x - mx, bullet.y - my
+                    self.assertAlmostEqual(dx * ay - dy * ax, 0)
+                    self.assertGreater(dx * ax + dy * ay, 0)
+
+    def test_opening_turret_is_in_the_default_horizontal_firing_lane(self):
+        game = RunGun()
+        game.keys = {pygame.K_j}
+        for _ in range(180):
+            game.step()
+        self.assertEqual(game.encounter.units[0]['hp'], 0)
+
+    def test_pistol_round_covers_two_screen_widths_even_if_the_shooter_turns_back(self):
+        game = RunGun()
+        game.x, game.y = 3000, 150
+        game.keys = {pygame.K_j}
+        game.step()
+        shot = game.bullets[0]
+        muzzle = game.encounter.events[0][3]
+        game.keys = {pygame.K_a}
+        for _ in range(180):
+            if not game.bullets:
+                break
+            game.step()
+        self.assertFalse(game.bullets)
+        self.assertLess(game.x, 2800)
+        self.assertAlmostEqual(shot.x - muzzle, 2 * game.WIDTH, delta=2 * shot.speed)
+
+    def test_original_projectile_appearance_survives_the_coop_snapshot(self):
+        for weapon in ('pistol', 'rifle', 'shotgun', 'sniper'):
+            with self.subTest(weapon=weapon), patch('game_core.entities.random.random', return_value=0):
+                player = Player()
+                room = RunGunRoom()
+                actor = room.actors[0]
+                for equipped in (player, actor.player):
+                    equipped.current_weapon = weapon
+                    equipped.weapon_upgrades['shotgun'] = 1
+                actor.keys = {pygame.K_j}
+                room.step()
+                expected = [(shot.radius, shot.color) for shot in player.shoot(0)]
+                self.assertEqual([(shot.radius, shot.color) for shot in actor.bullets], expected)
+                world = room.snapshot()['world']
+                self.assertTrue(all(len(row) == 6 for row in world['bullets']))
+                self.assertEqual([(shot.radius, shot.color) for shot in SideView.snapshot_bullets(world)], expected)
 
     def test_lower_core_accepts_standing_horizontal_fire(self):
         game=RunGun(2)
@@ -58,5 +109,69 @@ class SideViewTests(unittest.TestCase):
         self.assertEqual(first.encounter.clock,1)
         boss=first.encounter.boss
         start=(boss['x']-100,boss['y'])
-        first.encounter.hit(start,(boss['x'],boss['y']),3)
+        first.encounter.damage(boss, 3, start, (255, 225, 80))
         self.assertEqual(room.snapshot()['world']['encounter']['boss']['hp'],boss['max_hp']-3)
+
+    def test_turrets_clear_their_cover_and_the_previous_blocked_turret_can_be_destroyed(self):
+        for stage in range(3):
+            game = RunGun(stage)
+            for unit in game.encounter.units:
+                if unit['kind'] == 'turret':
+                    self.assertEqual(game.encounter.box(unit).collidelist(game.encounter.cover), -1, (stage, unit))
+
+        game = RunGun()
+        turret = next(unit for unit in game.encounter.units if unit['kind'] == 'turret' and abs(unit['x'] - 3830) < 50)
+        game.x, game.y = 4080, 337
+        game.facing = -1
+        game.keys = {pygame.K_j}
+        for _ in range(130):
+            game.step()
+        self.assertEqual(turret['hp'], 0)
+
+    def test_hits_and_defeats_render_and_play_once_per_snapshot(self):
+        room = RunGunRoom()
+        turret = room.actors[0].encounter.units[0]
+        room.actors[0].keys = {pygame.K_j}
+        for _ in range(170):
+            room.step()
+            if not turret['hp']:
+                break
+        world = room.snapshot()['world']['encounter']
+        events = world['feedback']
+        self.assertEqual([event[2] for event in events[-2:]], ['hit', 'kill'])
+        feedback = CombatFeedback()
+        with patch('game_core.modes.run_gun.feedback.play_sound') as sound:
+            for _ in range(2):
+                feedback.sync(events, world['clock'], 0, 960)
+            self.assertEqual([call.args[0] for call in sound.call_args_list].count('hit'), 1)
+            self.assertEqual([call.args[0] for call in sound.call_args_list].count('kill'), 1)
+        self.assertTrue(feedback.explosions and feedback.particles)
+        feedback.sync((), world['clock'] + 26, 0, 960)
+        self.assertFalse(feedback.explosions or feedback.particles)
+
+    def test_space_jumps_and_campaign_skill_bindings_are_inherited(self):
+        game = RunGun(controls={'p1_skill1': pygame.K_v})
+        game.player.character = 'ice'
+
+        def press(key, modifiers=0):
+            game.frame([pygame.event.Event(pygame.KEYDOWN, key=key, mod=modifiers),
+                        pygame.event.Event(pygame.KEYUP, key=key)], 0, False, None)
+
+        with patch.object(config, 'SCR', game.surface), patch('game_core.modes.run_gun.game.draw_scene'):
+            press(pygame.K_k)
+            self.assertFalse(game.cast_ready)
+            self.assertEqual(game.jump_buffer, 0)
+            press(pygame.K_v)
+            press(pygame.K_l)
+            self.assertEqual(set(game.cast_ready), {'ice_floor', 'ice_balls'})
+            self.assertEqual(game.jump_buffer, 0)
+            self.assertFalse(game.pressed('lock'))
+            press(pygame.K_4)
+            self.assertEqual(game.player.character, 'radiation')
+            press(pygame.K_r)
+            press(pygame.K_SPACE, pygame.KMOD_LSHIFT)
+            self.assertIsNotNone(game.radiation.darts)
+            self.assertIsNotNone(game.radiation.laser)
+            self.assertEqual(game.jump_buffer, 0)
+            press(pygame.K_SPACE)
+            self.assertEqual(game.jump_buffer, 6)

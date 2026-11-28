@@ -13,8 +13,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import WSMsgType, web
 from online.shared.world import WORLD_SIZES
-from online.shared.protocol import (decode, ProtocolError, MAX_MESSAGE, VERSION,
-                                    COOP_MODES, DUEL_RESULT_ACTIONS)
+from online.shared.protocol import COOP_MODES, MAX_MESSAGE, VERSION, ProtocolError, decode
 
 STATIC_ROOT = Path(__file__).resolve().parents[1] / 'build' / 'web'
 ROOM_KEY = web.AppKey('room', object)
@@ -53,15 +52,8 @@ class Room:
         self.failed = False
         self.last_state = None
 
-    def clear_input(self, peer=None):
+    def clear_input(self):
         if self.game:
-            if (getattr(self, 'mode', None) == 'tide_race' and peer is not None
-                    and peer.slot not in self.game.required_slots()):
-                return
-            if getattr(self, 'mode', None) in ('boss_duel', 'tide_race'):
-                self.game.invalidate()
-            elif getattr(self, 'mode', None) == 'sub_courier':
-                self.game.reset_input()
             for p in self.players:
                 self.game.set_input(p.slot, 0, 0, False)
 
@@ -77,10 +69,6 @@ class Room:
             return 'server_error'
         minimum = 1 if self.game and (getattr(self.game, 'infinite_mode', False) or getattr(self.game, 'departed', set())) else 2
         players = self.players
-        if getattr(self, 'mode', None) == 'tide_race' and self.game and self.game.result is None:
-            required = self.game.required_slots()
-            minimum = len(required)
-            players = [p for p in players if p.slot in required]
         if len(players) < minimum or any(p.ws is None for p in players):
             return 'disconnected'
         if any(p.suspended for p in players):
@@ -95,15 +83,6 @@ class Room:
         if self.factory is None and options.get('mode') == 'run_gun':
             from game_core.modes.run_gun.room import RunGunRoom
             factory = RunGunRoom
-        elif self.factory is None and options.get('mode') == 'sub_courier':
-            from game_core.modes.sub_courier.room import SubCourierRoom
-            factory = SubCourierRoom
-        elif self.factory is None and options.get('mode') == 'tide_race':
-            from game_core.modes.tide_race.room import TideRaceRoom
-            factory = TideRaceRoom
-        elif self.factory is None and options.get('mode') == 'boss_duel':
-            from game_core.modes.boss_duel.game import BossDuel
-            factory = BossDuel.from_room
         elif self.factory is None:
             from online.adapters.core_adapter import OnlineGame
             factory = OnlineGame
@@ -179,10 +158,8 @@ class Room:
     def handle(self, peer, msg):
         kind = msg['type']
         if kind == 'orientation':
-            if peer.orientation == msg['orientation'] and getattr(self, 'mode', None) in ('boss_duel', 'sub_courier'):
-                return None
             peer.orientation = msg['orientation']
-            self.clear_input(peer)
+            self.clear_input()
             return None
         if kind == 'room_orientation':
             if peer.slot != 1:
@@ -219,16 +196,12 @@ class Room:
             return 'stale_sequence'
         peer.seq = msg['seq']
         if kind == 'action' and msg['action'] in ('suspend','resume'):
-            if peer.suspended == (msg['action'] == 'suspend') and getattr(self, 'mode', None) in ('boss_duel', 'sub_courier'):
-                return None
             peer.suspended = msg['action'] == 'suspend'
-            self.clear_input(peer)
+            self.clear_input()
             return None
         if self.game is None:
             return 'not_started'
         if kind == 'action' and msg['action'] == 'restart':
-            if getattr(self, 'mode', None) in ('boss_duel', 'sub_courier', 'tide_race'):
-                return 'unexpected_action'
             if peer.slot != 1:
                 return 'host_only'
             if len(self.players) != 2 or any(p.ws is None or not p.ready for p in self.players):
@@ -240,26 +213,18 @@ class Room:
             self.start(self.difficulty)
             return None
         if kind == 'action' and msg['action'] in ('pause', 'unpause'):
-            if peer.manual_pause == (msg['action'] == 'pause') and getattr(self, 'mode', None) in ('boss_duel', 'sub_courier'):
-                return None
             peer.manual_pause = msg['action'] == 'pause'
-            self.clear_input(peer)
+            self.clear_input()
             return None
-        terminal_action = (kind == 'mode_action' and getattr(self, 'mode', None) in ('boss_duel', 'sub_courier', 'tide_race')
-                           and msg['action'] in DUEL_RESULT_ACTIONS)
-        if self.pause_reason() and not terminal_action and not (kind == 'action' and msg['action'] == 'shop_close'):
+        if self.pause_reason() and not (kind == 'action' and msg['action'] == 'shop_close'):
             return 'paused'
         if kind in ('mode_input','mode_action'):
             if getattr(self, 'mode', None) not in COOP_MODES or msg['epoch'] != self.game.epoch:
                 return 'stale_mode_input'
-            if terminal_action:
-                return self.duel_result_action(peer, msg['action'])
             peer.last_input = time.monotonic()
             peer.input_seq = msg['seq']
             return self.game.mode_input(peer.slot,msg)
         if kind == 'input':
-            if getattr(self, 'mode', None) in ('boss_duel', 'sub_courier', 'tide_race'):
-                return 'unexpected_message'
             peer.last_input = time.monotonic()
             peer.input_seq = msg["seq"]
             self.game.set_input(peer.slot, msg['dx'], msg['dy'], msg['shoot'])
@@ -346,7 +311,7 @@ async def websocket(request):
         peer.queue = asyncio.Queue(maxsize=1)
         await ws.send_json({'type':'welcome','version':version,'slot':peer.slot,'token':peer.token,'match_id':room.match_id, **({'room_id':room.id} if host else {})})
         peer.sender = asyncio.create_task(send_states(peer))
-        room.clear_input(peer)
+        room.clear_input()
         room.broadcast()
         credit, last = 120., time.monotonic()
         async for incoming in ws:
@@ -379,7 +344,7 @@ async def websocket(request):
                 sender.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await sender
-            room.clear_input(peer)
+            room.clear_input()
             room.broadcast()
         await ws.close()
     return ws

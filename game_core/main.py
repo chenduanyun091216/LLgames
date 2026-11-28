@@ -442,9 +442,10 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 game.side_game = None
                 accumulator = 0.0
                 game.mobile_controls.reset()
+                if lan is not None and lan.page == 'single':
+                    lan.home()
             if draw_ui:
-                race_view = getattr(side_game.active, 'race', None) is not None
-                arcade_ui = ([], config.SCREEN_WIDTH, config.SCREEN_HEIGHT, race_view, False, "", False)
+                arcade_ui = ([], config.SCREEN_WIDTH, config.SCREEN_HEIGHT, False, False, "", False)
                 if previous_ui != arcade_ui:
                     draw_ui("[]",*arcade_ui[1:])
                     previous_ui=arcade_ui

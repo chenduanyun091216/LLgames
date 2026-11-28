@@ -150,7 +150,8 @@ class OrochiBoss(Boss):
         self.opening_pending = True
         self.spawned_at = config.game_ticks()
         self.side_head = None
-        self.side_head_at = self.spawned_at + self.SIDE_INTERVAL[bdef.get('campaign_tier', 1)]
+        self.side_head_interval_ms = bdef.get('side_head_interval_ms', self.SIDE_INTERVAL[bdef.get('campaign_tier', 1)])
+        self.side_head_at = self.spawned_at + self.side_head_interval_ms
         self.emitted = 0
         self.shots = []
         self.impacts = []
@@ -203,14 +204,19 @@ class OrochiBoss(Boss):
             self.split_regroup_at = None
             self.split_target = (self._center_x(), config.GAME_AREA_BOTTOM * .7)
         if skill == 'storm':
-            self.head_hp = [self.max_hp * self.STORM_HEAD_HP_RATIO] * len(self.HEAD_CENTERS)
+            self.head_hp = [self._head_health_base * self.STORM_HEAD_HP_RATIO] * len(self.HEAD_CENTERS)
             self.bubble_breaks = []
             self.storm_target = None
             self.storm_warning_age = 0
 
     @property
+    def _head_health_base(self):
+        # Head break and heal denial still have a fixed window as endless body health grows.
+        return min(self.max_hp, self.bdef.get('head_health_cap', self.max_hp))
+
+    @property
     def head_max_hp(self):
-        return self.max_hp * self.HEAD_HP_RATIO
+        return self._head_health_base * self.HEAD_HP_RATIO
 
     def _finish_skill(self, now):
         self.skill = None
@@ -307,7 +313,7 @@ class OrochiBoss(Boss):
             for index, angle in enumerate((9, 19, 29, 39, 49, 59)):
                 self.shots.append(OrochiSideOrb(x, y, -side * angle, ice=bool(index % 2)))
             self.side_head = None
-            self.side_head_at += self.SIDE_INTERVAL[self.bdef.get('campaign_tier', 1)]
+            self.side_head_at += self.side_head_interval_ms
 
     def update(self, target_x=None, target_y=None):
         now = config.game_ticks()
@@ -723,7 +729,7 @@ class OrochiBoss(Boss):
             if art is None:
                 Draw.circle(bubble, (*self.BUBBLE_COLORS[i], 150), (radius, radius), radius)
                 Draw.circle(bubble, (*self.BUBBLE_COLORS[i], 255), (radius, radius), radius, 2)
-            ratio = self.head_hp[i] / (self.max_hp * self.STORM_HEAD_HP_RATIO)
+            ratio = self.head_hp[i] / (self._head_health_base * self.STORM_HEAD_HP_RATIO)
             if ratio < .75:
                 Draw.lines(bubble, (98, 76, 121, 185), False,
                            ((rect.w - 3, radius // 2), (radius + 2, radius - 2),

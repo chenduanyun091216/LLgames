@@ -61,8 +61,9 @@ class ZongSkillsTests(unittest.TestCase):
                             before = boss.body_hp[:]
                             boss.hit_by('pistol', 2, source=source, hit_rect=box)
                             reduced = source == ('bullet', 'skill')[index]
+                            base = config.INFINITE_BOSS_DAMAGE_TAKEN['boss_zongzong'] if game.infinite_mode else 1
                             self.assertAlmostEqual(before[index] - boss.body_hp[index],
-                                                   2 * (resisted if reduced else 1))
+                                                   2 * base * (resisted if reduced else 1))
                             self.assertEqual(before[1 - index], boss.body_hp[1 - index])
 
     def test_opening_and_rage_snow_use_difficulty_durations(self):

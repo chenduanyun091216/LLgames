@@ -8,6 +8,7 @@ import pygame
 from . import animation, config
 from .asset_loader import image_asset, scale_surface_cached
 from .mobile_controls import _CHAR_ASSETS, _WEAPON_ASSETS
+from .modes.run_gun import TITLE as RUN_GUN_TITLE
 from .render import Draw, RenderSurface, trim_transparent
 
 
@@ -18,17 +19,18 @@ MUTED = (176, 208, 217)
 PAPER = (7, 25, 33)
 SURFACE = (11, 37, 47)
 ENTRANCE_SHORTCUTS = {'single': pygame.K_1, 'create': pygame.K_2, 'join': pygame.K_3,
-                      'keys': pygame.K_k, 'modes': pygame.K_5}
+                      'keys': pygame.K_k, 'modes': pygame.K_4}
 
 
 def room_shortcuts(count):
     return (*range(pygame.K_1, pygame.K_1 + count - 1), pygame.K_ESCAPE)
 
 
+DIFFICULTY_ACTIONS = (('easy', '简单', pygame.K_1), ('medium', '中等', pygame.K_2), ('hard', '困难', pygame.K_3))
 HOME_ACTIONS = (
-    ('easy', '简单', pygame.K_1), ('medium', '中等', pygame.K_2),
-    ('hard', '困难', pygame.K_3), ('infinite', '无限', pygame.K_4),
-    ('modes', '玩法大厅', pygame.K_5),
+    *DIFFICULTY_ACTIONS,
+    ('modes', RUN_GUN_TITLE, ENTRANCE_SHORTCUTS['modes']),
+    ('infinite', '无限', pygame.K_5),
     ('keys', '按键设置', pygame.K_k),
 )
 
@@ -146,7 +148,8 @@ def _home_boxes(entrances=False):
 
 def home_actions(game):
     if game.on_return_home is not None:
-        return (*HOME_ACTIONS, ('back', '返回首页', pygame.K_ESCAPE))
+        return (*DIFFICULTY_ACTIONS, ('infinite', '无限', pygame.K_4),
+                ('keys', '按键设置', pygame.K_k), ('back', '返回首页', pygame.K_ESCAPE))
     return HOME_ACTIONS
 
 
@@ -181,20 +184,20 @@ def entrance_rects():
 def home_link_rects(count):
     row = _home_boxes(entrances=True)[2]
     gap = 8
-    width = min(320, (row.w - (count - 1) * gap) // count)
+    width = min(252, (row.w - (count - 1) * gap) // count)
     left = row.centerx - (count * width + (count - 1) * gap) // 2
-    return [pygame.Rect(left + i * (width + gap), row.bottom + 4, width, 22) for i in range(count)]
+    return [pygame.Rect(left + i * (width + gap), row.bottom + 5, width, 20) for i in range(count)]
 
 
 def _draw_entrances(game, detail, links):
     rects = entrance_rects()
-    for key, label in (('single', '单机游戏'), ('create', '创建房间'), ('join', '加入房间'), ('modes', '玩法大厅')):
+    for key, label in (('single', '单机游戏'), ('create', '创建房间'), ('join', '加入房间'), ('modes', RUN_GUN_TITLE)):
         rect = rects[key]
         if key == 'single':
             Draw.rect(config.SCR, ACCENT, rect, border_radius=8)
         else:
             _panel(game, rect, selected=rect.collidepoint(game.cursor_pos), radius=8)
-        if game.desktop_controls:
+        if not game.mobile_web:
             label = f'{pygame.key.name(ENTRANCE_SHORTCUTS[key])}  {label}'
         _text(game, label, rect.inflate(-10, -4), font=game.font_small,
               color=PAPER if key == 'single' else INK, align='center')
@@ -208,16 +211,24 @@ def _draw_entrances(game, detail, links):
             Draw.rect(config.SCR, INK, (x, y, 2, 2), border_radius=1)
     Draw.line(config.SCR, INK, (keyboard.x + 8, keyboard.y + 12),
               (keyboard.right - 8, keyboard.y + 12))
-    if links:
-        for (label, url), rect in zip(links, home_link_rects(len(links))):
-            color = ACCENT if rect.collidepoint(game.cursor_pos) else INK
-            _text(game, f'{label}  {url}', rect.inflate(-4, 0), font=game.font_tiny,
-                  color=color, align='center')
+    link_rects = home_link_rects(len(links)) if links else ()
+    for (label, url), rect in zip(links, link_rects):
+        hovered = rect.collidepoint(game.cursor_pos)
+        fill = (216, 247, 242) if hovered else (191, 226, 224)
+        game._draw_panel(*rect, accent=(221, 248, 245), fill=fill, r=rect.h // 2,
+                         alpha=246 if hovered else 222)
+        _text(game, f'{label}  {url}', rect.inflate(-16, -2), font=game.font_home_hint,
+              color=(18, 57, 66), align='center')
     if detail:
         row = _home_boxes(entrances=True)[2]
-        top = row.bottom + (27 if links else 3)
-        _text(game, detail, pygame.Rect(row.x, top, row.w, 21),
-              color=MUTED, align='center')
+        top = link_rects[0].bottom + 4 if link_rects else row.bottom + 5
+        width = min(row.w, game.font_home_hint.size(detail)[0] + 22)
+        rect = pygame.Rect(0, top, width, 20)
+        rect.centerx = row.centerx
+        game._draw_panel(*rect, accent=(244, 231, 202), fill=(226, 211, 179),
+                         r=rect.h // 2, alpha=224)
+        _text(game, detail, rect.inflate(-16, -2), font=game.font_home_hint,
+              color=(64, 49, 26), align='center')
 
 
 def draw_home_art(game, *, entrances=False):
@@ -308,7 +319,7 @@ def room_action_rects(count):
             for index in range(count)]
 
 
-def draw_room(game, rows, rects, status, invite, *, briefing=()):
+def draw_room(game, rows, rects, status, invite):
     draw_home_art(game, entrances=True)
     for (label, action), rect, key in zip(rows, rects, room_shortcuts(len(rows))):
         primary = label == '开始对局' and action is not None
@@ -325,12 +336,6 @@ def draw_room(game, rows, rects, status, invite, *, briefing=()):
     _text(game, status, footer, color=INK, align='center')
     if invite:
         _text(game, invite, footer.move(0, 19), color=MUTED, align='center')
-    if briefing:
-        box = pygame.Rect(16, rects[0].top - 90, config.SCREEN_WIDTH - 32, 78)
-        _panel(game, box, radius=8)
-        for i, line in enumerate(briefing):
-            row = pygame.Rect(box.x + 8, box.y + 5 + 22 * i, box.w - 16, 20)
-            _text(game, line, row, font=game.font_tiny, color=INK, align='center')
 
 def campaign_rects(game):
     w, h = config.SCREEN_WIDTH, config.SCREEN_HEIGHT

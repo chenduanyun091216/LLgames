@@ -12,12 +12,26 @@ os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 import pygame
 
 from game_core import config, menu_ui
-from game_core.game import Game, GameState
+from game_core.game import BACKGROUND_SCROLL_TICKS, Game, GameState
 from game_core.entities import Bullet, Enemy, GiftBox, SkillProjectile
 from game_core.entities import MagneticStorm, RadiationLaser, SpinningDarts
 from game_core.render import RenderSurface
+from game_core.bosses.orochi import OrochiBoss
 from game_core.bosses.special import ReturningAxe
 from game_core import sounds
+
+
+def _sprite_output_sizes(blits):
+    sizes = []
+    for call in blits:
+        target, image = call.args[:2]
+        if isinstance(target, RenderSurface):
+            # A master image can be reused for several different projected sizes.
+            logical_size = call.kwargs.get('logical_size') or image.get_size()
+            sizes.append(tuple(target.length(value) for value in logical_size))
+        else:
+            sizes.append(image.get_size())
+    return sizes
 
 
 class MobileWebTests(unittest.TestCase):
@@ -93,8 +107,7 @@ class MobileWebTests(unittest.TestCase):
                         game.draw(draw_background=False)
                     self.assertAlmostEqual(draw_player.call_args.kwargs['visual_scale'],
                                            1.25 * (expected / 100 if desktop else 1))
-                    widths.append([call.args[1].get_width() * (call.args[0].scale if isinstance(call.args[0], RenderSurface) else 1)
-                                   for call in blit.call_args_list])
+                    widths.append([width for width, _ in _sprite_output_sizes(blit.call_args_list)])
                     self.assertEqual((game.player.rect(), game.enemies[0].rect(), game.boss.rect()), hitboxes)
                     self.assertEqual(game.state, GameState.PAUSED)
                 click(zoom_in)
@@ -147,25 +160,31 @@ class MobileWebTests(unittest.TestCase):
 
     def test_mobile_web_restores_sprite_size_without_changing_hitboxes(self):
         for size in ((390, 844), (844, 390)):
-            config.update_mobile_view(size)
-            game = Game(web=True, mobile_web=True)
-            game._start_game('easy')
-            game.player.character = 'water'
-            octopus = Enemy(next(enemy for enemy in config.ENEMY_DEFS if enemy['key'] == 'octopus'))
-            game.enemies = [octopus]
-            hitboxes = game.player.rect(), octopus.rect()
-            with patch('game_core.entities.blit_lit_sprite') as blit:
-                game._draw_game()
-                mobile_sizes = [call.args[1].get_size() for call in blit.call_args_list]
-                blit.reset_mock()
-                game.mobile_web = False
-                game._draw_game()
-                desktop_sizes = [call.args[1].get_size() for call in blit.call_args_list]
-            self.assertEqual(len(mobile_sizes), 2)
-            for mobile, desktop in zip(mobile_sizes, desktop_sizes):
-                self.assertGreater(mobile[0], desktop[0])
-                self.assertGreater(mobile[1], desktop[1])
-            self.assertEqual((game.player.rect(), octopus.rect()), hitboxes)
+            with self.subTest(size=size), patch.object(config, 'game_ticks', return_value=1000):
+                config.update_mobile_view(size)
+                game = Game(web=True, mobile_web=True)
+                game._start_game('easy')
+                game.player.owned_characters.append('water')
+                self.assertTrue(game.try_switch_character('water'))
+                octopus = Enemy(next(enemy for enemy in config.ENEMY_DEFS if enemy['key'] == 'octopus'))
+                game.enemies = [octopus]
+                hitboxes = game.player.rect(), octopus.rect()
+                logical_size = config.SCR.get_size()
+                pixels = pygame.Surface(tuple(value * 2 for value in logical_size))
+                target = RenderSurface(pixels, logical_size, pixels.get_size(), (0, 0))
+                with patch.object(config, 'SCR', target), patch('game_core.entities.blit_lit_sprite') as blit:
+                    game._draw_game()
+                    mobile_sizes = _sprite_output_sizes(blit.call_args_list)
+                    blit.reset_mock()
+                    game.mobile_web = False
+                    game._draw_game()
+                    desktop_sizes = _sprite_output_sizes(blit.call_args_list)
+                self.assertEqual(len(mobile_sizes), 2)
+                self.assertEqual(len(desktop_sizes), 2)
+                for mobile, desktop, scale in zip(mobile_sizes, desktop_sizes, (1.10, 1.18)):
+                    for actual, base in zip(mobile, desktop):
+                        self.assertAlmostEqual(actual, base * scale, delta=3)
+                self.assertEqual((game.player.rect(), octopus.rect()), hitboxes)
 
     def test_hud_does_not_overlap_touch_buttons(self):
         for size in ((360, 640), (390, 844), (844, 390), (1280, 720)):
@@ -185,17 +204,19 @@ class MobileWebTests(unittest.TestCase):
 
     def test_radiation_laser_hits_each_monster_but_plays_one_impact_sound(self):
         game = self.game
-        game._start_game('easy')
-        now = config.game_ticks()
-        laser = RadiationLaser(game.player)
-        game.radiation_lasers = [laser]
-        game.enemies = [Enemy(config.ENEMY_DEFS[0]) for _ in range(2)]
-        for enemy, y in zip(game.enemies, (100, 160)):
-            enemy.x, enemy.y = laser.rect().centerx, y
-            enemy.max_hp = 10
-        with patch('game_core.game.play_sound') as sound:
-            game._update_radiation_lasers(now)
+        now = 1000
+        with patch.object(config, 'game_ticks', return_value=now):
+            game._start_game('easy')
+            laser = RadiationLaser(game.player)
+            game.radiation_lasers = [laser]
+            game.enemies = [Enemy(config.ENEMY_DEFS[0]) for _ in range(2)]
+            for enemy, y in zip(game.enemies, (100, 160)):
+                enemy.x, enemy.y = laser.rect().centerx, y
+                enemy.max_hp = 10
+            with patch('game_core.game.play_sound') as sound:
+                game._update_radiation_lasers(now)
         sound.assert_called_once_with('laser_hit')
+        self.assertEqual([enemy.damage_taken for enemy in game.enemies], [1, 1])
         self.assertEqual([effect.element for effect in game.explosions], ['radiation', 'radiation'])
 
     def test_radiation_laser_rolls_one_animated_muzzle_effect_per_cast(self):
@@ -449,21 +470,21 @@ class MobileWebTests(unittest.TestCase):
             game._start_level(level)
             game._trigger_boss()
             self.assertEqual(game.boss.max_hp, hp)
-        with patch('pygame.time.get_ticks', return_value=1000):
+        with patch.object(config, 'game_ticks', return_value=1000) as clock:
             game._kill_boss()
             labels = []
             game.draw(labels)
             self.assertIn('恭喜完成全部关卡！', [row[0] for row in labels])
-        with patch('pygame.time.get_ticks', return_value=4999):
+            clock.return_value = 4999
             game.update()
             self.assertEqual(game.state, GameState.VICTORY)
-        with patch('pygame.time.get_ticks', return_value=5000):
+            clock.return_value = 5000
             game.update()
             self.assertEqual(game.state, GameState.MENU)
         game._start_infinite_game()
         game.infinite_boss_index = 7
         game._trigger_infinite_boss()
-        self.assertEqual(game.boss.max_hp, 180)
+        self.assertEqual(game.boss.max_hp, config.INFINITE_BOSS_HP[7])
         game._kill_boss()
         self.assertEqual(game.state, GameState.PLAYING)
 
@@ -533,7 +554,7 @@ class MobileWebTests(unittest.TestCase):
         game.infinite_boss_index = 6
         game._trigger_infinite_boss()
         self.assertFalse(game.boss.can_laser())
-        self.assertEqual(game.boss.max_hp, 158)
+        self.assertEqual(game.boss.max_hp, config.INFINITE_BOSS_HP[6])
 
     def test_player_can_reach_bottom_and_fire_without_clipping_the_shot(self):
         game = self.game
@@ -721,19 +742,20 @@ class MobileWebTests(unittest.TestCase):
         boss.y = 60
         boss.next_death_laser_time = now
         game.player.niu_freeze_until = now + 1500
-        with patch('pygame.time.get_ticks', return_value=now), patch('game_core.entities.random.random', return_value=0):
-            game.update()
-        self.assertEqual(boss.laser_warning_start, now)
-        self.assertEqual(boss.laser_warning_ms, 1500)
-        with patch('pygame.time.get_ticks', return_value=now + boss.laser_warning_ms - 1):
+        with patch.object(config, 'game_ticks', return_value=now) as clock:
+            with patch('game_core.entities.random.random', return_value=0):
+                game.update()
+            self.assertEqual(boss.laser_warning_start, now)
+            self.assertEqual(boss.laser_warning_ms, 1500)
+            fired_at = now + boss.laser_warning_ms
+            clock.return_value = fired_at - 1
             boss.update()
-        self.assertEqual(boss.laser_active_until, 0)
-        fired_at = now + boss.laser_warning_ms
-        with patch('pygame.time.get_ticks', return_value=fired_at):
+            self.assertEqual(boss.laser_active_until, 0)
+            clock.return_value = fired_at
             boss.update()
-        self.assertEqual(boss.laser_active_until, fired_at + 2000)
-        before = boss.death_laser_rects(fired_at)[0]
-        with patch('pygame.time.get_ticks', return_value=fired_at + 16):
+            self.assertEqual(boss.laser_active_until, fired_at + 2000)
+            before = boss.death_laser_rects(fired_at)[0]
+            clock.return_value = fired_at + 16
             boss.update()
             boss.draw(config.SCR)
         after = boss.death_laser_rects(fired_at + 16)[0]
@@ -890,29 +912,42 @@ class MobileWebTests(unittest.TestCase):
         game = self.game
         game._start_infinite_game()
         cycle = len(config.BOSS_DEFS)
-        for defeated, hp, interval in ((0, 32, 4400), (cycle - 1, 292, 3300),
-                                       (cycle, 299, 3168), (2 * cycle, 383, 3036),
-                                       (6 * cycle, 719, 2508), (7 * cycle, 803, 2376),
-                                       (8 * cycle, 887, 2376)):
+        previous_hp, previous_interval = 0, float('inf')
+        for defeated in range(3 * cycle + 1):
             with self.subTest(defeated=defeated):
-                game.chapter = defeated + 1
-                game.infinite_background_level = defeated % cycle + 1
-                game.infinite_boss_index = defeated
-                game._trigger_infinite_boss()
+                if game.boss is None:
+                    game.background_scroll_ticks = BACKGROUND_SCROLL_TICKS - 1
+                    game.update()
+                boss = game.boss
                 self.assertEqual(game.infinite_boss_index, defeated)
-                self.assertEqual(game.boss.max_hp, hp)
-                self.assertEqual(game.boss.attack_interval, interval)
-                game._kill_boss()
-                self.assertEqual(game.infinite_boss_index, defeated + 1)
-                game._kill_boss()
+                self.assertEqual(boss.bdef['key'], config.BOSS_DEFS[defeated % cycle]['key'])
+                self.assertGreater(boss.max_hp, previous_hp)
+                self.assertLessEqual(boss.attack_interval, previous_interval)
+                self.assertGreaterEqual(boss.attack_interval, config.INFINITE_PROGRESSION['boss_attack_min_ms'])
+                if boss.bdef['key'] == 'boss_niu':
+                    self.assertEqual(len(boss.shield_thresholds), 2 if defeated < 2 * cycle else 3)
+                previous_hp, previous_interval = boss.max_hp, boss.attack_interval
+                if isinstance(boss, OrochiBoss):
+                    boss._start_death(config.game_ticks() - boss.DEATH_DURATION)
+                else:
+                    boss.hp = 0
+                self.assertTrue(game._settle_boss_if_killed())
+                self.assertFalse(game._settle_boss_if_killed())
                 self.assertEqual(game.infinite_boss_index, defeated + 1)
 
-    def test_infinite_density_tracks_bosses_and_ignores_elapsed_time(self):
+    def test_infinite_wave_limits_continue_across_backgrounds(self):
         game = self.game
         game._start_infinite_game()
-        for defeated, expected in ((0, 4), (2, 4), (3, 5), (8, 6), (20, 10), (48, 12)):
+        cycle = len(config.BOSS_DEFS)
+        previous_interval, previous_density = float('inf'), 0
+        for defeated in range(3 * cycle):
             game.infinite_boss_index = defeated
-            self.assertEqual(game._infinite_density(10000000), expected)
+            game.infinite_background_level = defeated % cycle + 1
+            interval, density = game._infinite_spawn_interval(), game._infinite_density()
+            self.assertLessEqual(interval, previous_interval)
+            self.assertGreaterEqual(density, previous_density)
+            previous_interval, previous_density = interval, density
+        self.assertEqual((previous_interval, previous_density), (830, 10))
 
     def test_campaign_laser_hit_and_shop_return(self):
         game = self.game
@@ -1322,7 +1357,7 @@ class MobileWebTests(unittest.TestCase):
         self.assertEqual(game.state, GameState.MENU)
         press(pygame.K_c)
         self.assertEqual(game.state, GameState.MENU)
-        press(pygame.K_4)
+        press(pygame.K_5)
         self.assertTrue(game.infinite_mode)
 
     def test_bottom_hp_label_renders_at_web_canvas_resolution(self):
@@ -2099,7 +2134,10 @@ class MobileWebTests(unittest.TestCase):
                     self.assertEqual(boss.last_attack_time, 4000)
                     self.assertFalse(boss.opening_skill_pending)
                     if skill == 'lightning':
-                        self.assertEqual(boss.lightning_warning_until, 4000)
+                        if infinite:
+                            self.assertGreaterEqual(boss.lightning_warning_until, 5000)
+                        else:
+                            self.assertEqual(boss.lightning_warning_until, 4000)
                         self.assertGreater(boss.lightning_until, 4000)
                     elif skill == 'slam':
                         self.assertEqual(boss.axe_slam_start, 4000)
@@ -2148,7 +2186,8 @@ class MobileWebTests(unittest.TestCase):
                         self.assertFalse(boss.signature_opening_pending)
                         self.assertEqual(boss.signature.impact_at, now + 3000)
                         opening = boss.signature
-                        due = ((opening.end_at if opening.key == 'boss' else now + 3000) + 9400
+                        due = ((opening.end_at if opening.key == 'boss' else now + 3000)
+                               + game._infinite_signature_repeat_ms()
                                if infinite else now + 11000)
                         with patch.object(boss, 'should_attack', return_value=False), \
                                 patch('game_core.entities.random.random', return_value=1):
