@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import pygame
 from game_core import config
-from game_core.game import Game
+from game_core.game import Game, GameState
 from game_core.main import BROWSER_QUALITIES, _browser_size, main
 
 
@@ -84,6 +84,43 @@ class BrowserLoopTests(unittest.IsolatedAsyncioTestCase):
             await self.run_loop()
         next_level = [call.args for call in load.call_args_list if call.args[0] == 2]
         self.assertEqual(next_level, [(2, _browser_size((400, 240), 1.75), 'images-hd')])
+
+    async def test_home_uses_uhd_and_releases_that_canvas_for_the_campaign_picker(self):
+        from online.client.integrated import LAN
+
+        viewport = (1920, 1080)
+        browser = SimpleNamespace(innerWidth=viewport[0], innerHeight=viewport[1], devicePixelRatio=2,
+                                  matchMedia=lambda _: SimpleNamespace(matches=False),
+                                  document=SimpleNamespace(hidden=False), location=SimpleNamespace(search=''))
+        transport = SimpleNamespace(address='', state=None, ended=False, send=lambda _: None, reset=lambda: None)
+        homes, selections = [], []
+
+        def record_home(client, window, _draw):
+            client.drawn_to_window = True
+            homes.append(window.get_size())
+
+        def record_game(game, *args, **kwargs):
+            self.assertEqual(game.state, GameState.DIFFICULTY_SELECT)
+            selections.append(config.VIEW_SIZE)
+
+        keys = iter((pygame.K_1, None, pygame.K_ESCAPE, None, pygame.K_1, None))
+
+        def events():
+            key = next(keys, pygame.QUIT)
+            if key == pygame.QUIT:
+                return [pygame.event.Event(pygame.QUIT)]
+            return [pygame.event.Event(pygame.KEYDOWN, key=key, mod=0)] if key else []
+
+        self.addCleanup(pygame.quit)
+        with patch.dict(vars(config)), patch('game_core.main.platform.window', browser, create=True), \
+                patch('pygame.event.get', side_effect=events), patch.object(LAN, 'draw_illustrated', record_home), \
+                patch.object(Game, 'draw', record_game), patch('game_core.background.background_art', return_value=None), \
+                patch('game_core.sounds.start_music'), patch('game_core.sounds.advance_music'), \
+                patch('game_core.sounds.make_sound'), patch('game_core.main.asset_loader.image_asset', return_value=None):
+            await main(transport=transport)
+
+        self.assertEqual(homes, [(3840, 2160)] * 3)
+        self.assertEqual(selections, [_browser_size(viewport, 1.75)] * 2)
 
     async def test_ipad_keeps_hd_output_and_touch_mapping_across_quality_changes(self):
         samples = {}

@@ -3,7 +3,7 @@ from functools import lru_cache
 
 import pygame
 
-from .asset_loader import image_asset, sprite_sheet_path
+from .asset_loader import image_asset, sprite_sheet_path, web_atlas_frame
 from .config import CHARACTER_DEFS
 from .bosses.skills import BITE_REPEAT_MS, CHASE_MS, CLAW_DELAY_MS, LASH_MS, TRIDENT_INTERVAL_MS
 
@@ -83,7 +83,12 @@ def _signature_pose(signature, now):
 
 
 def frame(name, index):
-    sheet = image_asset(sprite_sheet_path(name))
+    path = sprite_sheet_path(name)
+    if name.startswith('enemy_trench_'):
+        pose = web_atlas_frame(path, index)
+        if pose is not None:
+            return pose
+    sheet = image_asset(path)
     if sheet is None:
         return None
     size = sheet.get_height()
@@ -124,6 +129,15 @@ def action_frame(start, now):
         return None
     elapsed = now - start
     return min(3, elapsed // 150) if 0 <= elapsed < 600 else None
+
+
+def player_combat_sheets(character):
+    if character not in CHARACTER_DEFS:
+        return ('player1_attack', 'player1_fisher_grenade')
+    actions = ['attack', 'hurt', *(skill.skill_type for skill in CHARACTER_DEFS[character].skills)]
+    if character == 'radiation':
+        actions.extend(('radiation_laser', 'dart_shield'))
+    return tuple(f'player_{character}_{action}' for action in actions)
 
 
 def player_frame(player, name, now, downed_age=None):

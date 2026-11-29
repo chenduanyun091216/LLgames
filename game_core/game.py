@@ -6,7 +6,7 @@ P2: 方向键移动 小键盘1射击 小键盘2/3技能 小键盘Enter激光 小
 import math, random, pygame
 from copy import deepcopy
 from functools import lru_cache
-from . import asset_loader, config, menu_ui
+from . import asset_loader, config, menu_dialogs, menu_ui
 from .render import Draw, RenderSurface, blit_effect, effect_layer, trim_transparent, scaled_surface
 from .asset_loader import image_asset, scale_surface_cached
 from .background import scrolling_background_art, trench_boss_art
@@ -26,6 +26,7 @@ from .sprites import (
     make_weapon_icon, make_coin_surface,
 )
 from .mobile_controls import MobileControls
+from .menu_style import GOLD, INK, MUTED, PAPER, SURFACE
 from .ending import Ending
 from .opening import CUTS as OPENING_CUTS, Opening
 from .visuals import blit_label, draw_electric_arc, draw_glow, draw_muzzle_flash, draw_water_drift, panel_surface, small_desktop_label
@@ -697,6 +698,11 @@ class Game:
                 self.selected_level -= 3
             elif k in (pygame.K_DOWN, pygame.K_s) and self.selected_level + 3 <= len(LEVEL_CONFIGS):
                 self.selected_level += 3
+            elif self.on_return_home is not None:
+                for action, _, shortcut in menu_ui.CAMPAIGN_OPTIONS:
+                    if k == shortcut:
+                        self._activate_campaign_option(action)
+                        break
         elif s == GameState.CUSTOM_DIFFICULTY:
             if k in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE): self._select_campaign('custom')
             elif k in (pygame.K_UP, pygame.K_DOWN):
@@ -708,7 +714,7 @@ class Game:
         elif s == GameState.MENU:
             if not self.web and k in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
                 k = pygame.K_1
-            for action, _, shortcut in menu_ui.home_actions(self):
+            for action, _, shortcut in menu_ui.HOME_ACTIONS:
                 if k == shortcut:
                     self._activate_home_action(action)
                     break
@@ -794,8 +800,9 @@ class Game:
             elif end_run.collidepoint(pos): self.state = GameState.GAME_OVER
         elif s == GameState.KEY_SETTINGS: self._handle_key_settings_click(mx, my)
         elif s == GameState.INFINITE_CONTINUE:
-            if self._hit(mx, my, config.SCREEN_WIDTH//2-170, config.SCREEN_HEIGHT//2+70, 150, 46): self._continue_infinite()
-            elif self._hit(mx, my, config.SCREEN_WIDTH//2+20, config.SCREEN_HEIGHT//2+70, 150, 46): self.reset()
+            resume, end = menu_dialogs.results_actions()
+            if resume.collidepoint(pos): self._continue_infinite()
+            elif end.collidepoint(pos): self.reset()
         elif s == GameState.GAME_OVER:
             retry, home = self._game_over_choice_rects()
             if retry.collidepoint(pos): self._retry_level()
@@ -812,6 +819,8 @@ class Game:
                 self._start_selected_campaign()
             elif key == 'home':
                 self.state = GameState.MENU
+            else:
+                self._activate_campaign_option(key)
             return
 
     def _hit(self, mx, my, rx, ry, rw, rh):
@@ -822,14 +831,18 @@ class Game:
         if action == 'modes':
             from .arcade import RunGunMenu
             self.side_game = RunGunMenu(self)
-        elif action == 'back' and self.on_return_home is not None:
-            self.on_return_home()
         elif action == 'infinite':
             self._start_infinite_game()
         elif action == 'keys':
             self.state = GameState.KEY_SETTINGS
         elif action in DIFFICULTY_PRESETS:
             self._select_campaign(action)
+
+    def _activate_campaign_option(self, action):
+        if action == 'infinite':
+            self._start_infinite_game()
+        else:
+            self.selected_difficulty = action
 
     def _select_campaign(self, difficulty):
         self.selected_difficulty = difficulty
@@ -1091,21 +1104,10 @@ class Game:
             self._select_campaign('custom')
 
     def _key_settings_rects(self):
-        width, height = config.SCREEN_WIDTH, config.SCREEN_HEIGHT
-        columns = 3 if config.MOBILE_LANDSCAPE_VIEW else 2
-        rows = (len(CONTROL_DEFS) + columns - 1) // columns
-        row_w = min(250, (width - (columns + 1) * 12) // columns)
-        row_h = min(36, max(24, (height - 160) // rows - 6))
-        left = (width - columns * row_w - (columns - 1) * 12) // 2
-        return [
-            (action, label, pygame.Rect(left + i // rows * (row_w + 12),
-                                        86 + i % rows * (row_h + 6), row_w, row_h))
-            for i, (action, label, _) in enumerate(CONTROL_DEFS)
-        ]
+        return menu_dialogs.key_settings_layout()[2]
 
     def _key_settings_buttons(self):
-        center, y = config.SCREEN_WIDTH // 2, config.SCREEN_HEIGHT - 62
-        return pygame.Rect(center - 156, y, 150, 42), pygame.Rect(center + 6, y, 150, 42)
+        return menu_dialogs.key_settings_layout()[3]
 
     def _handle_key_settings_click(self, mx, my):
         for index, (action, _, rect) in enumerate(self._key_settings_rects()):
@@ -3683,8 +3685,9 @@ class Game:
         self._set_infinite_background(self.infinite_background_level % len(config.INFINITE_BOSS_HP) + 1, now)
 
     def _set_infinite_background(self, level, now):
-        background = self.scrolling_background(self.bg.get_size())
-        self.bg_transition_prev = (background if background is not None else self.bg).copy()
+        if self.bg is not None:
+            background = self.scrolling_background(self.bg.get_size())
+            self.bg_transition_prev = (background if background is not None else self.bg).copy()
         self.infinite_background_level = level
         self.level_spawn_count = 0
         self.background_scroll_ticks = 0
@@ -4268,9 +4271,9 @@ class Game:
                 self._close_shop()
             else:
                 category, key = target.split(':', 1)
-                if category == 'upgrade':
+                if category in ('upgrade', 'upgrade_detail'):
                     self._upgrade_weapon(key)
-                elif category == 'character_upgrade':
+                elif category in ('character_upgrade', 'character_upgrade_detail'):
                     self._upgrade_character(key)
                 else:
                     self._buy_or_equip_shop_item(category, key)
@@ -4404,73 +4407,46 @@ class Game:
         }
 
     def _mobile_menu_rects(self):
-        return menu_ui.home_rects(self)
+        return menu_ui.home_rects()
 
     def _mobile_shop_rects(self):
         return menu_ui.shop_rects(self)
 
     def _draw_custom_difficulty(self):
-        ov = pygame.Surface((config.SCREEN_WIDTH, config.SCREEN_HEIGHT), pygame.SRCALPHA)
-        ov.fill((3, 12, 28, 185))
-        config.SCR.blit(ov, (0, 0))
-        self._draw_title_text('自定义难度', pygame.Rect(16, 18, config.SCREEN_WIDTH - 32, 48), accent=(110, 210, 255))
+        menu_ui._draw_entrance_scene(title_visible=False)
+        self._draw_scrim(177, PAPER)
+        self._draw_text_fit('自定义难度', self.font_med, GOLD,
+                            pygame.Rect(16, 18, config.SCREEN_WIDTH - 32, 44), align='center')
         self._draw_text_fit('↑ ↓ 选项  ·  ← → 调整  ·  Enter 选关  ·  R 重置  ·  Esc 返回',
-                            self.font_tiny, (190, 225, 245),
+                            self.font_tiny, MUTED,
                             pygame.Rect(16, 62, config.SCREEN_WIDTH - 32, 20), align='center')
         for index, (key, row, minus, plus) in enumerate(self._mobile_custom_rows()):
             focused = index == self.custom_row
-            self._draw_panel(*row, accent=(130, 218, 237) if focused else (76, 139, 160),
-                             fill=(16, 47, 64) if focused else (7, 21, 34), r=7)
+            menu_ui._panel(self, row, selected=focused, fill=SURFACE if focused else PAPER)
             label = next(item[1] for item in self.custom_fields if item[0] == key)
             value = self.custom_values[key]
             value_text = f'{value:.2f}' if isinstance(value, float) else str(value)
             if config.SCREEN_WIDTH < 640:
-                self._draw_text_fit(label, self.font_tiny, (225, 240, 255), pygame.Rect(row.x + 6, row.y + 2, row.w - 12, 22))
+                self._draw_text_fit(label, self.font_tiny, INK, pygame.Rect(row.x + 6, row.y + 2, row.w - 12, 22))
                 value_rect = pygame.Rect(minus.right + 4, minus.y, plus.x - minus.right - 8, 28)
                 self._draw_text_fit(value_text, self.font_tiny, GOLD_COLOR, value_rect, align='center')
-                self._draw_step_button('←' if focused else '-', minus.x, minus.y, minus.size)
-                self._draw_step_button('→' if focused else '+', plus.x, plus.y, plus.size)
             else:
                 label_w = min(168, row.w - 160)
-                self._draw_text_fit(label, self.font_tiny, (225, 240, 255), pygame.Rect(row.x + 8, row.y + 4, label_w, row.h - 8))
+                self._draw_text_fit(label, self.font_tiny, INK, pygame.Rect(row.x + 8, row.y + 4, label_w, row.h - 8))
                 value_rect = pygame.Rect(row.x + label_w + 10, row.y + 4, row.w - label_w - 108, row.h - 8)
                 self._draw_text_fit(value_text, self.font_tiny, GOLD_COLOR, value_rect, align='right')
-                self._draw_step_button('←' if focused else '-', minus.x, minus.y)
-                self._draw_step_button('→' if focused else '+', plus.x, plus.y)
+            menu_ui._button(self, minus, '←' if focused else '-')
+            menu_ui._button(self, plus, '→' if focused else '+')
         actions = self._mobile_custom_action_rects()
-        self._draw_button('重置', actions['reset'].x, actions['reset'].y, actions['reset'].w, actions['reset'].h, (40, 120, 60), key=pygame.K_r)
-        self._draw_button('返回', actions['back'].x, actions['back'].y, actions['back'].w, actions['back'].h, key=pygame.K_ESCAPE)
-        self._draw_button('选关', *actions['select'], (40, 120, 60), key=pygame.K_RETURN)
-
-    def _draw_step_button(self, text, x, y, size=(34, 30)):
-        w, h = size
-        self._draw_button(text, x, y, w, h)
+        menu_ui._button(self, actions['reset'], '重置', hint='R')
+        menu_ui._button(self, actions['back'], '返回', hint='Esc')
+        menu_ui._button(self, actions['select'], '选关', primary=True, hint='Enter')
 
     def _draw_menu(self):
         menu_ui.draw_home(self)
 
     def _draw_key_settings(self):
-        self._draw_scrim(212)
-        width = config.SCREEN_WIDTH
-        self._draw_title_text('按键设置', pygame.Rect(16, 16, width - 32, 46), font=self.font_med)
-        hint = ('按新键 · Esc 取消' if self.setting_key_action else
-                '↑ ↓ 选择 · Enter 修改 · R 恢复默认 · Esc 返回')
-        self._draw_text_fit(hint, self.font_tiny, (190, 225, 245),
-                            pygame.Rect(16, 60, width - 32, 20), align='center')
-        for index, (action, label, rect) in enumerate(self._key_settings_rects()):
-            x, y, w, h = rect
-            active = action == self.setting_key_action
-            fill = (41, 67, 47) if active else (9, 24, 44)
-            focused = index == self.key_settings_row
-            accent = (255, 230, 120) if active or focused else (70, 155, 210)
-            self._draw_panel(*rect, accent=accent, fill=fill, r=7, alpha=220)
-            self._draw_text_fit(label.removeprefix('P1 '), self.font_tiny, (225, 240, 255),
-                                pygame.Rect(x + 10, y, w // 2, h))
-            self._draw_text_fit('按新键…' if active else self._control_name(action), self.font_tiny, accent,
-                                pygame.Rect(x + w // 2 + 10, y, w // 2 - 20, h), align='right')
-        reset, back = self._key_settings_buttons()
-        self._draw_button('恢复默认', *reset, (40, 120, 60), key=pygame.K_r)
-        self._draw_button('返回', *back, key=pygame.K_ESCAPE)
+        menu_dialogs.draw_key_settings(self)
 
     def _player_downed_age(self, player, now):
         if self.player_defeat_visual_at is not None and self.state in (
@@ -5094,174 +5070,39 @@ class Game:
         menu_ui.draw_shop(self)
 
     def _choice_rects(self):
-        x, y = config.SCREEN_WIDTH // 2, config.SCREEN_HEIGHT // 2 + 19
-        return pygame.Rect(x - 150, y, 142, 42), pygame.Rect(x + 8, y, 142, 42)
+        return menu_dialogs.pause_layout(self, confirm=self.exit_confirmation,
+                                         paid=self.state == GameState.PAID_REVIVE)[1]
 
     def _pause_settings_rects(self):
-        x, y = config.SCREEN_WIDTH // 2, config.SCREEN_HEIGHT // 2
-        return tuple((pygame.Rect(x + 2, row_y, 42, 36), pygame.Rect(x + 108, row_y, 42, 36))
-                     for row_y in (y - 91, y - 45))
+        return menu_dialogs.pause_layout(self)[2]
+
+    def _web_pause_quality_rect(self):
+        return menu_dialogs.pause_layout(self)[3]
 
     def _pause_quality_rects(self):
-        x, y = config.SCREEN_WIDTH // 2, config.SCREEN_HEIGHT // 2 - 137
-        return pygame.Rect(x + 2, y, 70, 36), pygame.Rect(x + 80, y, 70, 36)
+        return menu_dialogs.native_quality_buttons(menu_dialogs.pause_layout(self)[3])
 
     def _draw_pause_overlay(self, *, shade=145):
-        self._draw_scrim(shade, (0, 10, 28))
-        settings = self.state == GameState.PAUSED and not self.exit_confirmation
-        glass = settings or self.exit_confirmation
-        pw, ph = 320, 228 if settings else 150
-        quality_row = settings and self.desktop_controls and not self.web
-        if quality_row:
-            ph += 46
-        px, py = config.SCREEN_WIDTH // 2 - pw // 2, config.SCREEN_HEIGHT // 2 + 75 - ph
-        blue = ((30, 63, 85), (93, 145, 171), (237, 249, 255))
-        amber = ((230, 156, 89), (255, 219, 176), (57, 31, 32))
-        if glass:
-            self._draw_panel(px, py, pw, ph, accent=(118, 215, 231), fill=(14, 41, 59), r=21, alpha=221)
-            for x, y, radius in ((px + 20, py + 18, 7), (px + 32, py + 29, 3)):
-                Draw.circle(config.SCR, (99, 154, 173), (x, y), radius, width=1)
-        else:
-            self._draw_panel(px, py, pw, ph, accent=(106, 214, 218), fill=(8, 30, 46), r=18, alpha=232)
-        if self.exit_confirmation:
-            self._draw_title_text('退出本局？', pygame.Rect(px+20, py+21, pw-40, 58), accent=(115, 205, 255))
-            cancel, confirm = self._choice_rects()
-            self._draw_button('取消', *cancel, key=pygame.K_ESCAPE, palette=blue)
-            self._draw_button('确认退出', *confirm, key=pygame.K_RETURN, palette=amber)
-            return
-        paid = self.state == GameState.PAID_REVIVE
-        title = f'花 {self._revive_cost()} 金币复活？' if paid else '暂停'
-        title_rect = pygame.Rect(px+20, py+26, pw-40, 58)
-        if settings:
-            title_rect.y = py + 10
-            title_rect.h = 42
-        self._draw_title_text(title, title_rect, accent=(115, 205, 255))
-        if settings:
-            volume, zoom = self._pause_settings_rects()
-            quality_buttons = self._pause_quality_rects() if quality_row else ()
-            first = quality_buttons or volume
-            for y in (first[0].top - 8, zoom[0].bottom + 8):
-                Draw.line(config.SCR, (62, 112, 133), (px + 14, y), (px + pw - 14, y))
-            disabled = ((21, 39, 52), (53, 79, 94), (142, 170, 183))
-            if quality_row:
-                self._draw_text_fit('画质', self.font_small, WHITE,
-                                    pygame.Rect(px + 10, first[0].y, 134, first[0].h))
-                selected = ((34, 106, 122), (132, 224, 232), (246, 255, 255))
-                for quality, rect in zip((2, 4), quality_buttons):
-                    self._draw_button(f'{quality}K', *rect,
-                                      palette=selected if quality == self.desktop_quality else blue)
-            rows = (('背景音乐', music_volume_percent(), 0, 100, volume),
-                    ('画面缩放', self.actor_scale_percent, ACTOR_SCALE_MIN, ACTOR_SCALE_MAX, zoom))
-            for label, value, minimum, maximum, (decrease, increase) in rows:
-                self._draw_text_fit(label, self.font_small, WHITE,
-                                    pygame.Rect(px + 10, decrease.y, 134, decrease.h))
-                self._draw_button('-', *decrease, palette=blue if value > minimum else disabled)
-                self._draw_text_fit(f'{value}%', self.font_small, WHITE,
-                                    pygame.Rect(decrease.right, decrease.y, increase.left - decrease.right, decrease.h),
-                                    align='center')
-                self._draw_button('+', *increase, palette=blue if value < maximum else disabled)
-        left, right = self._choice_rects()
-        self._draw_button('复活' if paid else '继续游戏', *left,
-                          key=pygame.K_y if paid else pygame.K_RETURN, palette=blue if settings else None)
-        self._draw_button('结束游戏' if paid else '退出本局', *right, (180, 60, 60), key=pygame.K_n,
-                          palette=amber if settings else None)
+        menu_dialogs.draw_pause(self, shade=shade, confirm=self.exit_confirmation,
+                                paid=self.state == GameState.PAID_REVIVE,
+                                scale_bounds=(ACTOR_SCALE_MIN, ACTOR_SCALE_MAX))
 
     def _game_over_choice_rects(self):
-        x = config.SCREEN_WIDTH // 2
-        y = config.SCREEN_HEIGHT // 2 + 70
-        return pygame.Rect(x - 150, y, 142, 42), pygame.Rect(x + 8, y, 142, 42)
+        return menu_dialogs.results_actions()
 
     def _draw_game_over(self):
-        # 暗色渐变叠加
-        ov = pygame.Surface((config.SCREEN_WIDTH, config.SCREEN_HEIGHT), pygame.SRCALPHA)
-        for y_off in range(config.SCREEN_HEIGHT):
-            a = int(180 + 30 * (1 - y_off / config.SCREEN_HEIGHT))
-            _rect(ov, (30, 5, 8, a), (0, y_off, config.SCREEN_WIDTH, 1))
-        config.SCR.blit(ov, (0, 0))
-        # 中心面板
-        pw, ph = 380, 280
-        px, py = config.SCREEN_WIDTH // 2 - pw // 2, config.SCREEN_HEIGHT // 2 - ph // 2 - 30
-        self._draw_panel(px, py, pw, ph, accent=(235, 75, 75), fill=(46, 20, 28), r=16, alpha=226)
-        # 标题
-        self._draw_title_text('游戏结束', pygame.Rect(px+40, py+32, pw-80, 58), color=(255, 155, 145), accent=(235, 75, 75))
-        # 死亡原因
-        self._draw_text_fit(self.game_over_reason, self.font_med, (255, 160, 160), pygame.Rect(px+30, py+106, pw-60, 30), align='center')
-        # 统计
-        self._draw_text_fit(f'击杀数: {self.kill_count}', self.font_med, WHITE, pygame.Rect(px+80, py+152, pw-160, 30), align='center')
-        self._draw_text_fit(f'金币: {self.player.gold}', self.font_med, GOLD_COLOR, pygame.Rect(px+80, py+192, pw-160, 30), align='center')
-        # 重新开始按钮
-        retry, home = self._game_over_choice_rects()
-        self._draw_button('重玩本关', *retry, (45, 150, 70), key=pygame.K_RETURN)
-        self._draw_button('返回首页', *home, (180, 60, 60), key=pygame.K_n)
+        menu_dialogs.draw_defeat(self)
 
     def _draw_infinite_continue(self):
-        ov = pygame.Surface((config.SCREEN_WIDTH, config.SCREEN_HEIGHT), pygame.SRCALPHA)
-        ov.fill((10, 6, 18, 175))
-        config.SCR.blit(ov, (0, 0))
-        pw, ph = 420, 260
-        px, py = config.SCREEN_WIDTH // 2 - pw // 2, config.SCREEN_HEIGHT // 2 - ph // 2
-        self._draw_panel(px, py, pw, ph, accent=(175, 105, 255), fill=(24, 22, 48), r=16, alpha=232)
-        self._draw_title_text('继续无限模式?', pygame.Rect(px+40, py+30, pw-80, 54), accent=(175, 105, 255))
-        self._draw_text_fit(self.game_over_reason, self.font_small, (255, 170, 170), pygame.Rect(px+40, py+92, pw-80, 28), align='center')
-        self._draw_text_fit(f'当前积分: {self.score}', self.font_med, GOLD_COLOR, pygame.Rect(px+50, py+130, pw-100, 34), align='center')
-        self._draw_button('继续' if self.desktop_controls else 'Y - 继续', config.SCREEN_WIDTH//2-170, config.SCREEN_HEIGHT//2+70, 150, 46, (45, 150, 70), key=pygame.K_y)
-        self._draw_button('结束' if self.desktop_controls else 'N - 结束', config.SCREEN_WIDTH//2+20, config.SCREEN_HEIGHT//2+70, 150, 46, (180, 60, 60), key=pygame.K_n)
+        menu_dialogs.draw_defeat(self, infinite=True)
 
     def _draw_infinite_countdown(self):
-        now = config.game_ticks()
-        rem = max(0, self.infinite_countdown_end - pygame.time.get_ticks())
-        num = max(1, math.ceil(rem / 1000))
-        ov = pygame.Surface((config.SCREEN_WIDTH, config.SCREEN_HEIGHT), pygame.SRCALPHA)
-        ov.fill((4, 8, 18, 120))
-        config.SCR.blit(ov, (0, 0))
-        self._draw_title_text(str(num), pygame.Rect(config.SCREEN_WIDTH//2-80, config.SCREEN_HEIGHT//2-92, 160, 120), color=(255, 245, 180), accent=(255, 130, 80), font=self.font_large)
-        self._draw_text_fit('准备继续', self.font_med, (220, 240, 255), pygame.Rect(config.SCREEN_WIDTH//2-110, config.SCREEN_HEIGHT//2+18, 220, 36), align='center')
+        menu_dialogs.draw_countdown(self)
 
     def _draw_victory(self, *, seconds=None):
-        self._draw_scrim(196)
-        gold = (255, 222, 145)
-        muted = (178, 208, 213)
-        width, height = config.SCR.get_size()
-        panel = pygame.Rect(0, 0, min(540, width - 24), min(366, height - 16))
-        panel.center = (width // 2, height // 2)
-        self._draw_panel(*panel, accent=gold, fill=(10, 32, 41), r=20, alpha=250)
-        title = pygame.Rect(panel.x + 20, panel.y + 12, panel.w - 40, panel.h * 13 // 100)
-        self._draw_title_text('战役通关', title, color=gold, accent=(185, 121, 54))
-        subtitle = ('恭喜完成全部关卡！' if self.campaign_start_level == 1
-                    else f'从第 {self.campaign_start_level} 关开始')
-        self._draw_text_fit(subtitle, self.font_small, muted,
-                            pygame.Rect(title.x, title.bottom, title.w, panel.h * 8 // 100),
-                            align='center')
-
-        minutes, elapsed_seconds = divmod(self.campaign_elapsed_ms // 1000, 60)
-        stats = (
-            ('总共耗时', f'{minutes:02d}:{elapsed_seconds:02d}'),
-            ('总共消灭怪物', self.campaign_enemies_defeated),
-            ('死亡次数', self.campaign_deaths),
-            ('重启次数', self.campaign_restarts),
-            ('击败首领', self.campaign_bosses_defeated),
-            ('剩余金币', self.player.gold),
-        )
-        card_w = (panel.w - 52) // 2
-        card_h = (panel.h - panel.h * 38 // 100 - 16) // 3
-        for i, (label, value) in enumerate(stats):
-            row, col = divmod(i, 2)
-            card = pygame.Rect(panel.x + 20 + col * (card_w + 12),
-                               panel.y + panel.h * 27 // 100 + row * (card_h + 8),
-                               card_w, card_h)
-            self._draw_panel(*card, accent=(83, 133, 144), fill=(14, 41, 52), r=9, alpha=248)
-            self._draw_text_fit(label, self.font_small, muted,
-                                pygame.Rect(card.x + 8, card.y + 3, card.w - 16, card.h * 2 // 5),
-                                align='center')
-            self._draw_text_fit(str(value), self.font_med, gold,
-                                pygame.Rect(card.x + 8, card.centery, card.w - 16, card.h // 2 - 3),
-                                align='center')
         if seconds is None:
             seconds = max(0, (self.victory_end - config.game_ticks() + 999) // 1000)
-        footer_h = panel.h * 8 // 100
-        self._draw_text_fit(f'{seconds} 秒后返回首页', self.font_small, muted,
-                            pygame.Rect(title.x, panel.bottom - footer_h - 5, title.w, footer_h),
-                            align='center')
+        menu_dialogs.draw_victory(self, seconds)
 
     def queue_ui_text(self, text, font, color, rect, align='left'):
         style = self._ui_font_styles.get(font)

@@ -1,11 +1,13 @@
 """Shared Pygame entry and room UI for native and browser transports."""
 import asyncio
+import gc
 import json
 from time import monotonic
 
 import pygame
 
-from game_core import config, menu_ui
+from game_core import config, menu_dialogs, menu_ui
+from game_core.menu_style import BRASS, GOLD, MUTED, PAPER, SIGNAL
 from game_core.render import RenderSurface
 from game_core.game import BACKGROUND_SCROLL_TICKS, BG_FADE_MS, GameState
 from game_core.sounds import start_music
@@ -14,6 +16,9 @@ from .interpolation import PositionBuffer, LocalPrediction
 
 
 ROOM_MODES = {'campaign': '战役', 'infinite': '无限模式', **COOP_MODES}
+PAUSE_STATUS = {'orientation_mismatch': '请将屏幕转至房间方向', 'disconnected': '等待队友重连',
+                'suspended': '等待队友返回游戏', 'shop': '等待开店玩家关闭商店',
+                'server_error': '联机服务发生错误'}
 
 
 class BrowserTransport:
@@ -21,6 +26,7 @@ class BrowserTransport:
         self.bridge = bridge
         self._revision = None
         self._snapshot = None
+        self._gc_threshold = None
         self.perf = bool(getattr(bridge, 'perf', False))
         self.decode_ms = 0
 
@@ -37,6 +43,18 @@ class BrowserTransport:
             self._revision = revision
             self.decode_ms = (monotonic() - started) * 1000
         return self._snapshot
+
+    def battle_gc(self, active):
+        # Decoding a full snapshot temporarily keeps two frames of JSON containers
+        # alive. Let short-lived records expire before promoting them into older generations.
+        if active and self._gc_threshold is None:
+            young, middle, old = gc.get_threshold()
+            if 0 < young < 4096:
+                self._gc_threshold = (young, middle, old)
+                gc.set_threshold(4096, middle, old)
+        elif not active and self._gc_threshold is not None:
+            gc.set_threshold(*self._gc_threshold)
+            self._gc_threshold = None
 
     @property
     def address(self):
@@ -69,7 +87,6 @@ class LAN:
     def __init__(self, transport):
         self.transport = transport
         self.page = 'home'
-        self.home_keys = False
         self.text = ''
         self.last_send = 0
         self.last_input = None
@@ -78,6 +95,15 @@ class LAN:
         self.side_view = None
         self.requested_mode = None
         self.presentation = None
+        self.shop_art_key = None
+        self.shop_art = iter(())
+        self.trench_art_variant = None
+        self.trench_art = iter(())
+        self.trench_next_load = 0
+        self.desktop_level_art = None
+        self.panorama_key = None
+        self.panorama_steps = None
+        self.prepared_shop_art = set()
         self.scene = None
         self.scene_layout = None
         self.scene_labels = ()
@@ -119,6 +145,9 @@ class LAN:
         self.transport.send(msg)
 
     def home(self):
+        if isinstance(self.transport, BrowserTransport):
+            self.transport.battle_gc(False)
+        self.panorama_key = self.panorama_steps = None
         self.transport.reset()
         self.caps_sent = False
         self.side_view = None
@@ -165,26 +194,23 @@ class LAN:
                     self.start_room('join', self.join_value())
                     return
 
-        w, h = config.SCR.get_size()
-        panel = pygame.Rect(0, 0, min(w - 32, 360), 192)
-        panel.center = (w // 2, h // 2)
-        field = pygame.Rect(panel.x + 20, panel.y + 67, panel.w - 40, 42)
-        cancel = pygame.Rect(field.x, panel.bottom - 56, (field.w - 10) // 2, 36)
-        join = cancel.move(cancel.w + 10, 0)
+        panel = menu_dialogs.centered_panel(420, 218)
+        field = pygame.Rect(panel.x + 16, panel.y + 101, panel.w - 32, 44)
+        cancel, join = menu_dialogs.action_pair(panel)
         value = self.join_value()
 
         menu_ui.draw_home(game, entrances=True)
-        game._draw_scrim(175)
-        game._draw_panel(*panel, alpha=250)
-        game._draw_text_fit('加入房间', game.font_large, (220, 246, 255),
-                            pygame.Rect(field.x, panel.y + 13, field.w, 43), align='center')
-        game._draw_panel(*field, accent=(106, 217, 235), fill=(7, 23, 38), alpha=255)
-        game._draw_text_fit(self.text or '输入四位房间号', game.font_med,
-                            (240, 250, 255) if self.text else (162, 192, 210),
-                            field.inflate(-20, -8), align='center')
-        game._draw_button('取消', *cancel, color=(61, 94, 118))
-        disabled = ((18, 35, 49), (49, 74, 93), (159, 182, 196))
-        game._draw_button('加入', *join, palette=None if value else disabled)
+        game._draw_scrim(159)
+        menu_ui._panel(game, panel, fill=PAPER, edge=BRASS, radius=14)
+        menu_ui._text(game, '加入房间', pygame.Rect(field.x, panel.y + 13, field.w, 42),
+                      font=game.font_med, color=GOLD)
+        menu_ui._text(game, '房间码或邀请链接', pygame.Rect(field.x, field.y - 30, field.w, 24),
+                      font=game.font_tiny, color=SIGNAL)
+        menu_ui._panel(game, field, edge=BRASS)
+        menu_ui._text(game, self.text or '输入四位房间码', field.inflate(-20, -8),
+                      color=GOLD if self.text else MUTED)
+        menu_ui._button(game, cancel, '取消', hint='Esc')
+        menu_ui._button(game, join, '加入房间', style='primary' if value else 'disabled', hint='Enter')
         for event in events:
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 pos = config.window_to_game(event.pos)
@@ -213,7 +239,6 @@ class LAN:
         self.text = ''
         self.page = 'join'
         if isinstance(self.transport, BrowserTransport):
-            self.page = 'room'
             self.transport.prompt_join()
         else:
             pygame.key.start_text_input()
@@ -227,6 +252,8 @@ class LAN:
             detail = '请更新游戏后重连，原席位暂时保留'
         elif error == 'wrong_room_code':
             detail = '房间不存在，请核对房主提供的房间号或邀请链接'
+        elif error == 'room_full':
+            detail = '房间已满或对局已开始'
         elif error == 'room_in_use':
             detail = '已有房间。加入请输入房主的四位房间号，重新创建需等原房间关闭。'
             rows.append(('重新创建', lambda: self.start_room('create')))
@@ -241,7 +268,7 @@ class LAN:
                                if p['connected'] and p['orientation'] != orientation]
             if orientation and wrong_direction:
                 target = '横屏' if orientation == 'landscape' else '竖屏'
-                detail = f"请 {'、'.join(wrong_direction)} 切换至{target}（电脑调整窗口，手机旋转屏幕）"
+                detail = f"请 {'、'.join(wrong_direction)} 切换至{target}\n电脑调整窗口，手机旋转屏幕"
 
             slot = int(self.transport.slot)
             me = next((p for p in state['players'] if p['slot'] == slot), None)
@@ -278,21 +305,31 @@ class LAN:
                          lambda: settings(start_level=state['start_level'] % levels + 1)),
                     ])
             if me:
+                if (isinstance(self.transport, BrowserTransport) and me['ready']
+                        and state['mode'] == 'campaign' and state['start_level'] == 11):
+                    from game_core.background import trench_boss_art
+                    trench_boss_art(config.VIEW_SIZE)
+                    self._warm_trench_art()
                 revision = state['settings_revision']
                 rows.append(('取消准备' if me['ready'] else '准备', lambda: self.transport.send(
                     {'type': 'ready', 'ready': not me['ready'], 'settings_revision': revision})))
                 if host:
-                    start = None if orientation and wrong_direction else lambda: self.transport.send(
-                        {'type': 'start', 'settings_revision': revision})
-                    rows.append(('开始对局', start))
+                    can_start = state.get('can_start', not (orientation and wrong_direction))
+                    rows.append(('开始对局', (lambda: self.transport.send(
+                        {'type': 'start', 'settings_revision': revision})) if can_start else None))
         rows.append(('返回首页' if not self.transport.slot else '离开房间', reset))
         if state:
-            labels = ['P' + str(p['slot']) + (' 已准备' if p['ready'] else ' 等待准备') for p in state['players']]
+            labels = [f"P{p['slot']} " + ('已断线' if not p['connected'] else '已准备' if p['ready'] else '未准备')
+                      for p in state['players']]
             address = str(getattr(self.transport, 'address', ''))
             if not detail and self.transport.slot == 1 and address.startswith('联机证书'):
                 detail = address
-            detail = (' · '.join(labels) + '　' + detail).strip()
-        self.draw_room(game, rows, events, detail or '正在连接房间…', str(self.transport.invite))
+            elif not detail and len(labels) < 2:
+                detail = '至少 2 人可开局'
+            roster = f"{len(labels)}/{state.get('max_players', 2)} 人"
+            detail = '\n'.join(filter(None, (' · '.join([roster, *labels[:2]]), ' · '.join(labels[2:]), detail)))
+        invite = str(self.transport.invite) if state else ''
+        self.draw_room(game, rows, events, detail or '正在连接房间…', invite)
 
     def draw_room(self, game, rows, events, detail, invite):
         rects = menu_ui.room_action_rects(len(rows))
@@ -329,6 +366,16 @@ class LAN:
                 self.perf_max[0] = max(self.perf_max[0], (started - self.perf_frame) * 1000)
             self.perf_frame = started
         self.state = state = self.transport.state
+        if isinstance(self.transport, BrowserTransport):
+            self.transport.battle_gc(bool(state and state.get('world') and state.get('phase') == 'playing'))
+            if self.page == 'join':
+                result = str(self.transport.bridge.joinResult)
+                if result == 'join':
+                    self.page = 'room'
+                    events = ()
+                elif result == 'cancel':
+                    self.home()
+                    events = ()
         direction = 'landscape' if config.MOBILE_LANDSCAPE_VIEW else 'portrait'
         away = hidden or (not game.web and not pygame.key.get_focused()
                           and not any(event.type == pygame.WINDOWFOCUSGAINED for event in events))
@@ -354,7 +401,10 @@ class LAN:
         if self.page == 'home':
             self.draw_home(game, events, window)
         elif self.page == 'join':
-            self.draw_illustrated(window, lambda: self.draw_join_form(game, events))
+            if isinstance(self.transport, BrowserTransport):
+                self.draw_illustrated(window, lambda: menu_ui.draw_home(game, entrances=True))
+            else:
+                self.draw_illustrated(window, lambda: self.draw_join_form(game, events))
         elif state and state['mode'] not in ROOM_MODES:
             self.draw_illustrated(window, lambda: self.draw_room(
                 game, [('离开房间', self.leave)], events, '此玩法已下线，请房主更新游戏', ''))
@@ -404,9 +454,8 @@ class LAN:
             if event.type == pygame.KEYDOWN:
                 action = {pygame.K_RETURN: 'single', pygame.K_KP_ENTER: 'single',
                           pygame.K_k: 'keys'}.get(event.key)
-                if not game.mobile_web:
-                    action = next((name for name, key in menu_ui.ENTRANCE_SHORTCUTS.items()
-                                   if key == event.key), action)
+                action = next((name for name, key in menu_ui.ENTRANCE_SHORTCUTS.items()
+                               if key == event.key), action)
             elif event.type == pygame.FINGERDOWN:
                 pos = game.mobile_controls.event_position(event)
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1 and not getattr(event, 'touch', False):
@@ -423,17 +472,11 @@ class LAN:
             status = str(self.transport.address)
             if status.startswith('联机'):
                 detail = status
-        self.draw_illustrated(window, lambda: menu_ui.draw_home(game, entrances=True, detail=detail,
-                                                               links=links))
+        self.draw_illustrated(window, lambda: menu_ui.draw_home(game, entrances=True, detail=detail, links=links))
 
-        if action == 'modes':
+        if action in ('single', 'modes', 'keys'):
             self.page = 'single'
-            game._activate_home_action('modes')
-        elif action in ('single', 'keys'):
-            self.page = 'single'
-            self.home_keys = action == 'keys'
-            if self.home_keys:
-                game.state = GameState.KEY_SETTINGS
+            game._activate_home_action('easy' if action == 'single' else action)
         elif action == 'create':
             self.start_room('create')
         elif action == 'join':
@@ -442,14 +485,9 @@ class LAN:
             self.transport.open_home_link(action)
 
     def draw_illustrated(self, window, draw):
-        from game_core.background import background_art
-
         scene = config.SCR
-        background = background_art(1, config.VIEW_SIZE)
-        if background is None or window.get_size() != config.VIEW_SIZE:
+        if window.get_size() != config.VIEW_SIZE:
             window.fill(config.OCEAN_DEEP)
-        if background is not None:
-            window.blit(background, config.VIEW_OFFSET)
         config.SCR = RenderSurface(window, scene.get_size(), config.VIEW_SIZE,
                                    config.VIEW_OFFSET, desktop_ui=True)
         try:
@@ -513,6 +551,8 @@ class LAN:
             view.state = (GameState.INFINITE_COUNTDOWN if me['continue_ms'] else
                           GameState.INFINITE_CONTINUE if mode == 'infinite' else GameState.GAME_OVER)
         view.game_over_reason = me.get('defeat_reason') or ''
+        reason = PAUSE_STATUS.get(state['pause_reason'], '')
+        view.pause_status = reason
         view.exit_confirmation = self.exit_confirmation
         config.campaign_time_ms = presentation.time_ms
         try:
@@ -542,11 +582,13 @@ class LAN:
                 if key in self.seen or browser and self.transport.noticeSeen(key):
                     self.transport.send({'type': 'ack_notice', 'match_id': state['match_id'], 'event_id': notice['event_id']})
             view.draw_local_overlay(me)
+            if view.web and state['pause_reason'] == 'shop' and not away:
+                self._warm_shop_art(view.all_players, view.player.owned_characters)
             if view.state == GameState.VICTORY and view.victory_end <= config.game_ticks() and self.victory_left != state['match_id']:
                 self.victory_left = state['match_id']
                 self.leave()
-            reason = {'orientation_mismatch': '请将屏幕转至房间方向', 'disconnected': '等待队友重连',
-                      'suspended': '等待队友返回游戏', 'shop': '等待开店玩家关闭商店', 'server_error': '联机服务发生错误'}.get(state['pause_reason'], '')
+            if view.state == GameState.PAUSED:
+                reason = ''  # The pause panel already displays this status.
             others = [f"P{p['slot']}  HP {p['hp']}/{p['max_hp']}" for p in state['players'] if p['slot'] != slot]
             error = str(self.transport.error)
             if error == 'paused':
@@ -567,11 +609,68 @@ class LAN:
                 width = min(320, config.SCREEN_WIDTH - 32)
                 rect = pygame.Rect(0, health.top - 46, width, 20)
                 rect.centerx = health.centerx
-                view._draw_text_fit(status, view.font_tiny, (224, 244, 253), rect, align='center')
+                if status == reason:
+                    menu_ui._panel(view, rect.inflate(0, 10), fill=PAPER, edge=BRASS)
+                    menu_ui._text(view, status, rect.inflate(-12, 0), font=view.font_tiny,
+                                  color=SIGNAL, align='center')
+                else:
+                    view._draw_text_fit(status, view.font_tiny, (224, 244, 253), rect, align='center')
         finally:
             view._ui_labels = None
             config.SCR = local_surface
             config.campaign_time_ms = local['campaign_time_ms']
+
+    def _prepare_next_panorama(self, view, level, size):
+        from game_core.asset_loader import image_variant
+        from game_core.background import prepare_web_panorama
+
+        next_level = level % len(config.INFINITE_BOSS_HP) + 1 if view.infinite_mode else level + 1
+        if next_level > len(config.LEVEL_CONFIGS):
+            return
+        if self.desktop_level_art is not None:
+            self.desktop_level_art.advance(next_level, size, browser_ready=False, logical_background=False)
+            return
+        key = next_level, size, image_variant()
+        if key != self.panorama_key:
+            self.panorama_key = key
+            self.panorama_steps = prepare_web_panorama(*key)
+        if self.panorama_steps is not None and next(self.panorama_steps, True):
+            self.panorama_steps = None
+
+    def _warm_trench_art(self, wave_time=None):
+        from game_core.asset_loader import image_variant
+        from game_core.bosses.trench import ShieldfishBoss
+
+        variant = image_variant()
+        if variant != self.trench_art_variant:
+            self.trench_art_variant = variant
+            self.trench_art = ShieldfishBoss.warm_web_attack_art()
+            return  # The background can already require a decode on this frame.
+        if wave_time is not None:
+            if wave_time < self.trench_next_load:
+                return
+            self.trench_next_load = wave_time + .5
+        next(self.trench_art, None)
+
+    def _warm_shop_art(self, players, owned_characters):
+        from game_core import asset_loader
+        from game_core.animation import player_combat_sheets
+
+        characters = tuple(dict.fromkeys(p.character for p in players))
+        owned = tuple(owned_characters)
+        key = asset_loader.image_variant(), characters, owned
+        if key != self.shop_art_key:
+            if self.shop_art_key is None or key[0] != self.shop_art_key[0]:
+                self.prepared_shop_art.clear()
+            self.shop_art_key = key
+            # Teammates can switch to any owned character after the shop closes.
+            sheets = [f'player_{character}_down' for character in owned if character in config.CHARACTER_DEFS]
+            for character in characters:
+                sheets.extend(player_combat_sheets(character))
+            self.shop_art = (name for name in sheets if name not in self.prepared_shop_art)
+        if name := next(self.shop_art, None):
+            asset_loader.image_asset(asset_loader.sprite_sheet_path(name))
+            self.prepared_shop_art.add(name)
 
     def _battle_input(self, view, state, me, events, away, touch_active):
         if state['pause_reason'] == 'shop' and not me['shop_open']:
@@ -754,8 +853,14 @@ class LAN:
                  (rect.x + x * room_scale) * ui_x, (rect.y + y * room_scale) * ui_y,
                  w * room_scale * ui_x, h * room_scale * ui_y, align)
                 for text, font_size, bold, color, x, y, w, h, align in labels)
-        from game_core.background import background_art, draw_scrolling_background_art, scrolling_background_art
+        from game_core.background import background_art, draw_scrolling_background_art, scrolling_background_art, trench_boss_art
         level = view.infinite_background_level if view.infinite_mode else view.current_level
+        if view.web or self.desktop_level_art is not None:
+            self._prepare_next_panorama(view, level, view_size)
+        if view.web and level == 11 and view.boss is None:
+            # A running party can reach the trench without visiting the lobby.
+            trench_boss_art(view_size)
+            self._warm_trench_art(now)
         if target.get_size() != view_size:
             target.fill(config.OCEAN_DEEP)
         background = view.trench_boss_background(view_size)

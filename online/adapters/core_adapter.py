@@ -1,4 +1,4 @@
-"""Eleven-level two-player campaign adaptation of the original authoritative Game loop.
+"""Multiplayer campaign and infinite mode on the authoritative Game loop.
 
 The battle loop, enemy spawning, shots, character skills and all boss AI remain
 in game_core.Game. Overrides here are confined to multiplayer seams. This class
@@ -62,7 +62,12 @@ class SharedReturningAxe(core_game.ReturningAxe):
 
 
 class OnlineGame(Game):
-    def __init__(self, difficulty='medium', orientation='landscape', *, mode='campaign', start_level=1):
+    def _load_bg(self):
+        # Room snapshots carry the level and scroll position. Only clients paint the scenery.
+        return None
+
+    def __init__(self, difficulty='medium', orientation='landscape', *, mode='campaign', start_level=1,
+                 player_slots=(1, 2)):
         if difficulty not in REVIVE_COSTS:
             raise ValueError('Unsupported difficulty')
         pygame.font.init()
@@ -77,7 +82,7 @@ class OnlineGame(Game):
         self.tick = 0
         self.phase = 'playing'
         self.difficulty_key = difficulty
-        self._all_players = ()
+        self.players_by_slot = {}
         self._focus = None
         self._damage_target = None
         self._contact_hits = {}
@@ -94,10 +99,11 @@ class OnlineGame(Game):
         with self._capture_sounds():
             super().__init__(desktop_controls=False, scroll_campaign_backgrounds=True)
         wallet = {'gold': 0}
-        self.player = SharedPlayer(wallet)
-        second = SharedPlayer(wallet)
-        self.player.slot, second.slot = 1, 2
-        self._all_players = (self.player, second)
+        for slot in player_slots:
+            player = SharedPlayer(wallet)
+            player.slot = slot
+            self.players_by_slot[slot] = player
+        self.player = next(iter(self.players_by_slot.values()))
         with self._capture_sounds():
             if mode == 'infinite':
                 self._begin_infinite_run()
@@ -106,13 +112,14 @@ class OnlineGame(Game):
         if not self.infinite_mode:
             self.lives = 5
         self.mobile_controls.auto_fire = False
-        self._inputs = {1: (0., 0., False), 2: (0., 0., False)}
+        self._inputs = dict.fromkeys(self.players_by_slot, (0., 0., False))
         weapons, characters = self.player.owned_weapons, self.player.owned_characters
         weapon_upgrades = self.player.weapon_upgrades
         character_upgrades = self.player.character_upgrades
         hp = self.max_player_hp if self.infinite_mode else (6, 5, 4)[self._campaign_tier()]
-        for slot, player in enumerate(self._all_players, 1):
-            player.slot = slot
+        count = len(self.players_by_slot)
+        spacing = min(180, (config.GAME_AREA_RIGHT - config.GAME_AREA_LEFT) / count)
+        for index, player in enumerate(self.all_players):
             player.hp = player.max_hp = hp
             player.alive = True
             player.invincible_until = 0
@@ -124,7 +131,8 @@ class OnlineGame(Game):
             player.owned_weapons, player.owned_characters = weapons, characters
             player.weapon_upgrades = weapon_upgrades
             player.character_upgrades = character_upgrades
-            player.x, player.y = self.world_size[0] / 2 + (slot - 1.5) * 180, config.GAME_AREA_BOTTOM - 14
+            player.x = self.world_size[0] / 2 + (index - (count - 1) / 2) * spacing
+            player.y = config.GAME_AREA_BOTTOM - 14
         self._legacy_sync()
 
     @contextmanager
@@ -144,20 +152,20 @@ class OnlineGame(Game):
 
     @property
     def all_players(self):
-        return self._all_players
+        return tuple(self.players_by_slot.values())
 
     @property
     def players(self):
-        if not self._all_players:
+        if not self.players_by_slot:
             return (self.player,)
-        return tuple(p for p in self._all_players if getattr(p, 'alive', True) and p.slot not in self.departed)
+        return tuple(p for p in self.players_by_slot.values() if getattr(p, 'alive', True) and p.slot not in self.departed)
 
     def remove_player(self, slot):
         self.departed.add(slot)
         self.continuing.pop(slot, None)
         if slot == self._shop_opener:
             self._close_shared_shop()
-        player = self.all_players[slot - 1]
+        player = self.players_by_slot[slot]
         player.alive = player.shop_open = False
         self.set_input(slot, 0, 0, False)
 
@@ -167,7 +175,7 @@ class OnlineGame(Game):
                 self.continuing[slot] = remaining - 1
                 continue
             del self.continuing[slot]
-            player = self.all_players[slot - 1]
+            player = self.players_by_slot[slot]
             player.alive = True
             player.hp = player.max_hp
             player.temp_hp_until = 0
@@ -207,7 +215,7 @@ class OnlineGame(Game):
             self._legacy_sync()
 
     def set_input(self, slot, dx, dy, shoot):
-        if slot not in (1, 2) or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (dx, dy)):
+        if slot not in self._inputs or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) for v in (dx, dy)):
             return
         dx, dy = max(-1, min(1, dx)), max(-1, min(1, dy))
         length = max(1, math.hypot(dx, dy))
@@ -548,7 +556,7 @@ class OnlineGame(Game):
     def _heal_player(self, amount, increase_max=False, temporary_ms=0):
         # Passive/gift heals prefer the living water character, otherwise the
         # most wounded living teammate. Never resurrect.
-        if not self._all_players or not hasattr(self.player, 'hp'):
+        if not self.players_by_slot or not hasattr(self.player, 'hp'):
             return super()._heal_player(amount, increase_max, temporary_ms)
         candidates = self.players
         if getattr(self, '_boss_reward_heal', False):
@@ -584,7 +592,8 @@ class OnlineGame(Game):
     def try_switch_weapon(self, key, player=None):
         p = player or self.player
         now = config.game_ticks()
-        if now - getattr(p, 'last_switch_at', -9999) < config.WEAPON_SWITCH_COOLDOWN:
+        # The shared shop pauses the battle clock that drives weapon cooldowns.
+        if not p.shop_open and now - p.last_switch_at < config.WEAPON_SWITCH_COOLDOWN:
             return False
         if key in p.owned_weapons and not self._equipped_by_other(p, 'current_weapon', key):
             p.current_weapon, p.last_switch_at = key, now
@@ -605,13 +614,13 @@ class OnlineGame(Game):
             return self._action(slot, action, key)
 
     def _action(self, slot, action, key=None):
-        if slot not in (1, 2):
+        p = self.players_by_slot.get(slot)
+        if p is None:
             return '无效玩家'
         if self.phase != 'playing':
             return '对局已经结束'
         if slot in self.departed:
             return '玩家已退出'
-        p = self.all_players[slot - 1]
         if action == 'continue':
             if not self.infinite_mode or p.alive:
                 return '当前玩家无需继续'

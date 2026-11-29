@@ -112,6 +112,30 @@ class SideViewTests(unittest.TestCase):
         first.encounter.damage(boss, 3, start, (255, 225, 80))
         self.assertEqual(room.snapshot()['world']['encounter']['boss']['hp'],boss['max_hp']-3)
 
+    def test_four_player_room_shares_camera_rescue_and_stage_progress(self):
+        room = RunGunRoom(player_slots=(1, 2, 3, 4))
+        first, _, third, fourth = room.actors
+        fourth.x = 1200
+        room.step()
+        self.assertLessEqual(fourth.x - first.x, 720)
+        self.assertTrue(all(actor.encounter is first.encounter for actor in room.actors))
+        self.assertEqual(first.encounter.clock, 1)
+
+        fourth.x, fourth.y, fourth.hp, fourth.state = first.x, first.y, 0, 'down'
+        first.keys = {pygame.K_f}
+        for _ in range(72):
+            room.step()
+        self.assertEqual((fourth.hp, fourth.state), (1, 'playing'))
+
+        room.remove_player(3)
+        self.assertTrue(room.snapshot()['world']['choice'])
+        self.assertNotIn(third, first.party)
+        room.mode_input(4, {'type': 'mode_action', 'action': 'continue_solo'})
+        self.assertFalse(room.snapshot()['world']['choice'])
+        room.start_stage(1)
+        self.assertEqual([p['slot'] for p in room.snapshot()['players']], [1, 2, 4])
+        self.assertEqual(room.actors[3].party, (room.actors[0], room.actors[1], room.actors[3]))
+
     def test_turrets_clear_their_cover_and_the_previous_blocked_turret_can_be_destroyed(self):
         for stage in range(3):
             game = RunGun(stage)

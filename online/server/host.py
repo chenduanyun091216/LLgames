@@ -1,4 +1,4 @@
-"""One reserved two-player room behind the unified PC/Web entry points."""
+"""One reserved room behind the unified PC/Web entry points."""
 import asyncio
 import contextlib
 import hashlib
@@ -11,6 +11,8 @@ from online.shared.protocol import COOP_MODES, MAX_MESSAGE, UNIFIED_VERSION, Pro
 from .app import HOST_KEY, Peer, Room, guard, static_file, websocket
 
 class MatchRoom(Room):
+    max_players = 4
+
     def __init__(self, request_id, now):
         super().__init__()
         self.id = secrets.token_hex(16)
@@ -24,19 +26,21 @@ class MatchRoom(Room):
 
     def snapshot(self):
         state = super().snapshot()
-        state['extra_modes'] = list(COOP_MODES)
-        state['available_modes'] = [m for m in COOP_MODES if len(self.players)==2
-                                    and all(self.supports(p, m) for p in self.players)]
+        available_modes = [mode for mode in COOP_MODES if self.mode_available(mode)]
         state.update(version=UNIFIED_VERSION, mode=self.mode, start_level=self.start_level,
-                     settings_revision=self.revision, notices=list(self.notices.values()))
+                     settings_revision=self.revision, notices=list(self.notices.values()),
+                     extra_modes=list(COOP_MODES), available_modes=available_modes,
+                     max_players=self.max_players,
+                     can_start=(self.game is None and self.players_ready() and not state['paused']
+                                and (self.mode not in COOP_MODES or self.mode in available_modes)))
         return state
 
-    @staticmethod
-    def supports(peer, mode):
-        return mode in getattr(peer, 'mode_caps', ())
+    def mode_available(self, mode):
+        return len(self.players) >= 2 and all(mode in p.mode_caps for p in self.players)
 
     def start(self, difficulty):
-        super().start(difficulty, mode=self.mode, start_level=self.start_level)
+        super().start(difficulty, mode=self.mode, start_level=self.start_level,
+                      player_slots=tuple(p.slot for p in self.players))
         self.notices.clear()
 
     def handle(self, peer, message):
@@ -49,8 +53,7 @@ class MatchRoom(Room):
                 return 'host_only'
             if self.game is not None:
                 return 'match_in_progress'
-            if message['mode'] not in ('campaign','infinite') and (len(self.players)!=2 or
-                    any(not self.supports(p, message['mode']) for p in self.players)):
+            if message['mode'] in COOP_MODES and not self.mode_available(message['mode']):
                 return 'unsupported_mode'
             settings = (message['mode'], message['orientation'],
                         message.get('difficulty', 'hard'), message.get('start_level', 1))
@@ -66,7 +69,7 @@ class MatchRoom(Room):
         if kind in ('ready', 'start') and message['settings_revision'] != self.revision:
             return 'settings_changed'
         if kind == 'start':
-            if self.mode in COOP_MODES and any(not self.supports(p, self.mode) for p in self.players):
+            if self.mode in COOP_MODES and len(self.players) >= 2 and not self.mode_available(self.mode):
                 return 'unsupported_mode'
             message = dict(message, difficulty=self.difficulty)
         if (kind == 'action' and message['action'] == 'continue'
@@ -128,15 +131,21 @@ class Host:
             if peer is None:
                 raise ProtocolError('invalid_reconnect_token')
         else:
-            slot = 1 if host_token else 2
-            if host_token and (room.host_token is None or not secrets.compare_digest(room.host_token, host_token)):
-                raise ProtocolError('invalid_host_token')
-            peer = next((p for p in room.players if p.slot == slot), None)
-            if (slot == 2 and (peer is not None or room.game is not None)):
-                raise ProtocolError('room_full')
+            if host_token:
+                if room.host_token is None or not secrets.compare_digest(room.host_token, host_token):
+                    raise ProtocolError('invalid_host_token')
+                slot = 1
+                peer = next((p for p in room.players if p.slot == slot), None)
+            else:
+                occupied = {p.slot for p in room.players}
+                slot = next((s for s in range(2, room.max_players + 1) if s not in occupied), None)
+                if slot is None or room.game is not None:
+                    raise ProtocolError('room_full')
+                peer = None
             if peer is None:
                 peer = Peer(slot)
                 room.players.append(peer)
+                room.players.sort(key=lambda p: p.slot)
         if peer.ws is not None:
             raise ProtocolError('already_connected')
         return room, peer
@@ -160,8 +169,8 @@ class Host:
                 await self.dispose(room)
             return
         if (room.game and (room.mode == 'infinite' or
-                           not room.game.all_players[peer.slot - 1].alive)
-                or not room.game and peer.slot == 2):
+                           not room.game.players_by_slot[peer.slot].alive)
+                or not room.game and peer.slot != 1):
             room.remove(peer)
             if room.players:
                 room.broadcast()

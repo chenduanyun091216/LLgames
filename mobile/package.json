@@ -1,0 +1,14 @@
+{
+  "name": "ttgames-mobile",
+  "private": true,
+  "scripts": {
+    "sync:ios": "cap sync ios"
+  },
+  "dependencies": {
+    "@capacitor/core": "8.6.3",
+    "@capacitor/ios": "8.6.3"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "8.6.3"
+  }
+}

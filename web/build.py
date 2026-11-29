@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
+from io import BytesIO
 import json
 from pathlib import Path
 import re
@@ -25,6 +26,7 @@ FONT_LICENSE_URL = 'https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sa
 WEB_SOURCE = ROOT / 'web'
 GAME_SOURCE = ROOT / 'game_core'
 IMAGE_SOURCE = ROOT / 'assets' / 'images'
+HOME_ART_SOURCE = ROOT / 'assets' / 'home'
 CUTSCENE_SOURCES = tuple(ROOT / 'assets' / name for name in ('opening', 'ending'))
 MODE_PACKAGES = GAME_SOURCE / 'modes'
 SOURCE_FILES = tuple(path for path in sorted(GAME_SOURCE.rglob('*.py'))
@@ -107,6 +109,8 @@ def source_manifest(target):
     entries = []
     paths = [*_python_files(target), *target.shell_files, Path(__file__),
              ROOT / 'requirements.txt', *target.early_scripts, *target.deferred_scripts, *_standard_images()]
+    if target.offline:
+        paths.extend(sorted(HOME_ART_SOURCE.glob('*.png')))
     for source in CUTSCENE_SOURCES:
         paths.extend(sorted(path for path in source.iterdir() if path.is_file()))
     for path in paths:
@@ -219,8 +223,24 @@ def prepare_image(path, target_images, hd_images):
             previous_size = image.size
             directory.mkdir(parents=True, exist_ok=True)
             target = directory / name
-            if background:
+            if path.stem == 'anim_boss_shieldfish' or path.stem.startswith('anim_enemy_trench_'):
+                # Decode just the visible pose on first use, including on the boss entrance frame.
+                frames = directory / path.stem
+                frames.mkdir(exist_ok=True)
+                w, h = image.width // columns, image.height // rows
+                for index in range(columns * rows):
+                    x, y = index % columns * w, index // columns * h
+                    image.crop((x, y, x + w, y + h)).save(frames / f'{index}.png')
+            elif background:
                 image.save(target, quality=94, subsampling=0, optimize=True)
+                if re.fullmatch(r'bg[0-9]+', path.stem):
+                    # Independent JPEG bands let the browser prepare the next panorama across frames.
+                    bands = directory / (path.stem + '-bands')
+                    bands.mkdir(exist_ok=True)
+                    (bands / 'size.txt').write_text(f'{image.width} {image.height} 64', encoding='ascii')
+                    for y in range(0, image.height, 64):
+                        band = image.crop((0, y, image.width, min(y + 64, image.height)))
+                        band.save(bands / f'{y}.jpg', quality=94, subsampling=0, optimize=True)
             elif image.size == source.size:
                 shutil.copy2(path, target)
             else:
@@ -264,6 +284,8 @@ def prepare_sources(target):
         )
     (staging / 'online' / '__init__.py').touch()
     prepare_game_images(staging)
+    if target.offline:
+        shutil.copytree(HOME_ART_SOURCE, staging / 'assets' / HOME_ART_SOURCE.name)
     for source in CUTSCENE_SOURCES:
         shutil.copytree(source, staging / 'assets' / source.name)
     font_dir = staging / 'assets' / 'fonts'
@@ -365,8 +387,25 @@ def finalize_webroot(target, pygbag_output, manifest):
                         '    platform.window.ttgamesLoadStage(2)\n    # preloader will change')
     html = html.replace('    # test/wait user media interaction',
                         '    platform.window.ttgamesLoadStage(3)\n    # test/wait user media interaction')
+    from PIL import Image
+    startup_files = []
+    startup_art = ''
+    if target.offline:
+        for orientation, bounds in (('landscape', (1280, 720)), ('portrait', (640, 1140))):
+            with Image.open(HOME_ART_SOURCE / f'{orientation}.png') as source:
+                art = source.convert('RGB')
+                art.thumbnail(bounds, Image.Resampling.LANCZOS)
+                with BytesIO() as image:
+                    art.save(image, format='JPEG', quality=82, optimize=True)
+                    payload = image.getvalue()
+            name = f'startup-{hashlib.sha256(payload).hexdigest()[:16]}.jpg'
+            (webroot / name).write_bytes(payload)
+            startup_files.append(name)
+        landscape, portrait = startup_files
+        startup_art = ('<picture id="ttgames-startup-art"><source media="(orientation: portrait)" '
+                       f'srcset="{portrait}"><img src="{landscape}" alt="" fetchpriority="high"></picture>')
     html = html.replace('<div id="infobox">正在加载游戏…</div>',
-                        '<div id="infobox">正在加载游戏…</div>'
+                        startup_art + '<div id="infobox">正在加载游戏…</div>'
                         '<div id="ttgames-loading"><progress max="100" value="0" aria-label="游戏加载进度（估计）"></progress>'
                         '<div class="loading-details"><span class="loading-status" role="status">正在加载浏览器运行环境</span>'
                         '<span class="loading-percent">约 0%</span></div></div>')
@@ -399,13 +438,11 @@ def finalize_webroot(target, pygbag_output, manifest):
                         '<small id="ttgames-version" hidden>Web __BUILD_VERSION__</small>'
                         '<div id="ttgames-offline" role="status"></div>'
                         '<button id="ttgames-fullscreen" type="button" aria-label="进入全屏" title="进入全屏">⛶</button>'
-                        '<details id="ttgames-quality" hidden><summary aria-label="画质设置" title="画质设置">⚙</summary>'
-                        '<fieldset><legend>画质设置</legend>'
+                        '<fieldset id="ttgames-quality" aria-label="画质设置" hidden>'
                         '<label><input type="radio" name="quality" value="1.5">标准 <span></span></label>'
                         '<label><input type="radio" name="quality" value="1.75" checked>默认 <span></span></label>'
                         '<label><input type="radio" name="quality" value="2">高清 <span></span></label>'
-                        '</fieldset></details></body>')
-    from PIL import Image
+                        '</fieldset></body>')
     with Image.open(webroot / 'favicon.png') as icon:
         icon.thumbnail((96, 96), Image.Resampling.LANCZOS)
         icon.save(webroot / 'favicon.png', optimize=True)
@@ -425,7 +462,7 @@ def finalize_webroot(target, pygbag_output, manifest):
         if path.suffix in ('.wasm', '.data', '.js', '.py'):
             path.with_name(path.name + '.gz').write_bytes(gzip.compress(path.read_bytes(), compresslevel=6, mtime=0))
     precache = [
-        './', 'favicon.png', *shell_names.values(), *deferred_names, f'ttgames-{digest}.tar.gz',
+        './', 'favicon.png', *startup_files, *shell_names.values(), *deferred_names, f'ttgames-{digest}.tar.gz',
         f'{RUNTIME_PATH}/{PACKAGE_INDEX}', f'{RUNTIME_PATH}/{PYGAME_WHEEL}',
         *(cdn + name for name in ('pythons.js', 'browserfs.min.js', 'cpythonrc.py', 'empty.ogg',
                                   f'cpython{PYBUILD.replace(".", "")}/main.js',

@@ -10,6 +10,7 @@ from functools import lru_cache
 import pygame
 
 ASSET_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'assets', 'images')
+HOME_ART_DIR = os.path.join(os.path.dirname(ASSET_DIR), 'home')
 web_hd_assets = False
 pc_4k_assets = False
 _IMAGE_CACHE = {}
@@ -120,6 +121,18 @@ def _load_image(path):
         return None
 
 
+@lru_cache(maxsize=1)
+def _load_home_art(path):
+    return pygame.image.load(path).convert() if os.path.isfile(path) else None
+
+
+def home_art(portrait):
+    if os.environ.get('TTGAMES_DISABLE_IMAGE_ASSETS') == '1':
+        return None
+    filename = 'portrait.png' if portrait else 'landscape.png'
+    return _load_home_art(os.path.join(HOME_ART_DIR, filename))
+
+
 def _remember_image(path, surf, use_4k):
     global _pc_4k_cache_bytes
     if use_4k:
@@ -157,6 +170,12 @@ def prepare_images(names, variant):
 def remember_prepared_images(prepared):
     for path, (surf, use_4k) in prepared.items():
         _remember_image(path, surf, use_4k)
+
+
+def web_atlas_frame(sheet_path, index):
+    if _BROWSER:
+        return image_asset(f'{sheet_path.removesuffix(".png")}/{index}.png')
+    return None
 
 
 def image_asset(name, size=None):

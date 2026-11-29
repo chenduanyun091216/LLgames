@@ -1,4 +1,4 @@
-"""Two-player authoritative room and restricted aiohttp HTTP/WebSocket transport."""
+"""Authoritative room and restricted aiohttp HTTP/WebSocket transport."""
 import asyncio
 import contextlib
 import ipaddress
@@ -38,8 +38,11 @@ class Peer:
     sender: object = None
     dropped_at: float = None
     manual_pause: bool = False
+    mode_caps: frozenset = frozenset()
 
 class Room:
+    max_players = 2
+
     def __init__(self, factory=None, code=None):
         self.code = code or f"{secrets.randbelow(10_000):04d}"
         self.factory = factory
@@ -78,6 +81,10 @@ class Room:
         if any(p.manual_pause for p in players):
             return 'manual_pause'
         return None
+
+    def players_ready(self):
+        return (2 <= len(self.players) <= self.max_players
+                and all(p.ws is not None and p.ready for p in self.players))
 
     def start(self, difficulty, **options):
         if self.factory is None and options.get('mode') == 'run_gun':
@@ -182,7 +189,7 @@ class Room:
                 return 'host_only'
             if self.game and self.game.phase == 'playing':
                 return 'match_in_progress'
-            if len(self.players) != 2 or any(p.ws is None or not p.ready for p in self.players):
+            if not self.players_ready():
                 return 'players_not_ready'
             if self.pause_reason():
                 return self.pause_reason()
@@ -204,7 +211,7 @@ class Room:
         if kind == 'action' and msg['action'] == 'restart':
             if peer.slot != 1:
                 return 'host_only'
-            if len(self.players) != 2 or any(p.ws is None or not p.ready for p in self.players):
+            if not self.players_ready():
                 return 'players_not_ready'
             if self.pause_reason() not in (None, 'server_error'):
                 return self.pause_reason()
@@ -300,7 +307,7 @@ async def websocket(request):
                 peer = None
                 raise ProtocolError('already_connected')
         else:
-            if len(room.players) >= 2:
+            if len(room.players) >= room.max_players:
                 raise ProtocolError('room_full')
             peer = Peer(len(room.players) + 1)
             room.players.append(peer)

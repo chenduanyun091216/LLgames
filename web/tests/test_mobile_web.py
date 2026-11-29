@@ -1163,15 +1163,15 @@ class MobileWebTests(unittest.TestCase):
             self.assertAlmostEqual(game._player_speed(game.player, 0), 5.2)
         game.state = GameState.PAUSED
         game.draw()
-        cancel, confirm = game._choice_rects()
 
         def tap(rect):
             event = pygame.event.Event(pygame.FINGERDOWN, finger_id=7,
                                        x=rect.centerx / 480, y=rect.centery / 850)
             self.assertTrue(game.handle_events([event]))
 
-        tap(confirm)
+        tap(game._choice_rects()[1])
         self.assertTrue(game.exit_confirmation)
+        cancel, confirm = game._choice_rects()
         game.handle_events([pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=confirm.center,
                                                button=1, touch=True)])
         self.assertTrue(game.exit_confirmation)
@@ -1179,8 +1179,8 @@ class MobileWebTests(unittest.TestCase):
         tap(cancel)
         self.assertFalse(game.exit_confirmation)
         self.assertEqual(game.state, GameState.PAUSED)
-        tap(confirm)
-        tap(confirm)
+        tap(game._choice_rects()[1])
+        tap(game._choice_rects()[1])
         self.assertFalse(game.exit_confirmation)
         self.assertEqual(game.state, GameState.MENU)
         self.assertEqual(game.lives, 3)

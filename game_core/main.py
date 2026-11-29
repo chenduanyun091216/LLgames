@@ -57,7 +57,7 @@ class _CampaignPreload:
         self.panorama = None
         self.remaining = None
 
-    def advance(self, level, size, *, browser_ready):
+    def advance(self, level, size, *, browser_ready, logical_background=True):
         from .bosses.abyss import BOSS_EFFECT_IMAGES
         from .background import make_background
         from .game import level_title_assets
@@ -78,7 +78,7 @@ class _CampaignPreload:
             self.panorama, images = self.task.result()
             asset_loader.remember_prepared_images(images)
             self.task = None
-            if self.panorama is not None:
+            if self.panorama is not None and logical_background:
                 make_background(level, art_size=size, scrolling=True)
         if browser_ready and self.remaining is not None:
             try:
@@ -92,19 +92,29 @@ class _CampaignPreload:
 
 
 def _desktop_skill_art():
-    animations = ['player1_fisher_grenade', 'player_radiation_radiation_laser',
-                  'player_radiation_dart_shield']
-    for key, character in config.CHARACTER_DEFS.items():
-        animations.extend(f'player_{key}_{skill.skill_type}' for skill in character.skills)
+    from .animation import player_combat_sheets
+
+    animations = list(player_combat_sheets(None))
+    for key in config.CHARACTER_DEFS:
+        animations.extend(player_combat_sheets(key))
         animations.extend((f'player_{key}_run', f'player_{key}_back'))
     return ([f'players/player_{key}.png' for key in config.CHARACTER_DEFS]
             + [asset_loader.sprite_sheet_path(name) for name in animations])
 
 
-def _new_enemy_action_art(enemies, prepared):
-    keys = ({enemy.edef['key'] for enemy in enemies} & config.ENEMY_ACTION_KEYS) - prepared
+def _new_enemy_action_art(view, prepared):
+    keys = ({enemy.edef['key'] for enemy in view.enemies} & config.ENEMY_ACTION_KEYS) - prepared
     prepared.update(keys)
-    return [f'animations/enemies/enemy_{key}_action.png' for key in sorted(keys)]
+    images = [f'animations/enemies/enemy_{key}_action.png' for key in sorted(keys)]
+    level = view.infinite_background_level if view.infinite_mode else view.current_level
+    if level == 11 and 'boss_shieldfish' not in prepared:
+        from .background import trench_boss_image
+
+        prepared.add('boss_shieldfish')
+        images.extend(asset_loader.sprite_sheet_path(f'enemy_{key}') for key in config.TRENCH_ENEMY_KEYS)
+        images.extend(('bosses/shieldfish/anim_boss_shieldfish.png', 'bosses/shieldfish/effects/trench_roll.png'))
+        images.append(trench_boss_image(config.VIEW_SIZE))
+    return images
 
 
 @lru_cache(maxsize=1)
@@ -136,6 +146,17 @@ def _desktop_render_size(view, quality):
     return tuple(max(1, round(length * scale)) for length in view)
 
 
+def _sdl_browser_size(viewport, density):
+    size = tuple(max(1, round(value * density)) for value in viewport)
+    long_pixels = max(size)
+    if size[0] * size[1] % 8 and long_pixels >= 8:
+        # The bundled SDL canvas backend writes alpha eight pixels at a time
+        # only when the complete frame fits that loop.
+        density = (long_pixels - long_pixels % 8) / max(viewport)
+        size = tuple(max(1, round(value * density)) for value in viewport)
+    return size
+
+
 def _browser_size(viewport, quality):
     short, long = sorted(viewport)
     if short <= 0:
@@ -146,14 +167,12 @@ def _browser_size(viewport, quality):
     # Keep the default pixel budget stable; higher resolution is opt-in via HD.
     default_hd = min(1080 / short, HD_MAX_VIEW[0] / long)
     density = {1.5: standard, 1.75: (standard + default_hd) / 2, 2: hd}[quality]
-    size = tuple(max(1, round(value * density)) for value in viewport)
-    long_pixels = max(size)
-    if size[0] * size[1] % 8 and long_pixels >= 8:
-        # The bundled SDL canvas backend writes alpha eight pixels at a time
-        # only when the complete frame fits that loop.
-        density = (long_pixels - long_pixels % 8) / long
-        size = tuple(max(1, round(value * density)) for value in viewport)
-    return size
+    return _sdl_browser_size(viewport, density)
+
+
+def _browser_home_size(viewport, device_density):
+    short, long = sorted(viewport)
+    return _sdl_browser_size(viewport, min(device_density, 3840 / long, 2160 / short))
 
 
 def _browser_viewport(window):
@@ -161,9 +180,12 @@ def _browser_viewport(window):
             int(getattr(window, 'ttgamesViewportHeight', None) or window.innerHeight))
 
 
-def _browser_surfaces(viewport, quality, set_scene_size, display=None):
-    render_size = _browser_size(viewport, quality)
-    output_size = _browser_size(viewport, 2) if set_scene_size else render_size
+def _browser_surfaces(viewport, quality, set_scene_size, display=None, *, home_size=None):
+    if home_size is not None:
+        render_size = output_size = home_size
+    else:
+        render_size = _browser_size(viewport, quality)
+        output_size = _browser_size(viewport, 2) if set_scene_size else render_size
     if display is None or display.get_size() != output_size:
         display = pygame.display.set_mode(output_size, pygame.RESIZABLE)
     if set_scene_size:
@@ -184,6 +206,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     asset_loader.select_pc_image_pack(False)
     viewport = None
     presenter = None
+    home_size = None
     hide_startup = browser_window is None and pygame.display.get_driver() == 'windows'
     if browser_window is not None:
         quality = getattr(browser_window, 'ttgamesRenderDensity', 1.75)
@@ -217,7 +240,8 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
         native_window.maximize()
         pygame.event.pump()
         pygame.key.stop_text_input()
-        config.update_mobile_view(native_window.size if presenter is not None else window.get_size())
+        pixels = native_window.size if presenter is not None else window.get_size()
+        config.update_mobile_view(pixels, pixels)
         native_view = config.VIEW_SIZE
 
     from .game import Game, GameState
@@ -244,6 +268,8 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                   'water_cast', 'grenade', 'lightning', 'storm', 'laser', 'laser_hit', 'dart_cast', 'dart_burst'):
         make_sound(sound)
     campaign_preload = _CampaignPreload(submit_preload)
+    if lan is not None and submit_preload is not None:
+        lan.desktop_level_art = campaign_preload
     combat_preload = None
     combat_variant = None
     prepared_enemy_actions = set()
@@ -326,7 +352,9 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 presenter.reset_textures()
             for event in events:
                 if event.type == pygame.KEYDOWN and event.key == pygame.K_F11 and not getattr(event, 'repeat', False):
-                    if fullscreen:
+                    if pygame.display.get_driver() == 'cocoa':
+                        pygame.display.toggle_fullscreen()
+                    elif fullscreen:
                         native_window.set_windowed()
                     else:
                         native_window.set_fullscreen(desktop=True)
@@ -337,8 +365,14 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
         if browser_window is not None:
             new_quality = getattr(browser_window, 'ttgamesRenderDensity', 1.75)
             new_viewport = _browser_viewport(browser_window)
-            if min(new_viewport) > 0 and (new_viewport != viewport or new_quality != quality):
+            new_home_size = None
+            if lan is not None and lan.page == 'home' and min(new_viewport) > 0:
+                density = float(getattr(browser_window, 'devicePixelRatio', 1) or 1)
+                new_home_size = _browser_home_size(new_viewport, density)
+            if min(new_viewport) > 0 and (new_viewport != viewport or new_quality != quality
+                                          or new_home_size != home_size):
                 quality = new_quality
+                home_size = new_home_size
                 hd_assets = quality != 1.5
                 hd_changed = hd_assets != asset_loader.web_hd_assets
                 if hd_changed:
@@ -347,7 +381,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                     warmed_background = None
                 layout_changed = new_viewport != viewport
                 viewport = new_viewport
-                display, window = _browser_surfaces(viewport, quality, set_scene_size, display)
+                display, window = _browser_surfaces(viewport, quality, set_scene_size, display, home_size=home_size)
                 if layout_changed:
                     if show_resolutions:
                         show_resolutions(*(value for q in BROWSER_QUALITIES for value in _browser_size(viewport, q)))
@@ -365,14 +399,16 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                                           math.ceil(right * x_scale), math.ceil(bottom * y_scale))
         elif resized or any(event.type in resize_events for event in events):
             display = pygame.display.get_surface()
-            config.update_mobile_view(native_window.size if presenter is not None else display.get_size())
+            pixels = native_window.size if presenter is not None else display.get_size()
+            config.update_mobile_view(pixels, pixels)
             native_view = config.VIEW_SIZE
             resized = True
         if native_window is not None:
             quality_changed = quality != game.desktop_quality
             quality = game.desktop_quality
             # Keep window input in display pixels while drawing into the selected pixel budget.
-            config.VIEW_SIZE = _desktop_render_size(native_view, quality)
+            home = lan is not None and lan.page == 'home'
+            config.VIEW_SIZE = _desktop_render_size(native_view, 4 if home else quality)
             if quality_changed:
                 asset_loader.select_pc_image_pack(quality == 4)
                 clear_sprite_cache()
@@ -406,7 +442,8 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                     images = _desktop_skill_art()
                 else:
                     images = []
-                images.extend(_new_enemy_action_art(game.enemies, prepared_enemy_actions))
+                view = lan.presentation.view if lan and lan.page == 'room' and lan.presentation else game
+                images.extend(_new_enemy_action_art(view, prepared_enemy_actions))
                 if images:
                     combat_preload = submit_preload(asset_loader.prepare_images, images, variant)
         if lan is not None and lan.page != 'single':
@@ -423,6 +460,8 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             if draw_ui:
                 lan_ui = (lan.ui_labels, config.SCREEN_WIDTH, config.SCREEN_HEIGHT,
                           *lan.ui_state, '', lan.page == 'home')
+                if lan.ui_state[1]:
+                    lan_ui += tuple(game._web_pause_quality_rect())
                 if previous_ui != lan_ui:
                     draw_ui(json.dumps(lan.ui_labels, separators=(",", ":")), *lan_ui[1:])
                     previous_ui = lan_ui
@@ -456,17 +495,9 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             await asyncio.sleep(0)
             continue
         was_advancing = game.state in advancing_states
-        if lan is not None and game.state == GameState.MENU and any(
-                e.type == pygame.KEYDOWN and e.key == pygame.K_ESCAPE for e in events):
-            lan.home()
-            continue
         running = game.handle_events(events)
         if not running:
             break
-        if lan is not None and lan.home_keys and game.state == GameState.MENU:
-            lan.home_keys = False
-            lan.home()
-            continue
         if touch_active is not None:
             game.mobile_controls.release_inactive_touches(touch_active)
         if game.state in cutscene_states:
@@ -500,6 +531,9 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 if not hidden and game.state == GameState.INFINITE_COUNTDOWN:
                     game.update()
         if game.state == GameState.MENU:
+            if lan is not None:
+                game.on_return_home()
+                continue
             start_music()
         if game.state in cutscene_states:
             if game.state == GameState.OPENING:
@@ -631,6 +665,8 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             paused = game.state == GameState.PAUSED and not game.exit_confirmation
             home = lan is None and game.state == GameState.MENU
             frame = (labels, config.SCREEN_WIDTH, config.SCREEN_HEIGHT, in_battle, paused, '', home)
+            if paused:
+                frame += tuple(game._web_pause_quality_rect())
             if frame != previous_ui:
                 draw_ui(json.dumps(labels, separators=(",", ":")), *frame[1:])
                 previous_ui = frame

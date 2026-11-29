@@ -12,13 +12,12 @@ from ...controls import key_name
 from ...entities import FireWall, IceFloor, MagneticStorm, SkillProjectile
 from ...render import Draw, RenderSurface, trim_transparent
 from ...visuals import draw_muzzle_flash
-from . import TITLE
+from . import BACKDROPS, TITLE
 from .controls import SPACE
 from .encounter import BOSSES
 from .pose import GUN_ART, armed_pose, gun_offset, hand_position, muzzle_position
 from .radiation import RADIATION_ACTIONS, draw_radiation
 
-BACKDROPS = ('bg3','bg9','trench-boss-wide')
 DECK_COLORS = (((98,61,45),(189,133,78)), ((49,68,82),(162,182,173)),
                ((32,69,83),(103,171,168)))
 
@@ -39,7 +38,7 @@ def aimed_gun(image, width, height, native_flip, angle, facing):
     return flipped(gun) if facing < 0 else gun
 
 
-def draw_scene(a,target,*,teammates=(),notice=''):
+def draw_scene(a,target,*,teammates=()):
     viewport = pygame.Rect(0,0,960,540).fit(target.get_rect())
     viewport.center = target.get_rect().center
     if viewport.size != target.get_size():
@@ -202,7 +201,8 @@ def draw_scene(a,target,*,teammates=(),notice=''):
         x=mate['x']-cam
         hero(x,mate['y'],mate.get('character'),mate['facing'],mate['crouching'],mate.get('moving'),mate.get('grounded',True),
              mate.get('weapon','pistol'),mate.get('cast'),mate.get('shot',-1000),mate.get('aim'))
-        label('队友' if mate['alive'] else '点击操作救援' if a.touch else '按 F 救援',x-18,mate['y']-85,12)
+        label(f"P{mate['slot']}" if mate['alive'] else '点击操作救援' if a.touch else '按 F 救援',
+              x-18, mate['y']-85, 12)
     bullet_surface = RenderSurface(pixels, (960, 540), viewport.size, s.point((-cam, 0)), desktop_ui=True)
     for bullet in a.bullets:
         if -40 < bullet.x - cam < 1000:
@@ -302,16 +302,3 @@ def draw_scene(a,target,*,teammates=(),notice=''):
         panel(275,110,410,34)
         label((f'靠近绞盘按住 {use}   {min(6,a.objective_ticks//60)} / 6 秒',f'按住 {use} 打开两只阀门，再进入吊笼',
                '击破上下两个发光阀芯，穿过撤离门')[a.stage],301,116)
-    if a.state=='select':
-        panel(207,58,546,422)
-        label(TITLE,230,78,27,bold=True)
-        label('选择出发点',231,121,14,(157,216,211))
-        for i,(name,*_) in enumerate(a.STAGES):
-            r(s,(46,104,114) if i==a.selection else (30,62,78),(230,155+65*i,500,52),border_radius=5)
-            label(name,247,167+65*i,19)
-        label('左右切换   '+('单幕练习' if a.practice else '连续撤离'),230,368)
-        label('回车出发   ·   Esc 返回',230,427)
-    elif a.state!='playing' or notice:
-        panel(190,195,580,100)
-        label(notice or {'lost':'撤离失败','won':'撤离成功','paused':'已暂停'}.get(a.state,''),216,211,18,bold=True)
-        label('H 继续   ·   Esc 返回' if a.state=='paused' else '回车或轻触继续',217,253)

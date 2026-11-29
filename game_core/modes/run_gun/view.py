@@ -8,6 +8,7 @@ from game_core.entities import Bullet
 from .controls import KEYPAD_AIM, SPACE, command_for
 from .game import RunGun
 from .art import draw_scene
+from .menu import draw_overlay, menu_target, overlay_layout
 
 
 class SideView:
@@ -70,6 +71,12 @@ class SideView:
             lan.transport.send(message)
         bounds=a.surface.get_rect().fit(config.SCR.get_rect())
         bounds.center=config.SCR.get_rect().center
+        overlay = state['phase']
+        if overlay == 'playing':
+            if world['choice']:
+                overlay = 'departed'
+            elif state['paused']:
+                overlay = 'paused'
         for e in events:
             command = key = None
             if e.type==pygame.KEYDOWN:
@@ -80,15 +87,17 @@ class SideView:
                 elif not getattr(e, 'repeat', False):
                     command, key = command_for(a.bindings, e.key, getattr(e, 'mod', 0))
             elif e.type in (pygame.FINGERDOWN,pygame.MOUSEBUTTONDOWN):
-                if e.type==pygame.MOUSEBUTTONDOWN and getattr(e,'touch',False):continue
+                if e.type==pygame.MOUSEBUTTONDOWN and (e.button != 1 or getattr(e,'touch',False)):continue
                 pos=(game.mobile_controls.event_position(e) if e.type==pygame.FINGERDOWN
                      else config.window_to_game(e.pos))
-                pt=((pos[0]-bounds.x)*960/bounds.w,(pos[1]-bounds.y)*540/bounds.h)
-                if state['phase'] != 'playing':
-                    command = 'leave'
-                elif world['choice']:
-                    command = 'continue_solo' if pt[0] < 480 else 'leave'
+                if overlay != 'playing':
+                    _, left, right = overlay_layout(overlay)
+                    if left.collidepoint(pos):
+                        command = 'leave'
+                    elif right.collidepoint(pos):
+                        command = {'departed': 'continue_solo', 'paused': 'pause'}.get(overlay)
                 else:
+                    pt=((pos[0]-bounds.x)*960/bounds.w,(pos[1]-bounds.y)*540/bounds.h)
                     for name,r in a.buttons().items():
                         if r.collidepoint(pt):
                             a.touches[getattr(e,'finger_id','mouse')]=name
@@ -129,9 +138,11 @@ class SideView:
             lan.transport.send(msg)
             self.sent=monotonic()
             self.last_input=inputs
-        notice=({'won':'撤离成功　回车返回','lost':'撤离失败　回车返回'}.get(state['phase']) or
-                ('队友离开　回车或点左侧继续　Esc 或点右侧退出' if world['choice'] else
-                ('已暂停　H 继续' if state['paused'] else '')))
         target=window.subsurface((config.VIEW_OFFSET,config.VIEW_SIZE))
-        draw_scene(a,target,teammates=[p for p in state['players'] if p['slot']!=me['slot']],notice=notice)
+        draw_scene(a,target,teammates=[p for p in state['players'] if p['slot']!=me['slot']])
+        if overlay != 'playing':
+            from online.client.integrated import PAUSE_STATUS
+
+            with menu_target(target):
+                draw_overlay(game, a, overlay, online=True, status=PAUSE_STATUS.get(state['pause_reason'], ''))
         lan.drawn_to_window=True

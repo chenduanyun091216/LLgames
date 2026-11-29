@@ -7,7 +7,7 @@ import pygame
 
 from .. import config
 from .abyss import AbyssBoss, AbyssProjectile, _blit
-from ..asset_loader import image_asset, scale_surface_cached
+from ..asset_loader import image_asset, scale_surface_cached, web_atlas_frame
 from ..entities import BossProjectile
 from ..render import Draw, RenderSurface, blit_effect, effect_layer, scaled_surface
 from ..visuals import draw_glow
@@ -176,6 +176,18 @@ def _pose(atlas, row, index):
 
 
 class ShieldfishBoss(AbyssBoss):
+    POSES = 'bosses/shieldfish/anim_boss_shieldfish.png'
+    ROLL_ART = 'bosses/shieldfish/effects/trench_roll.png'
+    ATTACK_ROWS = {'trench_roll': 1, 'trench_bones': 2, 'trench_spires': 4}
+
+    @classmethod
+    def warm_web_attack_art(cls):
+        # Each step decodes at most one image. The attack animation uses poses 0–4 of each row.
+        yield image_asset(cls.ROLL_ART)
+        for row in cls.ATTACK_ROWS.values():
+            for index in range(5):
+                yield web_atlas_frame(cls.POSES, row * 6 + index)
+
     LABELS = dict(trench_roll='化岩冲锋', trench_bones='裂颚骨刺', trench_spires='怒吼地裂')
     SKILLS = ('trench_roll', 'trench_bones', 'trench_spires')
     TIMINGS = {'trench_roll': config.TRENCH_ROLL_TIMING,
@@ -304,24 +316,27 @@ class ShieldfishBoss(AbyssBoss):
             self.y = -self.h + (self.h + 48) * fraction
 
     def draw(self, surf, *, visual_scale=1):
-        atlas = image_asset('bosses/shieldfish/anim_boss_shieldfish.png')
-        if atlas is None:
-            super().draw(surf, visual_scale=visual_scale)
-            return
         now = config.game_ticks()
         skill = self.current_skill if now < self.skill_end_at else ''
         age = max(0, now - self.skill_started_at)
         row, index = 0, max(0, now - self.breath_start_time) // 132 % 6
         roll = skill == 'trench_roll' and now < self.recovery_at
         if skill:
-            row = {'trench_roll': 1, 'trench_bones': 2, 'trench_spires': 4}[skill]
+            row = self.ATTACK_ROWS[skill]
             warning, active, _ = self.TIMINGS[skill]
             index = min(5, age * 3 // warning) if age < warning else 2 + (age - warning) // 100 % 3
         mid = (self.x, self.y + self.h / 2)
         scale = surf.scale if isinstance(surf, RenderSurface) else 1
         size = (self.w * visual_scale, self.h * visual_scale)
-        art = scale_surface_cached(_pose(atlas, row, index), tuple(round(v * scale) for v in size))
-        if roll and (rock := image_asset('bosses/shieldfish/effects/trench_roll.png')) is not None:
+        pose = web_atlas_frame(self.POSES, row * 6 + index)
+        if pose is None:
+            atlas = image_asset(self.POSES)
+            if atlas is None:
+                super().draw(surf, visual_scale=visual_scale)
+                return
+            pose = _pose(atlas, row, index)
+        art = scale_surface_cached(pose, tuple(round(v * scale) for v in size))
+        if roll and (rock := image_asset(self.ROLL_ART)) is not None:
             morph = min(1, age / 850)
             turn = age * (.19 + .40 * morph)
             if morph < 1:

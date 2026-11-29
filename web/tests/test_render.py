@@ -10,6 +10,42 @@ from game_core.visuals import _glow, draw_glow, draw_water_drift
 
 
 class RenderTests(unittest.TestCase):
+    def test_prepared_panorama_decodes_one_band_per_step_including_the_last_partial_band(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from PIL import Image
+        from game_core import asset_loader, background
+        from web.build import prepare_image
+
+        pygame.display.set_mode((64, 64))
+        background.clear_background_cache()
+        self.addCleanup(background.clear_background_cache)
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / 'bg7.png'
+            image = Image.new('RGB', (96, 155))
+            for y in range(155):
+                image.paste((y, y, y), (0, y, 96, y + 1))
+            image.save(source)
+            assets = root / 'images'
+            prepare_image(source, assets / 'backgrounds', root / 'images-hd/backgrounds')
+            with patch.object(asset_loader, 'ASSET_DIR', str(assets)):
+                key = (7, (96, 80), '')
+                reference = background.load_panorama(*key)
+                background.load_panorama.cache_clear()
+                with patch.object(pygame.image, 'load', wraps=pygame.image.load) as load:
+                    steps = background.prepare_web_panorama(*key)
+                    for count in range(1, 4):
+                        next(steps)
+                        self.assertEqual(load.call_count, count)
+                    with self.assertRaises(StopIteration):
+                        next(steps)
+                    prepared = background.load_panorama(*key)
+                    self.assertEqual(load.call_count, 3)
+                self.assertEqual(prepared.get_size(), reference.get_size())
+                for y in range(reference.get_height()):
+                    self.assertAlmostEqual(prepared.get_at((48, y)).r, reference.get_at((48, y)).r, delta=1)
+
     def test_scroll_reuses_filtered_rows_across_nearby_frames(self):
         from game_core import background
         panorama = pygame.Surface((8, 600))

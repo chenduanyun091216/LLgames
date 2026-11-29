@@ -13,6 +13,7 @@
 
     const box = document.getElementById('infobox');
     const loading = document.getElementById('ttgames-loading');
+    const startupArt = document.getElementById('ttgames-startup-art');
     const visibleViewport = window.visualViewport;
     let updateGameSize;
     if (visibleViewport) {
@@ -211,8 +212,6 @@
         } catch {
             // Keep the current session's selection.
         }
-        quality.open = false;
-        quality.querySelector('summary').focus();
     });
     for (const event of ['pointerdown', 'pointerup', 'click', 'keydown', 'keyup']) {
         quality.addEventListener(event, input => input.stopPropagation());
@@ -220,8 +219,8 @@
 
     let caching = false;
     const prepareCache = async () => {
-        // Keep the offline download out of performance samples.
-        if (caching || showPerformance) return;
+        // The installed app ships these files, and performance samples skip the download.
+        if (caching || showPerformance || window.Capacitor?.isNativePlatform?.()) return;
         caching = true;
         const status = document.getElementById('ttgames-offline');
         const serviceWorker = navigator.serviceWorker;
@@ -281,31 +280,27 @@
     let previousLayout = '';
     let previousLabels = [];
     // The scene keeps its logical resolution; this separate layer draws glyphs at device resolution.
-    window.ttgamesDrawUI = (frame, width, height, inBattle, paused, cutscene = '', home = false) => {
+    window.ttgamesDrawUI = (frame, width, height, inBattle, paused, cutscene = '', home = false,
+                            qualityX = 0, qualityY = 0, qualityWidth = 0, qualityHeight = 0) => {
         if (!finished) finishProgress();
         if (!loading.hidden) {
             gameCanvas.setAttribute('data-game-ready', '');
             loading.hidden = true;
+            if (startupArt) startupArt.hidden = true;
         }
         if (buildVersion) buildVersion.hidden = !home;
         const offlineStatus = document.getElementById('ttgames-offline');
         if (offlineStatus) offlineStatus.hidden = inBattle || paused;
         button.hidden = Boolean(cutscene) || !request;
         button.toggleAttribute('data-menu', !inBattle);
-        quality.hidden = !paused;
-        if (paused) {
+        quality.hidden = !paused || !qualityWidth;
+        if (!quality.hidden) {
             const scaleX = canvas.clientWidth / width;
             const scaleY = canvas.clientHeight / height;
-            const pauseRight = canvas.clientWidth / 2 + 160 * scaleX;
-            const style = getComputedStyle(quality);
-            const menuWidth = parseFloat(style.getPropertyValue('--quality-menu-width'));
-            quality.toggleAttribute('data-side', canvas.clientWidth - pauseRight >= menuWidth + 20);
-            quality.style.setProperty('--quality-left', `${canvas.clientWidth / 2 + 100 * scaleX}px`);
-            quality.style.setProperty('--quality-top', `${canvas.clientHeight / 2 - 139 * scaleY}px`);
-            quality.style.setProperty('--pause-right', `${pauseRight}px`);
-            quality.style.setProperty('--pause-bottom', `${canvas.clientHeight / 2 + 75 * scaleY}px`);
-        } else {
-            quality.open = false;
+            quality.style.setProperty('--quality-left', `${qualityX * scaleX}px`);
+            quality.style.setProperty('--quality-top', `${qualityY * scaleY}px`);
+            quality.style.setProperty('--quality-width', `${qualityWidth * scaleX}px`);
+            quality.style.setProperty('--quality-height', `${qualityHeight * scaleY}px`);
         }
         canvas.style.transition = cutscene === 'ending' ? 'opacity 460ms ease-out' : '';
         canvas.style.opacity = cutscene ? '0' : '1';

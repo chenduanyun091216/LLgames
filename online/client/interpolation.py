@@ -57,7 +57,8 @@ class PositionBuffer:
             # Respawns/teleports snap instead of sweeping across the arena.
             if abs(end[0] - start[0]) + abs(end[1] - start[1]) > 160:
                 start = end
-            result[ident] = tuple(a + (b - a) * alpha for a, b in zip(start, end))
+            result[ident] = (start[0] + (end[0] - start[0]) * alpha,
+                             start[1] + (end[1] - start[1]) * alpha)
         scroll = first[3] + (last[3] - first[3]) * alpha
         return result, scroll
 

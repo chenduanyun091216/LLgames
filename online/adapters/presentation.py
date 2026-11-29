@@ -6,6 +6,7 @@ from game_core.bosses import special as S, orochi as O
 from game_core.background import make_background
 from game_core.sounds import play_sound, start_music, advance_music
 from game_core.game import Game, GameState
+from game_core.menu_dialogs import results_actions
 from game_core.asset_loader import scale_surface_cached
 from game_core.bosses.skills import BossSignature
 from game_core.sprites import (make_player_surface, make_fire_player_surface,
@@ -13,11 +14,14 @@ from game_core.sprites import (make_player_surface, make_fire_player_surface,
 from online.shared.world import WORLD_SIZES, configure_world
 from .snapshot import SCHEMA, CLASSES, COLLECTIONS, GAME_FIELDS, DATA_KEYS, DEFINITION_KEYS
 
+_VISUAL_FIELDS = {name: frozenset(fields) for name, fields in SCHEMA.items()}
+
+
 def _restore_value(v, live):
     # A recursive local closure retains the whole visual frame until cyclic GC.
     if isinstance(v,dict):
-        if set(v)=={'ref'}: return live[v['ref']]
-        if any(k not in DATA_KEYS for k in v): raise ValueError('Unknown data field')
+        if len(v) == 1 and 'ref' in v: return live[v['ref']]
+        if not DATA_KEYS.issuperset(v): raise ValueError('Unknown data field')
         return {k:_restore_value(item, live) for k,item in v.items()}
     if isinstance(v,list): return [_restore_value(item, live) for item in v]
     if v is None or type(v) in (bool,str,int,float): return v
@@ -102,6 +106,9 @@ class _IntegratedView(_View):
         return False
 
     def _buy_or_equip_shop_item(self, category, key):
+        if category == 'character' and key == 'fisher':
+            self.lan.send(category, key)
+            return
         self.shop_category = category
         if category == 'character':
             self.shop_character = key
@@ -156,7 +163,7 @@ class _IntegratedView(_View):
                 return
         if self.state in (GameState.INFINITE_CONTINUE, GameState.GAME_OVER, GameState.PAID_REVIVE):
             if self.state == GameState.INFINITE_CONTINUE:
-                quit_rect = pygame.Rect(config.SCREEN_WIDTH//2+20, config.SCREEN_HEIGHT//2+70, 150, 46)
+                quit_rect = results_actions()[1]
             elif self.state == GameState.PAID_REVIVE:
                 quit_rect = self._choice_rects()[1]
             else:
@@ -180,7 +187,8 @@ class _IntegratedView(_View):
                 pos = config.window_to_game(event.pos)
             clicked = event.type == pygame.FINGERDOWN or event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
             key = event.key if event.type == pygame.KEYDOWN else None
-            if self.lan.exit_confirmation:
+            self.exit_confirmation = self.lan.exit_confirmation
+            if self.exit_confirmation:
                 cancel, confirm = self._choice_rects()
                 if key == pygame.K_RETURN or clicked and pos is not None and confirm.collidepoint(pos):
                     self.lan.leave()
@@ -238,7 +246,9 @@ class _IntegratedView(_View):
             elif clicked and pos is not None:
                 self._handle_click(pos)
             elif key is not None:
-                if self.state == GameState.PAUSED and key in (pygame.K_RETURN, DESKTOP_BATTLE_KEYS['pause']):
+                if self.state == GameState.SHOP and key == pygame.K_0:
+                    self._buy_or_equip_shop_item('character', 'fisher')
+                elif self.state == GameState.PAUSED and key in (pygame.K_RETURN, DESKTOP_BATTLE_KEYS['pause']):
                     self.lan.send('unpause')
                 elif self.state in (GameState.GAME_OVER, GameState.INFINITE_CONTINUE, GameState.PAID_REVIVE) and key == pygame.K_n:
                     self.lan.leave()
@@ -345,7 +355,7 @@ class Presentation:
         live = {}
         for r in records:
             if r['type'] not in SCHEMA: raise ValueError('Unknown visual type')
-            if any(k not in SCHEMA[r['type']] for k in r['fields']): raise ValueError('Unknown visual field')
+            if not _VISUAL_FIELDS[r['type']].issuperset(r['fields']): raise ValueError('Unknown visual field')
             for attr in ('edef','bdef'):
                 if any(k not in DEFINITION_KEYS for k in r.get(attr,{})): raise ValueError('Unknown definition field')
             old = self.objects.get(r['id'])
@@ -358,8 +368,10 @@ class Presentation:
             old_character = getattr(obj,'character',None)
             # Full frames replace optional fields, rather than retaining a past
             # attack/clone phase when its authoritative attribute disappears.
-            for k in SCHEMA[r['type']]:
-                if k not in r['fields'] and hasattr(obj, k):
+            fields = r['fields']
+            schema = _VISUAL_FIELDS[r['type']]
+            for k in schema.difference(fields) if len(fields) != len(schema) else ():
+                if hasattr(obj, k):
                     delattr(obj, k)
             for attr in ('edef', 'bdef'):
                 if attr in r and getattr(obj, attr, None) != r[attr]:
@@ -385,9 +397,12 @@ class Presentation:
                     obj.sprite_asset = asset
                     obj.breath_base = None
         previous_background = None
-        if self._background_level is not None and (snap['game'].get('infinite_background_level') if snap['game'].get('infinite_mode') else snap['game'].get('current_level')) != self._background_level:
+        game_fields = snap['game']
+        level = game_fields.get('infinite_background_level' if game_fields.get('infinite_mode') else 'current_level')
+        if (self._background_level is not None and level != self._background_level
+                and self.time_ms < game_fields.get('bg_transition_until', 0)):
             previous = self.view.scrolling_background(self.view.bg.get_size())
-            previous_background = (previous if previous is not None else self.view.bg).copy()
+            previous_background = (previous if previous is not None else make_background(self._background_level)).copy()
         self.objects = live
         for k in COLLECTIONS: setattr(self.view,k,[live[i] for i in snap['collections'].get(k,[])])
         for k,v in snap['game'].items():
@@ -410,7 +425,8 @@ class Presentation:
         self.view.state = self.scene_state
         level = self.view.infinite_background_level if self.view.infinite_mode else self.view.current_level
         if level != self._background_level:
-            self.view.bg = make_background(level)
+            if not self.integrated:
+                self.view.bg = make_background(level)
             self.view.bg_transition_prev = previous_background if self.time_ms < self.view.bg_transition_until else None
             self._background_level = level
         music = (level, bool(self.view.boss), self.view.infinite_mode, self.view.infinite_music_variant)

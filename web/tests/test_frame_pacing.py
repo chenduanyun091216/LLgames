@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 
 from game_core import config
-from game_core.main import BROWSER_QUALITIES, _browser_size
+from game_core.main import BROWSER_QUALITIES, _browser_home_size, _browser_size
 
 
 class BrowserFramePacingTests(unittest.TestCase):
@@ -43,3 +43,13 @@ class BrowserFramePacingTests(unittest.TestCase):
         self.assertEqual(_browser_size((3840, 2160), 1.75), (1808, 1017))
         self.assertEqual(_browser_size((3840, 2160), 2), (2133, 1200))
         self.assertEqual(_browser_size((3840, 1080), 2), (2560, 720))
+
+    def test_home_uses_device_pixels_up_to_uhd_in_either_orientation(self):
+        self.assertEqual(_browser_home_size((3840, 2160), 1), (3840, 2160))
+        self.assertEqual(_browser_home_size((1920, 1080), 2), (3840, 2160))
+        self.assertEqual(_browser_home_size((720, 1280), 3), (2160, 3840))
+        self.assertEqual(_browser_home_size((3840, 2160), 2), (3840, 2160))
+        portrait = _browser_home_size((390, 844), 3)
+        self.assertLessEqual(portrait[0], 1170)
+        self.assertLessEqual(portrait[1], 2532)
+        self.assertEqual(portrait[0] * portrait[1] % 8, 0)

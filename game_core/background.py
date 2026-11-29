@@ -2,9 +2,10 @@
 海洋背景：深度渐变海洋、水底光柱、波浪、气泡、海草、珊瑚、沙滩 —— 优化版。
 """
 import random, math
+from pathlib import Path
 from functools import lru_cache
 import pygame
-from . import config
+from . import asset_loader, config
 from .asset_loader import cover_image_asset, image_asset, image_variant
 from .config import (
     OCEAN_BLUE, SAND_COLOR, SAND_DARK, BEACH_HEIGHT,
@@ -15,9 +16,12 @@ from .config import (
 from .sprites import _circle, _ellipse, _aaline, _polygon, _line, _rect
 
 _bg_surf = {}
+_prepared_panorama = None
 
 
 def clear_background_cache():
+    global _prepared_panorama
+    _prepared_panorama = None
     _bg_surf.clear()
     background_art.cache_clear()
     trench_boss_art.cache_clear()
@@ -53,16 +57,53 @@ def background_art(level, size):
     return None
 
 
+def trench_boss_image(size):
+    layout = 'wide' if size[0] >= size[1] else 'portrait'
+    return f'backgrounds/trench-boss-{layout}'
+
+
 @lru_cache(maxsize=4)
 def trench_boss_art(size):
-    layout = 'wide' if size[0] >= size[1] else 'portrait'
     # The painted openings and their gameplay anchors both use viewport fractions.
-    art = image_asset(f'backgrounds/trench-boss-{layout}', size)
+    art = image_asset(trench_boss_image(size), size)
     return art.convert(32) if art is not None else None
+
+
+def prepare_web_panorama(level, size, variant):
+    """Build only one band per step. Publish the surface once all rows are ready."""
+    global _prepared_panorama
+    key = level, size, variant
+    if _prepared_panorama is not None and _prepared_panorama[0] == key:
+        return
+    image_root = Path(asset_loader.ASSET_DIR)
+    directory = (image_root.with_name(variant) if variant else image_root) / 'backgrounds' / f'bg{level}-bands'
+    metadata = directory / 'size.txt'
+    if not metadata.is_file():
+        return
+    width, height, band_height = map(int, metadata.read_text().split())
+    scale = max(size[0] / width, 1.5 * size[1] / height)
+    dest_height = round(height * scale)
+    crop_width = min(width, max(1, round(size[0] / scale)))
+    panorama = pygame.Surface((size[0], dest_height), depth=32)
+    shade = pygame.Surface((size[0], math.ceil(band_height * dest_height / height) + 1), pygame.SRCALPHA)
+    shade.fill((20, 39, 48, 76))
+    for top in range(0, height, band_height):
+        band = pygame.image.load(str(directory / f'{top}.jpg')).convert()
+        source = band.subsurface(((width - crop_width) // 2, 0, crop_width, band.get_height()))
+        y = round(top * dest_height / height)
+        h = round((top + band.get_height()) * dest_height / height) - y
+        if h:
+            dest = panorama.subsurface((0, y, size[0], h))
+            pygame.transform.smoothscale(source, dest.get_size(), dest)
+            dest.blit(shade, (0, 0))
+        yield
+    _prepared_panorama = key, panorama
 
 
 @lru_cache(maxsize=3)
 def load_panorama(level, size, variant):
+    if _prepared_panorama is not None and _prepared_panorama[0] == (level, size, variant):
+        return _prepared_panorama[1]
     panorama = cover_image_asset(f'backgrounds/bg{level}', size, panorama=True, variant=variant)
     if panorama is not None:
         width, height = panorama.get_size()

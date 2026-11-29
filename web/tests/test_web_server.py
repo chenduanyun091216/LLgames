@@ -29,7 +29,9 @@ class WebServerTests(unittest.TestCase):
             root = Path(directory)
             source = root / 'source'
             source.mkdir()
-            (source / 'index.html').write_text('<html><head></head><body>ttgames.tar.gz</body></html>')
+            (source / 'index.html').write_text('<html><head></head><body>'
+                                                '<div id="infobox">Loading, please wait ...</div>'
+                                                'ttgames.tar.gz</body></html>')
             Image.new('RGB', (1, 1)).save(source / 'favicon.png')
             output = root / 'web'
             target = replace(MAIN_BUILD, webroot=output, manifest=root / 'manifest.json')
@@ -40,8 +42,12 @@ class WebServerTests(unittest.TestCase):
                     build.finalize_webroot(target, source, {})
                     html = (output / 'index.html').read_text(encoding='utf-8')
                     self.assertIn('id="ttgames-version" hidden>Web 20261122173700</small>', html)
+                    self.assertIn('id="ttgames-startup-art"', html)
                     self.assertEqual((output / 'play.html').read_text(encoding='utf-8'), html)
                     worker = (output / 'sw.js').read_text(encoding='utf-8')
+                    startup = sorted(path.name for path in output.glob('startup-*.jpg'))
+                    self.assertEqual(len(startup), 2)
+                    self.assertTrue(all(name in html and name in worker for name in startup))
                     cache_names.append(next(line for line in worker.splitlines() if line.startswith('const version =')))
                 self.assertNotEqual(*cache_names)
                 preview = replace(PREVIEW_BUILD, webroot=root / 'preview', manifest=root / 'preview.json')
@@ -217,6 +223,24 @@ class WebServerTests(unittest.TestCase):
                         self.assertLessEqual(abs(frame.getpixel((0, 0))[0] - color[0]), 1)
             with Image.open(source) as image:
                 self.assertEqual(image.size, original.size)
+
+    def test_shieldfish_web_poses_preserve_row_order_and_transparency(self):
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'anim_boss_shieldfish.png'
+            atlas = Image.new('RGBA', (6 * 8, 5 * 4))
+            for index in range(30):
+                atlas.putpixel((index % 6 * 8, index // 6 * 4), (index, 20, 30, 150))
+            atlas.save(source)
+            output = root / 'standard'
+            prepare_image(source, output, root / 'hd')
+            for index in range(30):
+                with Image.open(output / source.stem / f'{index}.png') as pose:
+                    self.assertEqual(pose.size, (8, 4))
+                    self.assertEqual(pose.getpixel((0, 0)), (index, 20, 30, 150))
+                    self.assertEqual(pose.getpixel((7, 3))[3], 0)
 
     def test_client_reset_during_request_line_is_quiet(self):
         connected = threading.Event()

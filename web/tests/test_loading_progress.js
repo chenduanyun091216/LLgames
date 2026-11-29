@@ -11,16 +11,10 @@ const box = {textContent: '', dataset: {}, addEventListener() {}, setAttribute()
 const button = {addEventListener() {}, toggleAttribute() {}};
 const choices = [{value: '1.5', checked: true}, {value: '2'}];
 const qualityHandlers = {};
-const qualityAttributes = new Set();
 const quality = {
     style: {setProperty(name, value) { this[name] = value; }},
     querySelectorAll: () => choices,
-    querySelector: () => ({focus() {}}),
     addEventListener: (event, handler) => { qualityHandlers[event] = handler; },
-    toggleAttribute(name, enabled) {
-        if (enabled) qualityAttributes.add(name);
-        else qualityAttributes.delete(name);
-    },
 };
 const storage = new Map([['ttgames-render-density', '1']]);
 const cleared = [];
@@ -31,13 +25,14 @@ const context2d = {
 };
 const canvas = {clientWidth: 480, clientHeight: 850, style: {}, getContext: () => context2d};
 const gameCanvas = {width: 971, height: 448, setAttribute(name, value) { this[name] = value; }};
+const startupArt = {hidden: false};
 const offlineStatus = {};
 const version = {hidden: true, textContent: 'Web test-build'};
 const workerEvents = {};
 const worker = {state: 'installing', addEventListener: (event, callback) => { workerEvents[event] = callback; }};
 const elements = {infobox: box, 'ttgames-loading': loading, progress: nativeProgress, canvas: gameCanvas,
     'ttgames-fullscreen': button, 'ttgames-ui': canvas, 'ttgames-quality': quality,
-    'ttgames-offline': offlineStatus, 'ttgames-version': version};
+    'ttgames-offline': offlineStatus, 'ttgames-version': version, 'ttgames-startup-art': startupArt};
 const observers = [];
 const windowEvents = {};
 const documentEvents = {};
@@ -55,9 +50,6 @@ const context = {window: {visualViewport: viewport, isSecureContext: true, local
         cacheRegistrations++;
         return {installing: worker};
     }}}, console,
-    getComputedStyle: () => ({getPropertyValue: name => ({
-        '--quality-menu-width': '216px', '--quality-safe-right': '0px',
-    })[name]}),
     requestAnimationFrame: fn => refreshCallbacks.push(fn),
     document: {getElementById: id => elements[id], documentElement: {style: viewportStyle},
         addEventListener: (event, handler) => { documentEvents[event] = handler; }},
@@ -92,11 +84,9 @@ context.document.hidden = true;
 documentEvents.visibilitychange();
 assert(!context.window.ttgamesTouchActive(10));
 assert.strictEqual(context.window.ttgamesRenderDensity, 1.5);
-quality.open = true;
 qualityHandlers.change({target: choices[1]});
 assert.strictEqual(context.window.ttgamesRenderDensity, 2);
 assert.strictEqual(storage.get('ttgames-render-density'), '2');
-assert.strictEqual(quality.open, false);
 function tick(time) {
     for (const fn of refreshCallbacks.splice(0)) fn(time);
 }
@@ -120,16 +110,18 @@ assert.strictEqual(progress.value, 100);
 assert.strictEqual(percent.textContent, '100%');
 assert.strictEqual(box.dataset.ready, '');
 assert.notStrictEqual(loading.hidden, true);
+assert.strictEqual(startupArt.hidden, false);
 assert.strictEqual(gameCanvas['data-game-ready'], undefined);
 const label = JSON.stringify([['FPS 30', 10, false, [255, 255, 255], 17, 97, 65, 13, 'left']]);
 assert.strictEqual(version.hidden, true);
 context.window.ttgamesDrawUI('[]', 480, 850, false, false, '', true);
 assert.strictEqual(gameCanvas['data-game-ready'], '');
+assert.strictEqual(startupArt.hidden, true);
 assert.strictEqual(version.hidden, false);
 context.window.ttgamesDrawUI(label, 480, 850, true, false);
 assert.strictEqual(version.hidden, true);
 assert.strictEqual(quality.hidden, true);
-context.window.ttgamesDrawUI(label, 480, 850, false, true);
+context.window.ttgamesDrawUI(label, 480, 850, false, true, '', false, 89, 462, 361, 42);
 assert.strictEqual(quality.hidden, false);
 assert.strictEqual(loading.hidden, true);
 viewport.offsetTop = 22;
@@ -138,14 +130,13 @@ assert.strictEqual(viewportStyle['--game-viewport-top'], '22px');
 context.window.ttgamesDrawUI('[]', 480, 850, false, false);
 assert.strictEqual(quality.hidden, true);
 assert.deepStrictEqual(cleared, [[0, 0, 480, 850], [13, 93, 73, 21]]);
-assert.strictEqual(quality.style['--quality-top'], '286px');
-assert.strictEqual(quality.style['--pause-bottom'], '500px');
-assert(!qualityAttributes.has('data-side'));
+assert.strictEqual(quality.style['--quality-top'], '462px');
+assert.strictEqual(quality.style['--quality-width'], '361px');
 canvas.clientWidth = 844;
 canvas.clientHeight = 390;
-context.window.ttgamesDrawUI('[]', 960, 444, false, true);
-assert.strictEqual(quality.style['--pause-right'], `${844 / 2 + 160 * 844 / 960}px`);
-assert(qualityAttributes.has('data-side'));
+context.window.ttgamesDrawUI('[]', 960, 444, false, true, '', false, 329, 255, 361, 42);
+assert.strictEqual(quality.style['--quality-left'], `${329 * (844 / 960)}px`);
+assert.strictEqual(quality.style['--quality-height'], `${42 * (390 / 444)}px`);
 context.window.ttgamesDrawUI('[]', 960, 444, false, false, 'opening');
 assert.strictEqual(canvas.style.opacity, '0');
 assert.strictEqual(canvas.style.transition, '');
@@ -160,6 +151,15 @@ setImmediate(() => {
     workerEvents.statechange();
     assert.match(offlineStatus.textContent, /保存失败/);
 });
+
+// The native app uses bundled assets and starts without a room server.
+context.window.Capacitor = {isNativePlatform: () => true};
+vm.runInNewContext(fs.readFileSync('web/shell.js', 'utf8'), context);
+context.window.ttgamesDrawUI('[]', 480, 850, false, false);
+vm.runInNewContext(fs.readFileSync('online/web/integrated.js', 'utf8'), context);
+assert.strictEqual(cacheRegistrations, 1);
+assert.strictEqual(context.window.ttgamesLAN, undefined);
+delete context.window.Capacitor;
 
 // The meter samples submitted frames using their timestamps.
 let frameTime = 0;

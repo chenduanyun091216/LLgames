@@ -258,8 +258,11 @@ class Player:
         bsw, bsh = (max(1, round(value * scale * size_scale)) for value in (sw, sh))
         sprite = animation.player_frame(self, self._sprite_name(), now, downed_age)
         asset = _CHAR_ASSETS.get(self.character, self.sprite_asset)
-        source = (sprite or image_asset(asset)) if isinstance(surf, RenderSurface) and surf.desktop_ui else None
-        image = source or scale_surface_cached(sprite or self.breath_base, (bsw, bsh))
+        if isinstance(surf, RenderSurface):
+            # The projected renderer scales the original directly to its final pixel size.
+            image = sprite or image_asset(asset) or self.breath_base
+        else:
+            image = scale_surface_cached(sprite or self.breath_base, (bsw, bsh))
         accent = CHARACTER_DEFS[self.character].color if self.character in CHARACTER_DEFS else (117, 221, 255)
         boosted = now < max(self.water_boost_until, self.water_haste_until)
         if boosted:
@@ -268,7 +271,7 @@ class Player:
             accent = (112, 255, 249)
         blit_lit_sprite(surf, image, (self.x - bsw // 2, y - bsh // 2),
                         accent, 245 if boosted else 140,
-                        source=source or sprite or asset, logical_size=(bsw, bsh))
+                        source=sprite or asset, logical_size=(bsw, bsh))
 
 
 @lru_cache(maxsize=4)

@@ -164,6 +164,32 @@ class CoOpRulesTests(unittest.TestCase):
         self.g.action(1, 'character', 'fisher')
         self.assertIsNone(self.p1.character); self.assertIsNone(self.p2.character)
 
+    def test_four_players_swap_exclusive_equipment_through_the_shared_defaults(self):
+        game = OnlineGame(mode='infinite', orientation='portrait', player_slots=(1, 2, 3, 4))
+        players = game.all_players
+        self.assertEqual([(p.character, p.current_weapon) for p in players], [(None, 'pistol')] * 4)
+        self.assertEqual(len({p.x for p in players}), 4)
+        self.assertTrue(all(config.GAME_AREA_LEFT < p.rect().left < p.rect().right < config.GAME_AREA_RIGHT
+                            for p in players))
+
+        self.assertIsNone(game.action(4, 'shop_open'))
+        for kind, first, last, default in (('character', 'fire', 'water', 'fisher'),
+                                           ('weapon', 'rifle', 'sniper', 'pistol')):
+            with self.subTest(kind=kind):
+                self.assertIsNone(game.action(1, kind, first))
+                self.assertIsNone(game.action(4, kind, last))
+                self.assertEqual(game.action(2, kind, last), '队友正在使用，不能重复装备')
+                self.assertIsNone(game.action(1, kind, default))
+                self.assertIsNone(game.action(4, kind, first))
+                self.assertIsNone(game.action(1, kind, last))
+        self.assertEqual([(p.character, p.current_weapon) for p in players],
+                         [('water', 'sniper'), (None, 'pistol'), (None, 'pistol'), ('fire', 'rifle')])
+        self.assertIsNone(game.action(4, 'shop_close'))
+        self.assertIsNotNone(game.action(1, 'weapon', 'pistol'))
+        for _ in range(13):
+            game.step()
+        self.assertIsNone(game.action(1, 'weapon', 'pistol'))
+
     def test_cannot_buy_outside_shop_or_without_money(self):
         self.p1.gold = 100
         self.assertIsNotNone(self.g.action(1, 'weapon', 'rifle'))

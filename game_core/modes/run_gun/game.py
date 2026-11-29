@@ -9,6 +9,7 @@ from .art import draw_scene
 from .controls import AIM_LOCK, INTERACT, JUMP, KEYPAD_AIM, LOCK, SHOOT, SPACE, USE, bindings_for, command_for
 from .encounter import Encounter, stage_layout
 from .feedback import CombatFeedback
+from .menu import overlay_layout, picker_layout
 from .pose import GUN_ART, armed_pose, hand_position, muzzle_position
 from .radiation import RADIATION_ACTIONS, RadiationSkills
 
@@ -148,7 +149,7 @@ class RunGun:
             elif event.type == pygame.KEYUP:
                 self.keys.discard(event.key)
             elif event.type in (pygame.FINGERDOWN, pygame.MOUSEBUTTONDOWN):
-                if event.type == pygame.MOUSEBUTTONDOWN and getattr(event, 'touch', False):
+                if event.type == pygame.MOUSEBUTTONDOWN and (event.button != 1 or getattr(event, 'touch', False)):
                     continue
                 if event.type == pygame.FINGERDOWN:
                     size = pygame.display.get_surface().get_size()
@@ -158,26 +159,34 @@ class RunGun:
                 else:
                     pos = config.window_to_game(event.pos)
                     pointer = 'mouse'
-                point = ((pos[0]-bounds.x)*960/bounds.w, (pos[1]-bounds.y)*540/bounds.h)
                 if self.state == 'select':
-                    for i in range(3):
-                        if pygame.Rect(230,155+65*i,500,52).collidepoint(point):
-                            self.start_stage(i, practice=self.practice)
-                            break
-                    else:
-                        if 360<=point[1]<=415:
-                            self.practice = not self.practice
-                        elif point[1]>420:
-                            return False
-                    continue
-                if self.state in ('lost', 'won'):
-                    self.choose_stage()
-                    continue
-                if self.state == 'paused':
-                    if point[0] > 480:
+                    back, stages, _, (campaign, practice, start) = picker_layout()
+                    if back.collidepoint(pos):
                         return False
-                    self.state = 'playing'
+                    if campaign.collidepoint(pos):
+                        self.practice = False
+                    elif practice.collidepoint(pos):
+                        self.practice = True
+                    elif start.collidepoint(pos):
+                        self.start_stage(self.selection, practice=self.practice)
+                    else:
+                        for i, stage in enumerate(stages):
+                            if stage.collidepoint(pos):
+                                self.start_stage(i, practice=self.practice)
+                                break
                     continue
+                if self.state != 'playing':
+                    _, left, right = overlay_layout(self.state)
+                    if self.state in ('lost', 'won'):
+                        if left.collidepoint(pos):
+                            self.choose_stage()
+                    elif self.state == 'paused':
+                        if left.collidepoint(pos):
+                            return False
+                        if right.collidepoint(pos):
+                            self.state = 'playing'
+                    continue
+                point = ((pos[0]-bounds.x)*960/bounds.w, (pos[1]-bounds.y)*540/bounds.h)
                 for action, rect in self.buttons().items():
                     if rect.collidepoint(point):
                         self.touches[pointer] = action
@@ -209,7 +218,8 @@ class RunGun:
             self.accumulator = 0
         self.combat_feedback.sync(self.encounter.events, self.encounter.clock, self.camera, self.WIDTH,
                                   audible=not suspended and self.state != 'paused')
-        draw_scene(self, canvas if target is None else target)
+        if self.state != 'select':
+            draw_scene(self, canvas if target is None else target)
         return True
 
     def choose_stage(self):

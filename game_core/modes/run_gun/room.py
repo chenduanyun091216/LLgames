@@ -1,4 +1,4 @@
-"""Authority for a two-seat side-scrolling evacuation."""
+"""Authority for a cooperative side-scrolling evacuation."""
 import math
 
 from ... import config
@@ -7,31 +7,46 @@ from .game import RunGun
 
 
 class RunGunRoom:
-    def __init__(self, *, start_level=1, **options):
+    def __init__(self, *, start_level=1, player_slots=(1, 2), **options):
         self.tick = 0
         self.epoch = 0
         self.departed = set()
         self.choice = False
         self.phase = 'playing'
+        self.player_slots = player_slots
+        self.actors = []
         self.start_stage(0)
 
     def start_stage(self, stage):
         self.stage = stage
-        previous = getattr(self, "actors", ())
-        self.actors = [RunGun(stage, player=previous[i].player if previous else None) for i in range(2)]
-        self.actors[1].crabs = self.actors[0].crabs
-        self.actors[1].objectives = self.actors[0].objectives
-        self.actors[1].encounter=self.actors[0].encounter
-        for actor in self.actors:actor.party=tuple(self.actors)
+        previous = self.actors
+        self.actors = [RunGun(stage, player=previous[i].player if previous else None)
+                       for i in range(len(self.player_slots))]
+        self._actors_by_slot = dict(zip(self.player_slots, self.actors))
+        lead = self.actors[0]
+        for actor in self.actors[1:]:
+            actor.crabs = lead.crabs
+            actor.objectives = lead.objectives
+            actor.encounter = lead.encounter
+        self._sync_party()
+        if len(self.party) > 2:
+            for index, actor in enumerate(self.party):
+                actor.x += index * 48
+                actor.checkpoint = (actor.x, actor.y)
         self.retries = 2
-        self.rescue = [0,0]
+        self.rescue = dict.fromkeys(self.player_slots, 0)
         self.epoch += 1
 
+    def _sync_party(self):
+        self.party = tuple(actor for slot, actor in self._actors_by_slot.items() if slot not in self.departed)
+        for actor in self.party:
+            actor.party = self.party
+
     def set_input(self, slot, dx, dy, shoot):
-        self.actors[slot-1].reset_input()
+        self._actors_by_slot[slot].reset_input()
 
     def mode_input(self, slot, msg):
-        actor = self.actors[slot-1]
+        actor = self._actors_by_slot[slot]
         if msg['type']=='mode_action':
             action = msg['action']
             key = msg.get('key')
@@ -59,9 +74,10 @@ class RunGunRoom:
 
     def remove_player(self,slot):
         self.departed.add(slot)
-        self.actors[slot - 1].bullets.clear()
-        party=tuple(a for i,a in enumerate(self.actors,1) if i not in self.departed)
-        for actor in party:actor.party=party
+        actor = self._actors_by_slot[slot]
+        actor.bullets.clear()
+        actor.effects.clear()
+        self._sync_party()
         self.choice = self.phase=='playing'
         self.epoch+=1
 
@@ -69,7 +85,7 @@ class RunGunRoom:
         if self.phase!='playing' or self.choice:
             return
         self.tick+=1
-        actors=[a for i,a in enumerate(self.actors,1) if i not in self.departed]
+        actors = self.party
         self.actors[0].encounter.advance(actors)
         marker=max(a.marker_index for a in actors)
         for a in actors:
@@ -92,22 +108,22 @@ class RunGunRoom:
             return
         winch=max(a.objective_ticks for a in actors)
         leader=max(alive,key=lambda a:a.marker_index)
-        for i,a in enumerate(self.actors):
+        for slot, a in self._actors_by_slot.items():
             a.objective_ticks=winch
-            if i+1 in self.departed or a.state!='down':
+            if slot in self.departed or a.state!='down':
                 continue
             near=any(other.pressed('use') and math.hypot(a.x-other.x,a.y-other.y)<75 for other in alive)
-            self.rescue[i]=self.rescue[i]+1 if near else 0
-            if self.rescue[i]>=72 or leader.marker_index>marker:
+            self.rescue[slot] = self.rescue[slot] + 1 if near else 0
+            if self.rescue[slot]>=72 or leader.marker_index>marker:
                 a.x,a.y=leader.x,leader.y
                 a.tick=leader.tick
                 a.hp,a.state=1,'playing'
                 a.safe_until=a.tick+72
-                self.rescue[i]=0
-        if len(alive)==2:
-            rear,front=sorted(alive,key=lambda a:a.x)
-            front.x=min(front.x,rear.x+720)
-        self.camera=max(0,min(leader.length-960,(min(a.x for a in alive)+max(a.x for a in alive))/2-480))
+                self.rescue[slot]=0
+        rear = min(a.x for a in alive)
+        for actor in alive:
+            actor.x = min(actor.x, rear + 720)
+        self.camera=max(0,min(leader.length-960,(rear+max(a.x for a in alive))/2-480))
         if all(getattr(a,'at_exit',False) and a.x>=a.EXIT for a in alive):
             if self.stage==2:
                 self.phase='won'
@@ -115,12 +131,12 @@ class RunGunRoom:
                 self.start_stage(self.stage+1)
 
     def snapshot(self):
-        players=[dict(slot=i,x=a.x,y=a.y,hp=a.hp,alive=a.state=='playing',
+        players=[dict(slot=slot,x=a.x,y=a.y,hp=a.hp,alive=a.state=='playing',
                       character=a.player.character,weapon=a.player.current_weapon,moving=abs(a.vx)>5,
                       cooldowns=a.cast_ready,aim=getattr(a,"aim",None),skill=a.player.animation_skill,cast=a.player.animation_skill_at,shot=a.player.last_shot_time,
                       facing=a.facing,crouching=getattr(a,'crouching',False),grounded=a.grounded,
                       radiation=a.radiation.snapshot())
-                 for i,a in enumerate(self.actors,1) if i not in self.departed]
+                 for slot,a in self._actors_by_slot.items() if slot not in self.departed]
         a=self.actors[0]
         bullets = [bullet for actor in self.actors for bullet in actor.bullets]
         # Keep the original snapshot rows readable by clients that are still open.

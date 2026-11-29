@@ -902,35 +902,39 @@ class DesktopGameTests(unittest.TestCase):
                 self.assertGreater(right, left)
 
     def test_desktop_entry_opens_home_then_campaign_with_one_player(self):
-        frames = []
+        from online.client.integrated import LAN
+        from online.client.native import NativeTransport
+
         selections = []
-        started_levels = []
+        played = []
+        homes = []
         draw = Game.draw
+        draw_home = LAN.draw_home
+
+        def record_home(client, game, events, window):
+            homes.append(game.state)
+            return draw_home(client, game, events, window)
+
         def record_frame(game, *args, **kwargs):
-            frames.append((game.state, len(game.players), game.desktop_controls))
             if game.state == GameState.DIFFICULTY_SELECT:
                 selections.append(game.selected_level)
-            elif game.state == GameState.PLAYING:
-                started_levels.append(game.current_level)
+            else:
+                self.assertEqual(game.state, GameState.PLAYING)
+                played.append((game.current_level, game.difficulty.name, len(game.players), game.desktop_controls))
             self.assertIsInstance(config.SCR, RenderSurface)
             return draw(game, *args, **kwargs)
 
-        events = [
-            [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, mod=0)],
-            [],
-            [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_2, mod=0)],
-            [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RIGHT, mod=0)],
-            [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_s, mod=0)],
-            [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, mod=0)],
-            [pygame.event.Event(pygame.QUIT)],
-        ]
+        keys = (pygame.K_RETURN, None, pygame.K_ESCAPE, pygame.K_1, pygame.K_RIGHT, pygame.K_s,
+                pygame.K_2, pygame.K_RETURN)
+        events = [[pygame.event.Event(pygame.KEYDOWN, key=key, mod=0)] if key else [] for key in keys]
+        events.append([pygame.event.Event(pygame.QUIT)])
         with patch.object(config, 'campaign_time_ms', None), \
+                patch.object(NativeTransport, 'start_host'), \
+                patch.object(LAN, 'draw_home', record_home), \
                 patch.object(Game, 'draw', record_frame), \
                 patch('pygame.event.get', side_effect=events):
             main()
 
-        self.assertEqual([frame[0] for frame in frames[:3]],
-                         [GameState.MENU, GameState.DIFFICULTY_SELECT, GameState.DIFFICULTY_SELECT])
-        self.assertEqual(selections, [1, 2, 5])
-        self.assertEqual(started_levels[0], 5)
-        self.assertEqual(frames[4], (GameState.PLAYING, 1, True))
+        self.assertEqual(homes, [GameState.MENU, GameState.MENU])
+        self.assertEqual(selections, [1, 2, 5, 5])
+        self.assertEqual(played, [(5, '中等', 1, True)])

@@ -1,5 +1,7 @@
 /* The game owns rendering and input. JavaScript owns browser network/storage APIs. */
 (() => {
+    // The installed app starts directly in single-player and serves its own assets.
+    if (window.Capacitor?.isNativePlatform?.()) return;
     const params = new URL(location.href).searchParams;
     const invite = params.get('room') || '';
     let resumeCode = '';
@@ -8,7 +10,7 @@
     const transport = window.ttgamesLAN = {
         address: location.origin, gameUrl: location.origin + '/', setupUrl: '',
         invite, resumeCode, requestedMode: !invite && !resumeCode && params.get('mode') === 'run_gun' ? 'run_gun' : '',
-        error: '', leaveResult: false,
+        error: '', leaveResult: false, joinResult: '',
         state: '', stateRevision: 0, slot: 0, ended: false, ready: false, createId: '', leaveId: '',
         lastSnapshotAt: null, maxSnapshotGap: 0,
         perf: new URL(location.href).searchParams.get('perf') === '1',
@@ -130,17 +132,22 @@
     };
     const join = document.createElement('dialog');
     join.id = 'ttgames-lan-join';
-    join.innerHTML = '<form method="dialog"><label for="ttgames-lan-address">房间码或邀请链接</label>' +
-        '<input id="ttgames-lan-address" autocomplete="off" required>' +
+    join.setAttribute('aria-labelledby', 'ttgames-lan-join-title');
+    join.innerHTML = '<form method="dialog"><h2 id="ttgames-lan-join-title">加入房间</h2>' +
+        '<label for="ttgames-lan-address">房间码或邀请链接</label>' +
+        '<input id="ttgames-lan-address" autocomplete="off" autocapitalize="off" spellcheck="false" ' +
+        'placeholder="输入四位房间码" maxlength="300" required>' +
         '<div><button value="cancel" formnovalidate>取消</button><button value="join">加入房间</button></div></form>';
     document.body.append(join);
     const field = join.querySelector('input');
-    for (const type of ['keydown', 'keypress', 'keyup']) field.addEventListener(type, event => event.stopPropagation());
+    for (const type of ['keydown', 'keypress', 'keyup']) join.addEventListener(type, event => event.stopPropagation());
     join.addEventListener('close', () => {
-        if (join.returnValue === 'join') transport.begin('join', field.value.trim());
+        transport.joinResult = join.returnValue === 'join' ? 'join' : 'cancel';
+        if (transport.joinResult === 'join') transport.begin('join', field.value.trim());
     });
     transport.promptJoin = () => {
         join.returnValue = '';
+        transport.joinResult = '';
         field.value = invite;
         join.showModal();
         field.focus();
