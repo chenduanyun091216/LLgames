@@ -4642,7 +4642,7 @@ class Game:
         self._draw_skill_flash()
         slow_until = max((player.snow_slow_until for player in self.players), default=0)
         if now >= slow_until:
-            ZongBoss.draw_snow(config.SCR, freeze_until, visual_scale=self._combat_zoom())
+            ZongBoss.draw_snow(config.SCR, freeze_until)
         wave_anchor = self.radiation_wave[:2] if self.radiation_wave else (0, 0)
         draw_air_wave(self._combat_surface(wave_anchor), self.radiation_wave, now)
         self._draw_hud()
@@ -4680,8 +4680,7 @@ class Game:
             self._draw_player_label(player, f'P{i}')
         self._draw_water_heal_effects()
         ZongBoss.draw_snow(config.SCR, slow_until, self.font_small,
-                           50 if self.infinite_mode else (15, 20, 25)[self._campaign_tier()],
-                           visual_scale=self._combat_zoom())
+                           50 if self.infinite_mode else (15, 20, 25)[self._campaign_tier()])
         self._draw_level_title()
         self._draw_gift_lightning_icon()
         self._draw_rage_banner()

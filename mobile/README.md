@@ -5,7 +5,7 @@ Capacitor 将主 Web 游戏资产复制进同一个 iOS 应用。安装版直接
 在已装好项目 Python 依赖、Node.js 22 或更高版本和 Xcode 26 的 Mac 上，从仓库根目录执行以下命令。
 
 ```sh
-python run_web.py --build-only
+python -m web.run_web --build-only
 npm --prefix mobile ci
 npm --prefix mobile run sync:ios
 

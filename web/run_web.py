@@ -343,7 +343,8 @@ def serve_lan_site(host, port, setup_port, tls, setup_certificate, cert):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='构建并通过局域网 HTTPS 提供 TTgames 手机网页版本')
+    parser = argparse.ArgumentParser(prog='python -m web.run_web',
+                                     description='构建并通过局域网 HTTPS 提供 TTgames 手机网页版本')
     parser.add_argument('--host', default='0.0.0.0')
     parser.add_argument('--port', type=int, default=GAME_PORT)
     parser.add_argument('--build-only', action='store_true')

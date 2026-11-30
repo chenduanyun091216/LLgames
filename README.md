@@ -22,9 +22,9 @@ python -m pip install -r requirements.txt
 
 | 用途 | 从项目根目录运行 |
 | --- | --- |
-| 原生 PC | `python run_pc.py` |
-| 本机主 Web | `python run_web.py --http --host 127.0.0.1`，打开 `http://localhost:8001/` |
-| 仅构建主 Web | `python run_web.py --build-only`，输出为 `build/web-offline/` |
+| 原生 PC | `python run.py` |
+| 本机主 Web | `python -m web.run_web --http --host 127.0.0.1`，打开 `http://localhost:8001/` |
+| 仅构建主 Web | `python -m web.run_web --build-only`，输出为 `build/web-offline/` |
 | iPhone / iPad | [构建离线单人版](mobile/README.md) |
 | 独立战役预览 | 先运行 `python -m online.tools.build_web`，再运行 `python -m online.server --http --host 127.0.0.1`。打开 `http://127.0.0.1:8765/` |
 
@@ -80,10 +80,10 @@ python -m pip install -r requirements.txt
 
 ### 手机 HTTPS
 
-先用 `python run_web.py --build-only` 构建主 Web。PC 首页建房会使用已有网页包与 HTTPS 房间服务。已有可信 PEM 证书时，也可直接启动服务。
+先用 `python -m web.run_web --build-only` 构建主 Web。PC 首页建房会使用已有网页包与 HTTPS 房间服务。已有可信 PEM 证书时，也可直接启动服务。
 
 ```sh
-python run_web.py --cert /path/to/cert.pem --key /path/to/key.pem --setup-ca /path/to/rootCA.pem
+python -m web.run_web --cert /path/to/cert.pem --key /path/to/key.pem --setup-ca /path/to/rootCA.pem
 ```
 
 若需要新建局域网证书，可用 mkcert。将命令中的 `192.168.1.23` 换成房主电脑当下的 Wi‑Fi IP。
@@ -94,7 +94,7 @@ brew install mkcert
 mkdir -p .web-build/tls
 CAROOT="$PWD/.web-build/tls" mkcert -install
 CAROOT="$PWD/.web-build/tls" mkcert -cert-file .web-build/tls/cert.pem -key-file .web-build/tls/key.pem localhost 127.0.0.1 192.168.1.23
-python run_web.py
+python -m web.run_web
 ```
 
 ```powershell
@@ -105,7 +105,7 @@ New-Item -ItemType Directory -Force -Path .web-build\tls | Out-Null
 $env:CAROOT = (Resolve-Path .web-build\tls).Path
 mkcert -install
 mkcert -cert-file .web-build\tls\cert.pem -key-file .web-build\tls\key.pem localhost 127.0.0.1 192.168.1.23
-python run_web.py
+python -m web.run_web
 ```
 
 Windows 可用 `ipconfig` 查看 IPv4。若终端找不到 mkcert，使用 WinGet 安装位置中的 `mkcert.exe`，或从官方发布页下载。IP 变化后，用同一 CA 为新 IP 签发证书。 [mkcert 发布页](https://github.com/FiloSottile/mkcert/releases)

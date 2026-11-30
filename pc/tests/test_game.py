@@ -12,7 +12,7 @@ from game_core import config
 from game_core.entities import BossProjectile, Bullet, Enemy
 from game_core.game import Game, GameState
 from game_core.render import RenderSurface
-from run_pc import main
+from run import main
 
 
 class DesktopGameTests(unittest.TestCase):

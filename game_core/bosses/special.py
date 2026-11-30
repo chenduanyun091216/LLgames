@@ -3,7 +3,7 @@ import math
 from functools import lru_cache, partial
 import random
 import pygame
-from ..render import Draw, RenderSurface, blit_effect, effect_layer, scaled_surface
+from ..render import Draw, RenderSurface, blit_effect, effect_layer
 
 from .. import animation, config
 from ..asset_loader import image_asset, scale_surface_cached
@@ -718,21 +718,16 @@ def _zong_crescent_flash(image):
 
 @lru_cache(maxsize=8)
 def _snowflake(radius, branched):
-    half = 9 if branched else radius
+    half = 11 if branched else radius
     flake = pygame.Surface((half * 2 + 1, half * 2 + 1), pygame.SRCALPHA)
-    pygame.draw.circle(flake, (225, 250, 255, 180), (half, half), radius)
-    if branched:
-        for dx, dy in ((8, 0), (4, 7), (-4, 7)):
-            pygame.draw.line(flake, (235, 255, 255, 190),
-                             (half - dx, half - dy), (half + dx, half + dy), 2)
+    color = (235, 251, 255, 230)
+    if not branched:
+        pygame.draw.circle(flake, color, (half, half), radius)
+        return flake
+    for dx, dy in ((10, 0), (5, 9), (-5, 9)):
+        pygame.draw.line(flake, color, (half - dx, half - dy), (half + dx, half + dy), 2)
+    pygame.draw.circle(flake, (255, 255, 255, 245), (half, half), 3)
     return flake
-
-
-@lru_cache(maxsize=8)
-def _snow_edge(size):
-    edge = pygame.Surface(size, pygame.SRCALPHA)
-    edge.fill((170, 230, 255, 95))
-    return edge
 
 
 class ZongBoss(Boss):
@@ -1002,30 +997,20 @@ class ZongBoss(Boss):
         blit_effect(surf, halo, (int(x - 150), int(cy - 150)))
 
     @staticmethod
-    def draw_snow(surf, until, font=None, reduction=50, *, visual_scale=1):
+    def draw_snow(surf, until, font=None, reduction=50):
         now = config.game_ticks()
         if now >= until:
             return
         width, height = surf.get_size()
         blit = partial(surf.blit, static=True) if isinstance(surf, RenderSurface) else surf.blit
-        for i in range(96):
-            flake = _snowflake(2 + i % 4, i % 5 == 0)
+        for i in range(120):
+            flake = _snowflake(3 + i % 4, i % 5 == 0)
             half = flake.get_width() // 2
             x = (i * 137 + int(now * 0.023 * (1 + i % 3))) % width
             y = (i * 83 + int(now * 0.055 * (1 + i % 4))) % height
             position = (max(0, min(width - flake.get_width(), x - half)),
                         max(0, min(height - flake.get_height(), y - half)))
-            if visual_scale == 1:
-                blit(flake, position)
-            else:
-                scaled_surface(surf, (x, y), visual_scale).blit(flake, position, static=True)
-        # Separate edges keep the transparent interior out of the compositor.
-        horizontal = _snow_edge((width, 5))
-        vertical = _snow_edge((5, height - 10))
-        blit(horizontal, (0, 0))
-        blit(horizontal, (0, height - 5))
-        blit(vertical, (0, 5))
-        blit(vertical, (width - 5, 5))
+            blit(flake, position)
         if font is None:
             return
         message = '极寒暴雪 · 移速与射速减半' if reduction == 50 else f'极寒暴雪 · 移速与射速降低 {reduction}%'
