@@ -118,6 +118,32 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.host.room.game.current_level, 11)
         self.assertEqual(self.host.room.snapshot()['start_level'], 11)
 
+    async def test_all_seats_receive_the_party_enemy_and_boss_health(self):
+        for count, enemy_hp, boss_hp in ((2, 4.5, 36), (3, 6, 48), (4, 7.5, 60)):
+            with self.subTest(count=count):
+                info = await self.prepare()
+                room = self.host.room
+                try:
+                    players = [await self.join(info, host=True)]
+                    for _ in range(count - 1):
+                        players.append(await self.join(info))
+                    await self.start('campaign', players=players)
+                    room.game.spawn_enemy()
+                    room.game._trigger_boss()
+                    for ws, _ in players:
+                        async with asyncio.timeout(3):
+                            while True:
+                                world = (await ws.receive_json()).get('world', {})
+                                if world.get('boss'):
+                                    break
+                        objects = {obj['id']: obj['fields'] for obj in world['objects']}
+                        enemy = objects[world['collections']['enemies'][0]]
+                        boss = objects[world['boss']]
+                        self.assertEqual((enemy['max_hp'], boss['hp'], boss['max_hp']),
+                                         (enemy_hp, boss_hp, boss_hp))
+                finally:
+                    await self.host.dispose(room)
+
     async def test_four_player_room_requires_a_ready_host_and_every_ready_guest(self):
         info = await self.prepare()
         owner, _ = await self.join(info, host=True)

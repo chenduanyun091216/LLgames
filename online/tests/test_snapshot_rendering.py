@@ -348,7 +348,7 @@ class SnapshotTests(unittest.TestCase):
             self.assertEqual(p.view.boss.body_hp[0],hp)
 
     def test_orochi_every_skill_clone_head_regrowth_and_death(self):
-        g=self.campaign_boss(12);p=Presentation(pygame.Surface((960,720)))
+        g=self.campaign_boss(10);p=Presentation(pygame.Surface((960,720)))
         boss=g.boss
         for skill in (*boss.SKILLS,'storm'):
             boss._start_skill(skill,100)
@@ -380,7 +380,7 @@ class SnapshotTests(unittest.TestCase):
 
     def test_orochi_side_head_and_orbs_round_trip(self):
         self.addCleanup(setattr, config, 'campaign_time_ms', config.campaign_time_ms)
-        g = self.campaign_boss(12)
+        g = self.campaign_boss(10)
         p = Presentation(pygame.Surface((960, 720)))
         boss = g.boss
         config.campaign_time_ms = boss.side_head_at

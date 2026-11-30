@@ -44,6 +44,7 @@ class WebServerTests(unittest.TestCase):
                     self.assertIn('id="ttgames-version" hidden>Web 20261122173700</small>', html)
                     self.assertIn('id="ttgames-startup-art"', html)
                     self.assertEqual((output / 'play.html').read_text(encoding='utf-8'), html)
+                    self.assertEqual((output / 'latest.html').read_text(encoding='utf-8'), html)
                     worker = (output / 'sw.js').read_text(encoding='utf-8')
                     startup = sorted(path.name for path in output.glob('startup-*.jpg'))
                     self.assertEqual(len(startup), 2)

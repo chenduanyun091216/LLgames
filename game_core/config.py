@@ -179,8 +179,8 @@ CHARACTER_FIELD_CHANCE = 0.25
 CHARACTER_FIELDS = {
     'ice': {'name': '冰冻结界', 'duration_ms': (1000, 2000, 3000),
             'detail': '冻结全场敌人（含首领），期间受到的伤害 +50%', 'damage': 1.5},
-    'water': {'name': '迅猛结界', 'duration_ms': (4000, 6000, 8000), 'detail': '全队射速 +50%，移速 +30%',
-              'fire_rate': 1.5, 'move_speed': 1.3},
+    'water': {'name': '迅猛结界', 'duration_ms': (4000, 6000, 8000), 'detail': '全队移速 +25%',
+              'move_speed': 1.25},
     'fire': {'name': '火甲结界', 'duration_ms': (10000, 10000, 10000),
              'detail': '每人抵挡 2/3/4 次伤害', 'hits': (2, 3, 4)},
     'radiation': {'name': '强化结界', 'duration_ms': (5000, 7000, 9000),
@@ -411,13 +411,17 @@ LEVEL_CONFIGS = [
      'enemy_pool': ['lobster', 'goldfish', 'octopus', 'shark'] + NEW_ENEMY_KEYS + SPECIAL_ENEMY_KEYS},
     {'level': 9, 'title': '机房重地', 'kills_needed': 32, 'boss_idx': 8, 'gold_reward': 34,
      'enemy_pool': FACTORY_ENEMY_KEYS},
-    {'level': 10, 'title': '远古神庙', 'kills_needed': 34, 'boss_idx': 9, 'gold_reward': 38,
+    {'level': 10, 'title': '远古神庙', 'kills_needed': 34, 'boss_idx': 11, 'gold_reward': 38,
      'enemy_pool': TEMPLE_ENEMY_KEYS},
     {'level': 11, 'title': '沉骨海沟', 'kills_needed': 32, 'boss_idx': 10, 'gold_reward': 40,
      'enemy_pool': TRENCH_ENEMY_KEYS},
-    {'level': 12, 'title': '大蛇之巢', 'kills_needed': 0, 'boss_idx': 11, 'gold_reward': 0,
-     'enemy_pool': [], 'boss_on_start': True},
+    {'level': 12, 'title': '巨鲸之渊', 'kills_needed': 0, 'boss_idx': 9, 'gold_reward': 0,
+     'enemy_pool': [], 'boss_on_start': True, 'boss_art': 'ui/leviathan.png'},
 ]
+
+
+def coop_enemy_hp_multiplier(player_count):
+    return 1 + (player_count - 1) * 0.5
 
 
 def wave_enemy_hp(definition):
@@ -522,18 +526,17 @@ SKILL_DAMAGE = {'grenade': 3.5, 'grenade_boss': 3.0, 'fireball': 1.75, 'fire_roc
 CAMPAIGN_CAST_DAMAGE_CAP = {'fireball': 4.5, 'ice_ball': 2.5}
 WEAPON_UPGRADE_LIMIT = 3
 RIFLE_DAMAGE_PER_LEVEL = 0.10
-RIFLE_SPEED_PER_LEVEL = 0.15
+RIFLE_SPEED_PER_LEVEL = 0.10
 RIFLE_RED_CHANCES = (0.08, 0.11, 0.14)
 RIFLE_BLAST_RADIUS = 100
 SHOTGUN_DAMAGE_PER_LEVEL = 0.36
 SHOTGUN_EXTRA_CHANCES = (0.18, 0.24, 0.30)
 SHOTGUN_MAX_CENTER_DAMAGE_SHARE = 0.60
 SNIPER_DAMAGE_PER_LEVEL = 0.70
-SNIPER_SPEED_PER_LEVEL = 0.10
 SNIPER_MISSILE_INTERVAL = 4
 SNIPER_HASTE_CHANCES = (0.22, 0.28, 0.34)
 SNIPER_HASTE_MS = 3000
-SNIPER_HASTE_SPEED = 1.5
+SNIPER_HASTE_BONUS = 0.20
 SNIPER_MISSILE_DAMAGE = (4.0, 4.8, 5.55)
 SNIPER_MISSILE_RADIUS = 64
 SNIPER_RETURN_DAMAGE_MULT = 0.05
@@ -548,26 +551,26 @@ WEAPON_UPGRADE_DESCRIPTIONS = {
         '各级四发散射概率 ' + '/'.join(f'{chance:.0%}' for chance in SHOTGUN_EXTRA_CHANCES),
     ),
     'sniper': (
-        f'每级普弹伤害 +{SNIPER_DAMAGE_PER_LEVEL:g}、射速 +{SNIPER_SPEED_PER_LEVEL:.0%}',
+        f'每级普弹伤害 +{SNIPER_DAMAGE_PER_LEVEL:g}',
         f'每 {SNIPER_MISSILE_INTERVAL} 发一枚追踪导弹，分裂导弹回中原目标时伤害较低',
         '导弹基础伤害 ' + '/'.join(f'{damage:g}' for damage in SNIPER_MISSILE_DAMAGE),
-        f'发射导弹时可使射速 +{SNIPER_HASTE_SPEED - 1:.0%}，持续 {SNIPER_HASTE_MS / 1000:g} 秒',
+        f'发射导弹时可使射速 +{SNIPER_HASTE_BONUS:.0%}，持续 {SNIPER_HASTE_MS / 1000:g} 秒',
         '射速加成概率 ' + '/'.join(f'{chance:.0%}' for chance in SNIPER_HASTE_CHANCES),
     ),
 }
 
-# 无限模式首轮首领参数，按 BOSS_DEFS 顺序排列。
+# 无限模式首轮首领参数，按关卡顺序排列。巨鲸的数值包含四次鲸腹战。
 INFINITE_BOSS_HP = (40, 58, 90, 122, 156, 204, 237, 268, 358, 408, 455, 489)
 INFINITE_BOSS_ATTACK_MS = (4200, 3975, 3775, 3600, 3510, 3460, 3400, 3340, 3275, 3200, 3040, 2700)
 # 补偿首领体型、可持续命中的时间与回轮招式的差异。
 INFINITE_BOSS_DAMAGE_TAKEN = {
-    'boss_zongzong': .96, 'boss_mecha_lizard': .79, 'boss_ancient_whale': .81,
+    'boss_zongzong': .96, 'boss_mecha_lizard': .79,
     'boss_shieldfish': .93, 'boss_orochi': .95,
 }
 INFINITE_RETURN_BOSS_DAMAGE_TAKEN = {
     'boss_lobster': .80, 'boss_crab': .75, 'boss_octopus': .84, 'boss_shark': .82,
     'boss_dragon': .86, 'boss': .91, 'boss_niu': .89, 'boss_zongzong': .93,
-    'boss_mecha_lizard': .75, 'boss_ancient_whale': .79, 'boss_shieldfish': .84, 'boss_orochi': .90,
+    'boss_mecha_lizard': .75, 'boss_shieldfish': .84, 'boss_orochi': .90,
 }
 INFINITE_LATE_BOSS_DAMAGE_TAKEN = {'boss_lobster': .84, 'boss_crab': .78}
 INFINITE_BOSS_AIMED_FANS = {
@@ -577,8 +580,8 @@ INFINITE_BOSS_AIMED_FANS = {
     'boss_dragon': (5.1, (-22, 0, 22)),
     'boss_niu': (4.8, (-19, 0, 19)),
 }
-INFINITE_REINFORCEMENT_MS = (5400, 5110, 4700, 4450, 4200, 4200, 4225, 4325, 4750, 4875, 0, 0)
-INFINITE_REINFORCEMENT_CAP = (1, 1, 1, 2, 2, 2, 2, 2, 1, 1, 0, 0)
+INFINITE_REINFORCEMENT_MS = (5400, 5110, 4700, 4450, 4200, 4200, 4225, 4325, 4750, 0, 0, 0)
+INFINITE_REINFORCEMENT_CAP = (1, 1, 1, 2, 2, 2, 2, 2, 1, 0, 0, 0)
 INFINITE_PROGRESSION = {
     'boss_hp_repeat_bonus': 40,
     'boss_hp_per_chapter': 24,

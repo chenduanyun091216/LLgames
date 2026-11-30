@@ -387,6 +387,10 @@ class DesktopGameTests(unittest.TestCase):
                         game.update()
                 self.assertEqual(game.state, GameState.BOSS_FIGHT if boss_on_start else GameState.PLAYING)
                 self.assertIsNotNone(frame)
+                if level == 12:
+                    self.assertEqual(frame.get_size(), size)
+                    self.assertIs(game.scrolling_background(size), frame)
+                    continue
                 self.assertEqual(frame.get_offset()[1], start.get_offset()[1])
                 update = '_update_boss_fight' if boss_on_start else '_update_playing'
                 with patch.object(game, update):

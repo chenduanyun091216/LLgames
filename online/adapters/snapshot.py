@@ -4,6 +4,7 @@ import weakref
 import pygame
 from game_core import config, entities as E
 from game_core.bosses.skills import BossSignature
+from game_core.bosses.leviathan import LeviathanBoss
 from game_core.bosses import abyss as A, trench as T
 from game_core.bosses import special as S, orochi as O
 
@@ -55,6 +56,7 @@ SCHEMA['OrochiFireball'] = SCHEMA['BossProjectile'] + ['color']
 SCHEMA['OrochiSideOrb'] = SCHEMA['BossProjectile'] + ['ice']
 SCHEMA['MechaLizardBoss'] = SCHEMA['Boss'] + 'skill_index current_skill skill_started_at self_telegraphed'.split()
 SCHEMA['AncientWhaleBoss'] = SCHEMA['MechaLizardBoss'] + ['suction_start_hp', 'swim_direction', 'swim_turn_at']
+SCHEMA['LeviathanBoss'] = SCHEMA['AncientWhaleBoss'] + 'phase phase_at gate deadline overdue'.split()
 SCHEMA['ShieldfishBoss'] = SCHEMA['MechaLizardBoss'] + 'skill_end_at recovery_at motion_start motion_end'.split()
 SCHEMA['TrenchSpire'] = SCHEMA['BossProjectile'] + 'width height warning_ms'.split()
 SCHEMA['AbyssProjectile'] = SCHEMA['BossProjectile'] + list(A.ABYSS_PROJECTILE_FIELDS) + ['missile_trail']
@@ -66,14 +68,15 @@ CLASSES = {name: getattr(E, name) for name in (
 CLASSES.update({name: getattr(S, name) for name in (
     'NiuBoss ZongBoss ReturningAxe CrescentWave ZongBomb ZongFireball ZongReflectBullet NiuFanBullet NiuShieldShard').split()})
 CLASSES.update({name: getattr(A, name) for name in ('MechaLizardBoss', 'AncientWhaleBoss', 'AbyssProjectile')})
-CLASSES.update(ShieldfishBoss=T.ShieldfishBoss, TrenchSpire=T.TrenchSpire, TrenchBolt=T.TrenchBolt)
+CLASSES.update(LeviathanBoss=LeviathanBoss, ShieldfishBoss=T.ShieldfishBoss, TrenchSpire=T.TrenchSpire, TrenchBolt=T.TrenchBolt)
 CLASSES.update(BossSignature=BossSignature, OrochiBoss=O.OrochiBoss, OrochiFireball=O.OrochiFireball)
 CLASSES['OrochiSideOrb'] = O.OrochiSideOrb
 COLLECTIONS = 'enemies bullets coins gift_boxes gift_boats particles explosions fire_walls ice_floors skill_projectiles magnetic_storms radiation_lasers lightnings dart_shields boss_projectiles warned_boss_shots enemy_projectiles'.split()
 GAME_FIELDS = 'trench_cannon_at trench_cannon_side background_scroll_ticks bg_transition_until current_level chapter infinite_mode infinite_background_level player_invincible_until level_title_until level_transition_end level_fade_in_until rage_banner_until gift_lightning_icon_until gift_lightning_remaining gift_fire_until gift_ice_until player_hp max_player_hp score infinite_deaths infinite_start_time infinite_music_variant infinite_boss_index victory_end campaign_elapsed_ms campaign_start_level campaign_bosses_defeated campaign_enemies_defeated campaign_deaths campaign_restarts revive_count kill_count level_kills leak_count lives warned_boss_shots_at laser_impacts water_heal_effects muzzle_flashes skill_flash'.split()
-GAME_FIELDS += ['enemy_freeze_until', 'ice_field_slot', 'radiation_wave']
+GAME_FIELDS += ['enemy_freeze_until', 'ice_field_slot', 'radiation_wave', 'finale_whale']
 DATA_KEYS = set('x y vx vy life max_life color size start text until at kind key name is_large zongzong gold base_speed health_mult sprite_asset sprite_key enemy_key base_hp fixed_hp speed attack_interval projectile_count homing_chance laser_chance campaign_tier campaign_level warning duration h w radius released burst_at target_x target_y'.split()) | set(config.WEAPON_DEFS) | set(config.CHARACTER_DEFS) | set('fisher_grenade ice_balls water_heal lightning skill1 skill2 radiation_laser dart_shield fireball fire_wall ice_ball ice_floor magnetic_storm lightning_chain water_boost water_haste'.split())
 DEFINITION_KEYS = 'campaign_hp key name is_large zongzong gold base_speed health_mult sprite_asset sprite_key enemy_key base_hp fixed_hp speed attack_interval projectile_count homing_chance laser_chance campaign_tier campaign_level size damage_cap final_boss easy_campaign laser_offsets shield_thresholds laser_interval_mult head_health_cap'.split()
+DEFINITION_KEYS += ['encounter_hp', 'whale_trial']
 
 DEFINITION_KEYS.extend(('resistance_tier', 'suction_interrupt_hp'))
 DATA_KEYS.update(DEFINITION_KEYS)

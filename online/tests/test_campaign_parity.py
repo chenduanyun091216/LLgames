@@ -59,7 +59,8 @@ class CampaignParityTests(unittest.TestCase):
                             for game in (single, online):
                                 random.seed(334)
                                 game._spawn_campaign_enemy()
-                            for attr in ('w', 'h', 'max_hp', 'speed', 'attack_interval', 'x', 'y'):
+                            self.assertEqual(online.enemies[-1].max_hp, single.enemies[-1].max_hp * 1.5)
+                            for attr in ('w', 'h', 'speed', 'attack_interval', 'x', 'y'):
                                 self.assertEqual(getattr(single.enemies[-1], attr),
                                                  getattr(online.enemies[-1], attr))
                         for game in (single, online):
@@ -67,8 +68,13 @@ class CampaignParityTests(unittest.TestCase):
                             if not game.boss:
                                 game._trigger_boss()
                         self.assertIs(type(single.boss), type(online.boss))
-                        self.assertEqual(single.boss.bdef, online.boss.bdef)
-                        for attr in ('hp', 'max_hp', 'speed', 'attack_interval', 'projectile_count', 'w', 'h', 'size_scale'):
+                        expected_def = {**single.boss.bdef, 'fixed_hp': single.boss.max_hp * 1.5}
+                        if single.finale_whale:
+                            expected_def['health_mult'] = 1.5
+                        self.assertEqual(online.boss.bdef, expected_def)
+                        self.assertEqual(online.boss.max_hp, single.boss.max_hp * 1.5)
+                        self.assertEqual(online.boss.hp, single.boss.hp * 1.5)
+                        for attr in ('speed', 'attack_interval', 'projectile_count', 'w', 'h', 'size_scale'):
                             self.assertEqual(getattr(single.boss, attr), getattr(online.boss, attr))
                         raw = json.dumps(online.snapshot(), allow_nan=False)
                         for slot in (1, 2):
@@ -77,6 +83,37 @@ class CampaignParityTests(unittest.TestCase):
                             self.assertEqual(view.view.boss.bdef, json.loads(json.dumps(online.boss.bdef)))
                             self.assertEqual(view.view.boss.hp, online.boss.hp)
                             self.assertEqual(view.view.player.rect().size, single.player.rect().size)
+
+    def test_enemy_and_boss_health_scales_with_starting_slots(self):
+        self.addCleanup(random.setstate, random.getstate())
+        for mode in ('campaign', 'infinite'):
+            for slots, factor in (((1,), 1), ((1, 4), 1.5), ((1, 2, 4), 2), ((1, 2, 3, 4), 2.5)):
+                with self.subTest(mode=mode, slots=slots):
+                    room = OnlineGame('medium', mode=mode, player_slots=slots)
+                    solo = Game()
+                    if mode == 'infinite':
+                        solo._begin_infinite_run()
+                    else:
+                        solo._start_game('medium')
+                    if len(slots) > 1:
+                        room.players_by_slot[slots[-1]].alive = False
+                    for game in (solo, room):
+                        random.seed(67)
+                        game.spawn_enemy()
+                        if mode == 'infinite':
+                            game._trigger_infinite_boss()
+                        else:
+                            game._trigger_boss()
+                    enemy = room.enemies[0]
+                    expected = solo.enemies[0].max_hp * factor
+                    self.assertEqual(enemy.edef['key'], solo.enemies[0].edef['key'])
+                    self.assertEqual(enemy.max_hp, expected)
+                    self.assertEqual((room.boss.hp, room.boss.max_hp), (solo.boss.hp * factor,) * 2)
+                    enemy.y = enemy.ENTRY_END_Y
+                    enemy.hit_by('pistol', expected - 1)
+                    self.assertFalse(enemy.is_killed('pistol'))
+                    enemy.hit_by('pistol', 1)
+                    self.assertTrue(enemy.is_killed('pistol'))
 
     def test_final_stage_starts_boss_after_card_and_new_stages_have_waves(self):
         game = OnlineGame()
@@ -93,11 +130,11 @@ class CampaignParityTests(unittest.TestCase):
         self.assertIsNone(game.boss)
         game.step()
         self.assertEqual(game.state, GameState.BOSS_FIGHT)
-        self.assertEqual(game.boss.bdef['key'], 'boss_orochi')
+        self.assertEqual(game.boss.bdef['key'], 'boss_ancient_whale')
         self.assertEqual(game.snapshot()['total_levels'], 12)
 
     def test_clients_never_run_combat(self):
-        for level in (9, 10):
+        for level in (9, 12):
             game = OnlineGame()
             game._start_level(level)
             game._trigger_boss()
@@ -140,7 +177,7 @@ class CampaignParityTests(unittest.TestCase):
         from game_core.bosses.abyss import AbyssProjectile
         for orientation, size in WORLD_SIZES.items():
             for difficulty in ('easy', 'medium', 'hard'):
-                for level in (9, 10):
+                for level in (9, 12):
                     game = OnlineGame(difficulty, orientation=orientation)
                     game._start_level(level)
                     game._trigger_boss()
@@ -187,56 +224,65 @@ class CampaignParityTests(unittest.TestCase):
                                                      pygame.image.tostring(b, 'RGBA'))
                                 view.draw()
 
-    def test_whale_suction_auto_revives_players_at_bottom_after_animation(self):
-        game = OnlineGame('medium')
-        game._start_level(10)
-        game._trigger_boss()
-        game.boss._pending_attack_skill = 'whale_suction'
-        game.boss.attack(1000, game.player.x)
-        game.lives = 2
-        for player in game.players:
-            player.invincible_until = 9000
-        self.assertFalse(game._update_whale_suction(5999))
-        self.assertTrue(game._update_whale_suction(6000))
-        self.assertEqual(len(game.players), 2)
-        self.assertTrue(game._update_whale_suction(6699))
-        self.assertEqual(len(game.players), 2)
-        self.assertTrue(game.boss.swallowing)
-        config.campaign_time_ms = 6350
-        view = Presentation(pygame.Surface(game.world_size))
-        view.apply(json.loads(json.dumps(game.snapshot(), allow_nan=False)), 1)
-        self.assertTrue(view.view.boss.swallowing)
-        view.draw()
-        game.tick = 401
-        game.step()
-        self.assertEqual(game.lives, 0)
-        self.assertFalse(game.players)
-        for _ in range(179):
-            game.step()
-        self.assertFalse(game.players)
-        game.step()
-        self.assertEqual(len(game.players), 2)
-        for player in game.players:
-            self.assertEqual(player.hp, player.max_hp)
-            self.assertEqual(player.y, config.GAME_AREA_BOTTOM - 14)
+    def test_forced_swallow_preserves_the_whole_team_even_without_lives(self):
+        for size in (2, 4):
+            game = OnlineGame('medium', start_level=12, player_slots=tuple(range(1, size + 1)))
+            game._trigger_boss()
+            game.lives = game.player.gold = 0
+            whale = game.boss
+            whale.hit_by('sniper', whale.max_hp * 2)
+            for p in game.players:
+                p.current_weapon = 'rifle'
+                p.skill_cooldowns['fire_wall'] = 6000 + p.slot
+            members = [(p.slot, p.hp, p.current_weapon, p.skill_cooldowns.copy()) for p in game.players]
+            for _ in range(96):
+                game.step()
+            self.assertEqual(whale.phase, 'inside')
+            self.assertEqual([(p.slot, p.hp, p.current_weapon, p.skill_cooldowns) for p in game.players], members)
+            self.assertFalse(game.continuing)
+            self.assertEqual((game.lives, game.player.gold), (0, 0))
+            packet = json.loads(json.dumps(game.snapshot(), allow_nan=False))
+            for slot in (1, size):
+                client = Presentation(pygame.Surface(game.world_size))
+                client.apply(packet, slot)
+                remote = client.view.finale_whale
+                self.assertEqual((remote.phase, remote.deadline), ('inside', whale.deadline))
+                self.assertEqual(client.view.boss.bdef, json.loads(json.dumps(game.boss.bdef)))
+                client.draw()
+            counter = whale.deadline - config.game_ticks()
+            self.assertIsNone(game.action(1, 'shop_open'))
+            for _ in range(12):
+                game.step()
+            self.assertEqual(whale.deadline - config.game_ticks(), counter)
+            self.assertIsNone(game.action(1, 'shop_close'))
 
-    def test_whale_suction_only_revives_when_resources_are_available(self):
-        game = OnlineGame('medium')
-        game._start_level(10)
+    def test_whale_trial_clock_only_stops_after_the_last_teammate_falls(self):
+        game = OnlineGame('easy', start_level=12)
         game._trigger_boss()
-        game.lives = 1
-        game.player.gold = 0
-        game.boss._pending_attack_skill = 'whale_suction'
-        game.boss.attack(1000, game.player.x)
-        game._update_whale_suction(6000)
-        game.tick = 401
-        game.step()
-        self.assertFalse(game.players)
-        for _ in range(180):
+        whale = game.boss
+        whale.hit_by('sniper', whale.max_hp)
+        for _ in range(95):
             game.step()
-        self.assertEqual(len(game.players), 1)
-        self.assertEqual(game.lives, 0)
-        self.assertEqual(game.players[0].y, config.GAME_AREA_BOTTOM - 14)
+        self.assertEqual(whale.phase, 'inside')
+        deadline = whale.deadline
+        first, second = game.players
+        with game._for_player(first):
+            game._damage_player(config.game_ticks(), first.hp, '鲸腹')
+        before = game.tick
+        for _ in range(6):
+            game.step()
+        self.assertEqual(game.tick, before + 6)
+        with game._for_player(second):
+            game._damage_player(config.game_ticks(), second.hp, '鲸腹')
+        before = game.tick
+        for _ in range(game.continuing[first.slot] - 1):
+            game.step()
+        self.assertEqual(game.tick, before)
+        self.assertEqual(game.pause_reason, 'revive')
+        game.step()
+        self.assertTrue(first.alive)
+        self.assertFalse(second.alive)
+        self.assertEqual((game.tick, whale.deadline, whale.phase), (before + 1, deadline, 'inside'))
 
     def test_new_projectile_damage_matches_single_and_hits_each_player_once(self):
         from game_core.bosses.abyss import AbyssProjectile, EFFECT_ASSETS, RAIL_EXTEND_MS, RINGS, LANES

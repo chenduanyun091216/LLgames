@@ -187,7 +187,7 @@ class InterpolationTests(unittest.TestCase):
         host.level_title_until = host.level_fade_in_until = 0
         for player in host.all_players:
             player.x, player.y = 450, 500
-            player.water_boost_until = player.water_haste_until = config.game_ticks() + 4000
+            player.water_boost_until = config.game_ticks() + 4000
         state = dict(host.snapshot(), match_id='buffs', mode='campaign')
         viewport = (844, 390)
         client = LAN(SimpleNamespace(slot=1, error='', send=lambda message: None))
@@ -201,8 +201,8 @@ class InterpolationTests(unittest.TestCase):
                 with patch('game_core.background.draw_scrolling_background_art', return_value=False) as blend:
                     client.battle(game, state, [], False, None, window)
                     self.assertEqual(blend.called, quality == 2)
-                buffs = [label for label in client.ui_labels if label[0].startswith(('水增益', '水急速'))]
-                self.assertEqual(len(buffs), 4)
+                buffs = [label for label in client.ui_labels if label[0].startswith('水增益')]
+                self.assertEqual(len(buffs), 2)
                 self.assertTrue(any(label[0].startswith('FPS ') for label in client.ui_labels))
                 self.assertTrue(any(label[0].startswith('第 1 关') for label in client.ui_labels))
                 rectangles = []

@@ -197,8 +197,8 @@ def image_asset(name, size=None):
     return scale_surface_cached(surf, size) if size else surf
 
 
-def cover_image_asset(name, size, *, panorama=False, variant=None):
-    """Scale/crop a large source to a target view without retaining its full-size copy."""
+def load_background_source(name, variant=None):
+    """Decode a background in the requested pack without retaining the full-size original."""
     if os.environ.get('TTGAMES_DISABLE_IMAGE_ASSETS') == '1':
         return None
     path = _image_path(ASSET_DIR, name, image_variant() if variant is None else variant)
@@ -208,8 +208,15 @@ def cover_image_asset(name, size, *, panorama=False, variant=None):
         source = pygame.image.load(path)
     except (pygame.error, FileNotFoundError):
         return None
-    opaque = path.endswith('.jpg')
-    source = source.convert() if opaque else source.convert_alpha()
+    return source.convert_alpha() if source.get_masks()[3] or source.get_colorkey() else source.convert()
+
+
+def cover_image_asset(name, size, *, panorama=False, variant=None, focus_x=.5):
+    """Scale/crop a large source to a target view without retaining its full-size copy."""
+    source = load_background_source(name, variant)
+    if source is None:
+        return None
+    opaque = not source.get_masks()[3]
     width, height = max(1, int(size[0])), max(1, int(size[1]))
     src_w, src_h = source.get_size()
     if panorama:
@@ -224,7 +231,8 @@ def cover_image_asset(name, size, *, panorama=False, variant=None):
         return image if opaque else image.convert(32)
     crop_w = min(src_w, max(1, round(src_h * width / height)))
     crop_h = min(src_h, max(1, round(src_w * height / width)))
-    crop = source.subsurface(((src_w - crop_w) // 2, (src_h - crop_h) // 2, crop_w, crop_h))
+    left = max(0, min(src_w - crop_w, int(src_w * focus_x - crop_w / 2)))
+    crop = source.subsurface((left, (src_h - crop_h) // 2, crop_w, crop_h))
     return pygame.transform.smoothscale(crop, (width, height))
 
 

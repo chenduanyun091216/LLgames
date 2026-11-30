@@ -9,9 +9,10 @@ os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
 os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 import pygame
 from game_core import config, sounds
-from game_core.entities import Enemy
+from game_core.entities import Bullet, Enemy
 from game_core.game import BACKGROUND_SCROLL_TICKS, Game, GameState
 from game_core.bosses.abyss import MechaLizardBoss, AncientWhaleBoss
+from game_core.bosses.leviathan import LeviathanBoss
 from game_core.bosses.orochi import OrochiBoss
 from game_core.bosses.trench import ShieldfishBoss
 
@@ -53,12 +54,12 @@ class NewCampaignTests(unittest.TestCase):
             self.assertEqual(len(getattr(config, name)), 12, name)
         for index, level in enumerate(config.LEVEL_CONFIGS):
             self.assertEqual(level['level'], index + 1)
-            self.assertEqual(level['boss_idx'], index)
+            self.assertEqual(level['boss_idx'], {9: 11, 11: 9}.get(index, index))
 
-    def test_eight_factory_temple_trench_orochi_progression_and_final_victory(self):
+    def test_eight_factory_temple_trench_whale_progression_and_final_victory(self):
         game = self.game()
         game._start_level(8)
-        for stage, cls in ((8, None), (9, MechaLizardBoss), (10, AncientWhaleBoss), (11, ShieldfishBoss), (12, OrochiBoss)):
+        for stage, cls in ((8, None), (9, MechaLizardBoss), (10, OrochiBoss), (11, ShieldfishBoss), (12, LeviathanBoss)):
             self.assertEqual(game.current_level, stage)
             if stage < 12:
                 self.assertIsNone(game.boss)
@@ -178,24 +179,22 @@ class NewCampaignTests(unittest.TestCase):
             self.assertEqual(shots[count // 2].angle, aim)
             self.assertEqual(enemy.special_attack_at, 0)
 
-    def test_whale_swallow_finishes_before_countdown_or_game_over(self):
-        for lives, expected in ((2, GameState.INFINITE_COUNTDOWN), (1, GameState.GAME_OVER)):
-            with self.subTest(lives=lives):
-                game = self.game()
-                game._start_level(10)
-                game._trigger_boss()
-                game.lives = lives
-                game.player.gold = 0
-                game.boss._pending_attack_skill = 'whale_suction'
-                game.boss.attack(1000, game.player.x)
-                with patch.object(config, 'game_ticks', return_value=6000):
-                    game._update_whale_suction(6000)
-                self.assertEqual(game.state, GameState.BOSS_FIGHT)
-                self.assertEqual(game.lives, lives)
-                with patch.object(config, 'game_ticks', return_value=6700):
-                    game._update_whale_suction(6700)
-                self.assertEqual(game.state, expected)
-                self.assertEqual(game.lives, lives - 1)
+    def test_infinite_continue_resumes_the_same_belly_fight(self):
+        game = self.game()
+        game._begin_infinite_run(12)
+        whale = game.boss
+        whale.hit_by('sniper', whale.max_hp)
+        config.campaign_time_ms += 1550
+        game.update()
+        self.assertEqual(game.state, GameState.BOSS_FIGHT)
+        self.assertEqual((whale.phase, game.infinite_deaths), ('inside', 0))
+        echo = game.boss
+        game._player_defeated('鲸腹')
+        self.assertEqual(game.state, GameState.INFINITE_CONTINUE)
+        game._continue_infinite()
+        self.assertEqual(game.infinite_resume_state, GameState.BOSS_FIGHT)
+        self.assertIs(game.boss, echo)
+        self.assertIs(game.finale_whale, whale)
 
     def test_boss_only_campaign_starts_can_afford_a_rifle(self):
         for desktop, level, difficulty in ((True, 6, 'easy'), (False, 12, 'hard')):
@@ -210,29 +209,27 @@ class NewCampaignTests(unittest.TestCase):
                 game._retry_level()
                 self.assertEqual((game.player.current_weapon, game.player.gold), ('pistol', rifle_price))
 
-    def test_whale_suction_can_be_interrupted_with_a_base_rifle(self):
-        for desktop, difficulty in ((True, 'easy'), (False, 'medium'), (True, 'hard'), (False, 'hard')):
+    def test_rifle_fire_reaches_the_jaw_and_triggers_a_nonlethal_swallow(self):
+        for desktop, difficulty in ((True, 'easy'), (False, 'medium'), (True, 'hard')):
             with self.subTest(desktop=desktop, difficulty=difficulty):
                 config.campaign_time_ms = 1000
                 game = self.game(desktop, difficulty)
-                game._start_level(10)
+                game._start_level(12)
                 game._trigger_boss()
-                boss = game.boss
-                boss.x, boss.y, boss.entered = boss._center_x(), 18, True
-                game.player.x = boss.x
+                whale = game.boss
+                whale.hp = whale.max_hp * .75 + 3
                 game.player.current_weapon = 'rifle'
                 game.mobile_controls.auto_fire = True
-                game.mobile_controls.axis = (0, 1)
-                boss._pending_attack_skill = 'whale_suction'
-                boss.attack(1000, game.player.x)
-                for frame in range(1, 301):
+                hp = game.player_hp
+                for frame in range(240):
                     config.campaign_time_ms = 1000 + round(frame * 1000 / 60)
+                    game.player.x = whale.x
                     game.update()
-                    if boss.current_skill != 'whale_suction':
+                    if whale.swallowing:
                         break
-                self.assertEqual(boss.current_skill, '', f'{boss.max_hp - boss.hp:g} damage')
-                self.assertLess(config.campaign_time_ms, 1000 + boss.SUCTION_MS)
-                self.assertGreater(game.player_hp, 0)
+                self.assertTrue(whale.swallowing)
+                self.assertEqual(whale.hp, whale.max_hp * .75)
+                self.assertEqual(game.player_hp, hp)
 
     def test_temple_rift_reopens_with_a_second_eye_only_if_it_survives(self):
         for survives in (False, True):
@@ -342,8 +339,9 @@ class NewCampaignTests(unittest.TestCase):
                 game = Game(web=not desktop, desktop_controls=desktop)
                 game.mobile_controls.auto_fire = False
                 game._begin_infinite_run(12)
-                self.assertIsInstance(game.boss, OrochiBoss)
-                final_hp, final_interval = game.boss.max_hp, game.boss.attack_interval
+                self.assertIsInstance(game.boss, LeviathanBoss)
+                final_hp = game.boss.max_hp + sum(game.boss.trial_hp)
+                final_interval = game.boss.attack_interval
                 self.assertTrue(game.try_switch_weapon('rifle'))
                 self.assertTrue(game.try_switch_character('fire'))
                 game.player.weapon_upgrades['rifle'] = 2
@@ -353,7 +351,8 @@ class NewCampaignTests(unittest.TestCase):
                 bullet_damage = game._bullet_damage(game.bullets[0], clock.return_value)
                 skill_damage = game._skill_projectile_damage(projectile, game.boss, clock.return_value)
                 wave_interval, enemy_speed = game.spawn_interval, game._enemy_speed_multiplier()
-                game.boss._start_death(config.game_ticks() - OrochiBoss.DEATH_DURATION)
+                game.boss.gate = len(game.boss.THRESHOLDS)
+                game.boss.hit_by('sniper', final_hp)
                 self.assertTrue(game._settle_boss_if_killed())
                 self.assertEqual((game.chapter, game.infinite_background_level, game.state),
                                  (13, 1, GameState.PLAYING))
@@ -399,17 +398,19 @@ class NewCampaignTests(unittest.TestCase):
                 game = Game(web=not desktop, desktop_controls=desktop)
                 game.mobile_controls.auto_fire = False
                 game._begin_infinite_run(24)
-                orochi = game.boss
-                self.assertIsInstance(orochi, OrochiBoss)
-                self.assertGreater(orochi._head_health_base, config.INFINITE_PROGRESSION['orochi_head_health_cap'])
-                orochi._start_death(clock.return_value - OrochiBoss.DEATH_DURATION)
+                whale = game.boss
+                self.assertIsInstance(whale, LeviathanBoss)
+                final_hp = whale.max_hp + sum(whale.trial_hp)
+                self.assertEqual(final_hp, game._infinite_boss_hp())
+                whale.gate = len(whale.THRESHOLDS)
+                whale.hit_by('sniper', final_hp)
                 self.assertTrue(game._settle_boss_if_killed())
                 self.assertEqual((game.chapter, game.infinite_background_level), (25, 1))
                 game.background_scroll_ticks = BACKGROUND_SCROLL_TICKS - 1
                 game.update()
                 lobster = game.boss
                 self.assertEqual(lobster.bdef['key'], 'boss_lobster')
-                self.assertGreater(lobster.max_hp, orochi.max_hp)
+                self.assertGreater(lobster.max_hp, final_hp)
                 lobster.y, lobster.entered = 60, True
                 lobster.fight_start_time = lobster.last_attack_time = clock.return_value
                 clock.return_value += config.BOSS_OPENING_DELAY_MS
@@ -441,7 +442,7 @@ class NewCampaignTests(unittest.TestCase):
         fields = ('skill', 'warning_ms', 'active_ms', 'damage', 'speed', 'angle', 'width',
                   'height', 'ring_speed', 'ring_thickness')
         for difficulty in ('easy', 'medium', 'hard'):
-            for level in (9, 10):
+            for level in (9, 12):
                 specs = []
                 for desktop in (False, True):
                     game = self.game(desktop, difficulty)
@@ -498,13 +499,17 @@ class NewCampaignTests(unittest.TestCase):
 
     def test_rotation_cancels_new_warning_and_active_geometry_safely(self):
         for infinite in (False, True):
-            for level in (9, 10):
+            for level in (9, 12):
                 for active in (False, True):
                     config.update_mobile_view((844, 390))
                     game = self.game()
-                    game._start_level(level)
-                    game._trigger_boss()
-                    game.infinite_mode = infinite
+                    if infinite:
+                        game._begin_infinite_run(level)
+                        if not game.boss:
+                            game._trigger_infinite_boss()
+                    else:
+                        game._start_level(level)
+                        game._trigger_boss()
                     boss = game.boss
                     boss.entered, boss.y = True, 60
                     with patch('game_core.entities.random.choice', side_effect=lambda skills: skills[0]):
@@ -530,16 +535,239 @@ class NewCampaignTests(unittest.TestCase):
                     self.assertTrue(boss.should_attack(config.game_ticks()))
                     config.campaign_time_ms = 1000
 
+    def test_whale_opens_with_warned_fire_then_two_waves_with_a_dodge_lane(self):
+        game = self.game()
+        game._start_level(12)
+        config.campaign_time_ms = game.level_title_until
+        game.update()
+        whale = game.boss
+        config.campaign_time_ms += config.BOSS_OPENING_DELAY_MS
+        game.update()
+        fire = game.boss_projectiles[:]
+        self.assertEqual([shot.skill for shot in fire], ['whale_ember'] * 5)
+        self.assertEqual([shot.warning_ms for shot in fire], [850] * 3 + [1430] * 2)
+        self.assertFalse(any(shot.rect() for shot in fire))
+        config.campaign_time_ms += 900
+        game.update()
+        self.assertTrue(all(shot.y > shot.origin_y for shot in fire[:3]))
+        self.assertTrue(all(shot.y == shot.origin_y for shot in fire[3:]))
+
+        config.campaign_time_ms = whale.last_attack_time + whale.attack_interval
+        game.update()
+        waves = [shot for shot in game.boss_projectiles if shot.skill == 'fluke_wave']
+        self.assertEqual(len(waves), 8)
+        lanes = [(i + .5) * config.SCREEN_WIDTH / 5 for i in range(5)]
+        gaps = []
+        for delay in (950, 1720):
+            row = [shot for shot in waves if shot.warning_ms == delay]
+            config.campaign_time_ms = row[0].spawn_time + delay
+            gaps.append([i for i, x in enumerate(lanes) if all(
+                not shot.hits_rect(pygame.Rect(x - 10, shot.y - 10, 20, 20)) for shot in row)])
+            wing = row[0].bounds().midleft
+            self.assertTrue(row[0].hits_rect(pygame.Rect(*wing, 4, 4)))
+        self.assertIn(gaps[0], ([1], [3]))
+        self.assertEqual(gaps[1], [2])
+        whale.hit_by('rifle', whale.max_hp)
+        game.update()
+        self.assertEqual((whale.phase, game.boss_projectiles), ('inhaling', []))
+
+    def test_four_whale_trials_in_campaign_and_each_endless_round(self):
+        for chapter in (None, 12, 24):
+            with self.subTest(chapter=chapter):
+                self.check_four_whale_trials(chapter)
+
+    def check_four_whale_trials(self, chapter):
+        game = self.game()
+        if chapter:
+            game._begin_infinite_run(chapter)
+        else:
+            game._start_game('medium', 12)
+            config.campaign_time_ms = game.level_title_until
+            game.update()
+        whale = game.boss
+        hp, lives, gold = game.player_hp, game.lives, game.player.gold
+        candidates = []
+        for gate, level in enumerate((1, 6, 10, 11)):
+            with self.subTest(gate=gate, level=level):
+                if gate == 3:
+                    whale.hit_by('sniper', whale.hp - whale.max_hp * .05)
+                    self.assertEqual(whale.phase, 'outside')
+                whale.hit_by('sniper', whale.max_hp * 10)
+                whale.hit_by('missile', whale.max_hp * 10)
+                floor = whale.max_hp * (.75, .50, .25, .01)[gate]
+                self.assertEqual((whale.phase, whale.gate, whale.hp), ('inhaling', gate + 1, floor))
+                game.update()
+                config.campaign_time_ms += 1600
+                # The current candidate list must exclude earlier draws from the same pool.
+                def choose(pool):
+                    candidates.append(tuple(pool))
+                    self.assertIn(level, pool)
+                    return level
+                with patch('game_core.bosses.leviathan.random') as draw:
+                    draw.choice.side_effect = choose
+                    game.update()
+                echo = game.boss
+                self.assertEqual(echo.bdef['campaign_level'], level)
+                self.assertAlmostEqual(echo.max_hp, whale.max_hp * (.60, .70, .80, .90)[gate])
+                self.assertEqual(echo.hp, echo.max_hp)
+                self.assertTrue(echo.entered)
+                if level == 6:
+                    echo.hit_by('rifle', 4, hit_rect=echo.rect())
+                    self.assertEqual(echo.hp, echo.max_hp - 5)
+                self.assertEqual(whale.deadline - config.game_ticks(), 30000)
+                self.assertEqual(whale.phase, 'inside')
+                late = gate in (1, 3)
+                config.campaign_time_ms = whale.deadline + int(late)
+                if late:
+                    game.update()
+                    self.assertIs(game.boss, echo)
+                    self.assertEqual(whale.hp, floor)
+                if isinstance(echo, OrochiBoss):
+                    echo.hit_by('rifle', echo.max_hp - .25, hit_rect=echo.rect())
+                    self.assertEqual(echo.hp, .25)
+                    self.assertNotEqual(echo.skill, 'storm')
+                    echo._start_skill('split', config.game_ticks())
+                    echo.hit_by('rifle', 1, hit_rect=echo.hitboxes()[0])
+                    self.assertEqual(echo.death_at, whale.deadline)
+                    config.campaign_time_ms += echo.DEATH_DURATION
+                else:
+                    echo.hit_by('sniper', echo.max_hp * 100, hit_rect=echo.rect())
+                game.update()
+                self.assertEqual((whale.phase, whale.overdue), ('escaping', late))
+                config.campaign_time_ms += 550
+                game.update()
+                self.assertIs(game.boss, whale)
+                self.assertEqual(game.state, GameState.BOSS_FIGHT)
+                self.assertAlmostEqual(whale.hp, floor + (whale.max_hp * .08 if late else 0))
+                self.assertEqual((game.campaign_bosses_defeated, game.player_hp, game.lives, game.player.gold),
+                                 (0, hp, lives, gold))
+                if chapter:
+                    self.assertEqual((game.chapter, game.score), (chapter, 0))
+        self.assertEqual(candidates, [(1, 2, 3, 4, 5, 6), (2, 3, 4, 5, 6),
+                                      (7, 8, 9, 10, 11), (7, 8, 9, 11)])
+        whale.hit_by('sniper', whale.max_hp)
+        game.update()
+        if chapter:
+            self.assertEqual((game.state, game.chapter, game.score), (GameState.PLAYING, chapter + 1, 100))
+        else:
+            self.assertEqual((game.state, game.campaign_bosses_defeated), (GameState.VICTORY, 1))
+        self.assertIsNone(game.finale_whale)
+
+    def test_whale_trial_only_inherits_ice_time_after_the_opponent_enters(self):
+        for level in (1, 2):
+            with self.subTest(ice_upgrade=level):
+                config.campaign_time_ms = 2000
+                game = self.game()
+                game._start_level(12)
+                game._trigger_boss()
+                whale = game.boss
+                player = game.player
+                player.character = 'ice'
+                player.character_upgrades['ice'] = level
+                with patch('game_core.game.random.random', return_value=0):
+                    game._roll_character_field(player, config.game_ticks())
+                whale.hit_by('sniper', whale.max_hp)
+                for now in range(2000, 3551, 10):
+                    config.campaign_time_ms = now
+                    game.update()
+                self.assertEqual(whale.phase, 'inside')
+                echo = game.boss
+                entered_at = echo.fight_start_time
+                config.campaign_time_ms += 10
+                game.update()
+                overlap = max(0, min(10, game.enemy_freeze_until - entered_at))
+                self.assertEqual(echo.fight_start_time, entered_at + overlap)
+
+    def test_dart_cooldown_runs_while_the_whale_swallows_the_player(self):
+        game = self.game()
+        game._start_level(12)
+        game._trigger_boss()
+        player = game.player
+        player.character = 'radiation'
+        game._activate_dart_shield(player)
+        expires = player.skill_active_until['dart_shield']
+        cooldown = player.skill_active_cd['dart_shield']
+        config.campaign_time_ms = expires - 500
+        game.boss.hit_by('sniper', game.boss.max_hp)
+        for now in range(expires - 500, expires + 1051, 10):
+            config.campaign_time_ms = now
+            game.update()
+        self.assertEqual(game.finale_whale.phase, 'inside')
+        game._activate_dart_shield(player)  # First input after the transition.
+        self.assertFalse(game.dart_shields)
+        self.assertEqual(player.skill_cooldowns['dart_shield'], expires + cooldown)
+
+    def test_dart_expiring_during_escape_keeps_its_original_cooldown(self):
+        game = self.game()
+        game._start_level(12)
+        game._trigger_boss()
+        whale = game.boss
+        whale.hit_by('sniper', whale.max_hp)
+        config.campaign_time_ms += 1550
+        with patch('game_core.bosses.leviathan.random') as draw:
+            draw.choice.return_value = 1
+            game.update()
+        game.player.character = 'radiation'
+        game._activate_dart_shield(game.player)
+        expires = game.player.skill_active_until['dart_shield']
+        cooldown = game.player.skill_active_cd['dart_shield']
+        config.campaign_time_ms = expires - 150
+        game.boss.hit_by('sniper', game.boss.max_hp * 2)
+        game.update()
+        self.assertEqual(whale.phase, 'escaping')
+        for now in range(expires - 140, expires + 401, 10):
+            config.campaign_time_ms = now
+            game.update()
+        self.assertIs(game.boss, whale)
+        self.assertEqual(game.player.skill_cooldowns.get('dart_shield'), expires + cooldown)
+
+    def test_whale_clock_and_lethal_bullet_agree_at_the_deadline(self):
+        for offset, label in ((-1, '0.1 秒'), (0, '0.0 秒'), (1, '已超时')):
+            with self.subTest(offset=offset):
+                game = self.game()
+                game._start_level(12)
+                game._trigger_boss()
+                whale = game.boss
+                whale.hit_by('sniper', whale.max_hp)
+                config.campaign_time_ms += 1550
+                with patch('game_core.bosses.leviathan.random') as draw:
+                    draw.choice.return_value = 1
+                    game.update()
+                echo = game.boss
+                echo.hp = .5
+                config.campaign_time_ms = whale.deadline + offset
+                self.assertIn(label, whale.hud_hint(config.game_ticks(), echo))
+                bullet = Bullet(*echo.rect().center, config.WEAPON_DEFS['pistol'], 'pistol')
+                game.bullets.append(bullet)
+                game.update()
+                self.assertEqual((whale.phase, whale.overdue), ('escaping', offset > 0))
+                config.campaign_time_ms += 549
+                game.update()
+                self.assertEqual(whale.hp, whale.max_hp * .75)
+                config.campaign_time_ms += 1
+                game.update()
+                hp = whale.max_hp * (.83 if offset > 0 else .75)
+                self.assertIs(game.boss, whale)
+                self.assertAlmostEqual(whale.hp, hp)
+                config.campaign_time_ms += 100
+                game.update()
+                self.assertAlmostEqual(whale.hp, hp)
+
     def test_restart_final_starts_boss_after_card_without_wave(self):
         game = self.game()
         game._start_level(12)
         game._trigger_boss()
-        game.boss.hp = 1
+        whale = game.boss
+        whale.hit_by('sniper', whale.max_hp)
+        config.campaign_time_ms += 1600
+        game.update()
+        self.assertEqual(whale.phase, 'inside')
         game._retry_level()
         self.assertIsNone(game.boss)
+        self.assertIsNone(game.finale_whale)
         config.campaign_time_ms = game.level_title_until
         game.update()
-        self.assertIsInstance(game.boss, OrochiBoss)
+        self.assertIsInstance(game.boss, LeviathanBoss)
         self.assertEqual(game.boss.hp, config.CAMPAIGN_BOSS_HP[11][1])
         self.assertEqual(game.state, GameState.BOSS_FIGHT)
         self.assertFalse(game.enemies)

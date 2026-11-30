@@ -8,6 +8,7 @@ os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 import pygame
 from game_core import config
 from game_core.game import Game, GameState
+from game_core.bosses.leviathan import LeviathanBoss
 from game_core.bosses.orochi import OrochiBoss, OrochiSideOrb
 
 
@@ -23,7 +24,7 @@ class OrochiTests(unittest.TestCase):
         self.addCleanup(clock.stop)
         game = Game()
         game.difficulty = config.DIFFICULTY_PRESETS['medium']
-        game._start_level(12)
+        game._start_level(10)
         game._trigger_boss()
         self.assertEqual(game.state, GameState.BOSS_FIGHT)
         self.assertIsInstance(game.boss, OrochiBoss)
@@ -55,7 +56,7 @@ class OrochiTests(unittest.TestCase):
             with self.subTest(difficulty=difficulty):
                 config.campaign_time_ms = 1000
                 self.game.difficulty = config.DIFFICULTY_PRESETS[difficulty]
-                self.game._start_level(12)
+                self.game._start_level(10)
                 self.game._trigger_boss()
                 self.boss = self.game.boss
                 self.boss.y, self.boss.entered = 60, True
@@ -187,7 +188,7 @@ class OrochiTests(unittest.TestCase):
         self.assertTrue(self.boss.hit_flashes)
 
     def test_all_campaign_bosses_draw_hit_sparks_and_play_throttled_damage_sound(self):
-        for chapter in range(1, 12):
+        for chapter in range(1, 13):
             with self.subTest(chapter=chapter), patch('game_core.entities.play_sound') as sound:
                 self.game._start_level(chapter)
                 if self.game.boss is None:
@@ -325,7 +326,7 @@ class OrochiTests(unittest.TestCase):
         self.boss.hit_by('pistol')
         self.assertAlmostEqual(self.boss.hp, self.boss.max_hp * .90 - 1)
 
-    def test_level_eleven_transitions_to_orochi_after_level_card(self):
+    def test_level_eleven_transitions_to_whale_after_level_card(self):
         self.game._start_level(11)
         self.game._trigger_boss()
         self.game.boss.hp = 0
@@ -338,10 +339,10 @@ class OrochiTests(unittest.TestCase):
         config.campaign_time_ms = self.game.level_title_until
         self.game.update()
         self.assertEqual(self.game.state, GameState.BOSS_FIGHT)
-        self.assertIsInstance(self.game.boss, OrochiBoss)
+        self.assertIsInstance(self.game.boss, LeviathanBoss)
         self.assertFalse(self.game.enemies)
 
-    def test_shift_right_bracket_opens_orochi_from_campaign(self):
+    def test_shift_right_bracket_opens_whale_from_campaign(self):
         self.game._start_level(11)
         event = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RIGHTBRACKET, mod=pygame.KMOD_SHIFT)
         self.game.handle_events([event])
@@ -350,9 +351,9 @@ class OrochiTests(unittest.TestCase):
         config.campaign_time_ms = self.game.level_title_until
         self.game.update()
         self.assertEqual(self.game.state, GameState.BOSS_FIGHT)
-        self.assertIsInstance(self.game.boss, OrochiBoss)
+        self.assertIsInstance(self.game.boss, LeviathanBoss)
 
-    def test_hud_next_opens_orochi_from_level_eleven(self):
+    def test_hud_next_opens_whale_from_level_eleven(self):
         self.game._start_level(11)
         _, _, next_level = self.game._hud_controls()
         self.game._handle_hud_click(next_level.center)
@@ -361,7 +362,7 @@ class OrochiTests(unittest.TestCase):
         config.campaign_time_ms = self.game.level_title_until
         self.game.update()
         self.assertEqual(self.game.state, GameState.BOSS_FIGHT)
-        self.assertIsInstance(self.game.boss, OrochiBoss)
+        self.assertIsInstance(self.game.boss, LeviathanBoss)
 
     def test_random_opening_at_three_seconds_then_unused_skills(self):
         self.boss.entered = False
@@ -399,7 +400,7 @@ class OrochiTests(unittest.TestCase):
         self.assertFalse(self.game._settle_boss_if_killed())
         config.campaign_time_ms += self.boss.DEATH_DURATION
         self.assertTrue(self.game._settle_boss_if_killed())
-        self.assertEqual(self.game.state, GameState.VICTORY)
+        self.assertEqual(self.game.state, GameState.LEVEL_TRANSITION)
 
     def test_final_timeout_heals_once_then_boss_can_be_killed_normally(self):
         self.boss.hit_by('sniper', self.boss.max_hp * 2)
@@ -443,7 +444,7 @@ class OrochiTests(unittest.TestCase):
         self.boss.draw(surface)
         self.boss.draw(scaled)
 
-    def test_infinite_level_eleven_advances_to_orochi_before_wrapping(self):
+    def test_infinite_level_eleven_advances_to_whale_before_wrapping(self):
         game = self.game
         game._begin_infinite_run(11)
         game._trigger_infinite_boss()
@@ -454,10 +455,10 @@ class OrochiTests(unittest.TestCase):
         self.assertTrue(game.level_enemy_defs)
         self.assertEqual(game.state, GameState.BOSS_FIGHT)
         self.assertGreater(game.level_title_until, config.game_ticks())
-        self.assertIsInstance(game.boss, OrochiBoss)
+        self.assertIsInstance(game.boss, LeviathanBoss)
         self.assertEqual(game.boss.bdef['campaign_level'], 12)
-        game.boss._start_death(config.game_ticks())
-        config.campaign_time_ms += game.boss.DEATH_DURATION
+        game.boss.gate = len(game.boss.THRESHOLDS)
+        game.boss.hit_by('sniper', game.boss.max_hp)
         game.update()
         self.assertEqual(game.chapter, 13)
         self.assertEqual(game.infinite_background_level, 1)
@@ -467,10 +468,10 @@ class OrochiTests(unittest.TestCase):
     def test_infinite_shift_shortcuts_select_chapters_nine_to_twelve(self):
         game = self.game
         game._start_infinite_game()
-        for key, chapter, boss in ((pygame.K_0, 12, 'boss_orochi'),
+        for key, chapter, boss in ((pygame.K_0, 12, 'boss_ancient_whale'),
                                    (pygame.K_RIGHTBRACKET, 11, 'boss_shieldfish'),
                                    (pygame.K_9, 9, 'boss_mecha_lizard'),
-                                   (pygame.K_MINUS, 10, 'boss_ancient_whale')):
+                                   (pygame.K_MINUS, 10, 'boss_orochi')):
             with self.subTest(chapter=chapter):
                 event = pygame.event.Event(pygame.KEYDOWN, key=key, mod=pygame.KMOD_SHIFT)
                 game.handle_events([event])

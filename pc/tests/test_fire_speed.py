@@ -10,6 +10,7 @@ import pygame
 from game_core import config
 from game_core.entities import GiftBox
 from game_core.game import Game
+from game_core.modes.run_gun.room import RunGunRoom
 from online.adapters.core_adapter import OnlineGame
 
 
@@ -27,9 +28,10 @@ class FireSpeedTests(unittest.TestCase):
         player.last_shot_time -= 1
         self.assertTrue(player.can_shoot(now))
 
-    def test_campaign_buffs_stack_in_pc_and_web(self):
+    def test_campaign_buffs_have_diminishing_returns_in_pc_and_web(self):
         for web in (False, True):
             with self.subTest(web=web):
+                config.campaign_time_ms = 10000
                 game = Game(desktop_controls=not web, web=web, mobile_web=web)
                 game._start_game('hard')
                 player = game.player
@@ -40,18 +42,36 @@ class FireSpeedTests(unittest.TestCase):
                 gift.kind = 'haste'
                 with patch('game_core.game.random.random', return_value=0):
                     game._handle_mobile_action('skill2')
+                self.assert_shot_gap(player, 10000, 334)
                 game._open_gift_box(gift, 10000)
-                self.assert_shot_gap(player, 10000, 103)
+                self.assert_shot_gap(player, 10000, 250)
                 player.current_weapon = 'rifle'
                 player.weapon_upgrades['rifle'] = 3
-                self.assert_shot_gap(player, 10000, 51)
+                self.assert_shot_gap(player, 10000, 138)
                 player.current_weapon = 'pistol'
                 game._activate_rage()
-                self.assert_shot_gap(player, 10000, 44)
-                self.assert_shot_gap(player, 12000, 44)
-                self.assert_shot_gap(player, 16000, 86)
-                self.assert_shot_gap(player, 20000, 172)
-                self.assert_shot_gap(player, 30000, 400)
+                self.assert_shot_gap(player, 10000, 223)
+                config.campaign_time_ms = 12000
+                game._activate_rage()
+                self.assert_shot_gap(player, 12000, 223)
+                self.assert_shot_gap(player, 16000, 229)
+                self.assert_shot_gap(player, 20000, 267)
+                self.assert_shot_gap(player, 31999, 267)
+                self.assert_shot_gap(player, 32000, 400)
+
+    def test_expiring_stronger_bonus_restores_the_full_weaker_bonus(self):
+        game = Game(desktop_controls=True)
+        game._start_game('hard')
+        gift = GiftBox()
+        gift.kind = 'haste'
+        game._open_gift_box(gift, 10000)
+        game.player.owned_characters.append('water')
+        config.campaign_time_ms = 18000
+        self.assertTrue(game.try_switch_character('water'))
+        game._handle_mobile_action('skill2')
+        self.assert_shot_gap(game.player, 19999, 250)
+        self.assert_shot_gap(game.player, 20000, 334)
+        self.assert_shot_gap(game.player, 24000, 400)
 
     def test_retry_restores_remaining_time_for_each_layer(self):
         game = Game(desktop_controls=True)
@@ -64,11 +84,11 @@ class FireSpeedTests(unittest.TestCase):
         game._start_level(2)
         config.campaign_time_ms = 30000
         game._retry_level()
-        self.assert_shot_gap(game.player, 37999, 100)
-        self.assert_shot_gap(game.player, 38000, 200)
+        self.assert_shot_gap(game.player, 37999, 229)
+        self.assert_shot_gap(game.player, 38000, 267)
         self.assert_shot_gap(game.player, 39000, 400)
 
-    def test_online_water_skills_from_both_players_stack_and_expire_separately(self):
+    def test_online_tides_from_both_players_expire_separately(self):
         game = OnlineGame(mode='infinite')
         first, second = game.all_players
         for player in (first, second):
@@ -77,15 +97,26 @@ class FireSpeedTests(unittest.TestCase):
         first.character_upgrades['water'] = 1
         with patch('game_core.game.random.random', return_value=0):
             config.campaign_time_ms = 10000
-            self.assertIsNone(game.action(1, 'skill1'))
+            self.assertIsNone(game.action(1, 'skill2'))
             config.campaign_time_ms = 11000
             self.assertIsNone(game.action(1, 'character', 'ice'))
             self.assertIsNone(game.action(2, 'character', 'water'))
-            self.assertIsNone(game.action(2, 'skill1'))
+            self.assertIsNone(game.action(2, 'skill2'))
         for player in (first, second):
-            self.assert_shot_gap(player, 11000, 80)
-            self.assert_shot_gap(player, 12000, 80)
-            self.assert_shot_gap(player, 13000, 80)
-            self.assert_shot_gap(player, 14000, 119)
-            self.assert_shot_gap(player, 15000, 267)
-            self.assert_shot_gap(player, 16000, 400)
+            self.assert_shot_gap(player, 11000, 229)
+            self.assert_shot_gap(player, 19999, 229)
+            self.assert_shot_gap(player, 20000, 267)
+            self.assert_shot_gap(player, 21000, 400)
+
+    def test_run_gun_tide_boosts_the_party_for_six_seconds(self):
+        room = RunGunRoom()
+        caster, ally = room.actors
+        caster.command('hero', 'water')
+        caster.command('skill1')
+        for actor in (caster, ally):
+            self.assert_shot_gap(actor.player, 0, 400)
+        caster.command('skill2')
+        for actor in (caster, ally):
+            self.assert_shot_gap(actor.player, 0, 267)
+            self.assert_shot_gap(actor.player, 5999, 267)
+            self.assert_shot_gap(actor.player, 6000, 400)

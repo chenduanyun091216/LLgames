@@ -85,7 +85,7 @@ class Player:
         self.skill_active_until = {}
         self.skill_active_cd = {}
         self.water_boost_until = 0
-        self.water_haste_until = 0
+        self.water_haste_until = 0  # Older LAN clients still read this retired timer when drawing.
         self.swift_field_until = 0
         self.fire_shield_until = 0
         self.fire_shield_hits = 0
@@ -176,12 +176,24 @@ class Player:
             self.fire_speed_layers.pop(timer, None)
         setattr(self, timer, max(previous, deadline))
 
+    def _temporary_fire_bonus(self, now):
+        bonuses = []
+        for timer, bonus in (('water_boost_until', 0.20 if self.campaign else 0.50),
+                             ('gift_speed_until', 0.50)):
+            if now < getattr(self, timer):
+                bonuses.append(bonus)
+                bonuses.extend(bonus for end in self.fire_speed_layers.get(timer, ()) if now < end)
+        if now < self.sniper_haste_until:
+            bonuses.append(config.SNIPER_HASTE_BONUS)
+        if now < self.rage_until:
+            bonuses.append(0.50)
+        bonuses.sort(reverse=True)
+        return sum(bonus * 0.5 ** rank for rank, bonus in enumerate(bonuses))
+
     def can_shoot(self, now, interval_multiplier=1):
         if now < max(self.geyser_lift_until, self.niu_freeze_until):
             return False
         rate = WEAPON_DEFS[self.current_weapon].fire_rate
-        # Rage reaches its original solo fire rate, then stacks with other buffs.
-        rage_speed = max(1, rate / 120)
         if self.campaign:
             if now < max(self.snow_slow_until, self.niu_slow_until):
                 rate = round(rate / getattr(self, 'hazard_slow', 0.8))
@@ -193,19 +205,7 @@ class Player:
         delay = math.ceil(rate / .70) * interval_multiplier
         if self.current_weapon == 'rifle':
             delay /= 1 + config.RIFLE_SPEED_PER_LEVEL * self.weapon_upgrades.get('rifle', 0)
-        elif self.current_weapon == 'sniper':
-            delay /= 1 + config.SNIPER_SPEED_PER_LEVEL * self.weapon_upgrades.get('sniper', 0)
-        for timer, speed in (
-            ('water_boost_until', 1.30 if self.campaign else 2),
-            ('water_haste_until', 1.5),
-            ('gift_speed_until', 2),
-            ('swift_field_until', config.CHARACTER_FIELDS['water']['fire_rate']),
-            ('sniper_haste_until', config.SNIPER_HASTE_SPEED),
-            ('rage_until', rage_speed),
-        ):
-            if now < getattr(self, timer):
-                count = 1 + sum(now < end for end in self.fire_speed_layers.get(timer, ()))
-                delay *= speed ** -count
+        delay /= 1 + self._temporary_fire_bonus(now)
         return now - self.last_shot_time >= delay
 
     def damage_multiplier(self, now):
@@ -264,7 +264,7 @@ class Player:
         else:
             image = scale_surface_cached(sprite or self.breath_base, (bsw, bsh))
         accent = CHARACTER_DEFS[self.character].color if self.character in CHARACTER_DEFS else (117, 221, 255)
-        boosted = now < max(self.water_boost_until, self.water_haste_until)
+        boosted = now < self.water_boost_until
         if boosted:
             draw_glow(surf, (round(self.x), round(y)), max(bsw, bsh) // 2 + 18,
                       (82, 249, 255), round(205 + 40 * math.sin(now * 0.012)))

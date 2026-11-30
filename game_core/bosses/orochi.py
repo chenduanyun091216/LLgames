@@ -157,7 +157,7 @@ class OrochiBoss(Boss):
         self.impacts = []
         self.head_hp = []
         self.bubble_breaks = []
-        self.storm_thresholds = [.5, .01]
+        self.storm_thresholds = [] if bdef.get('whale_trial') else [.5, .01]
         self.final_storm = False
         self.invincible_until = 0
         self.death_at = None
@@ -511,7 +511,14 @@ class OrochiBoss(Boss):
                 return
             for i, (x, y) in enumerate(self.split_positions()):
                 if self.split_hp[i] > 0 and hit_rect.colliderect(self._snake_rect(x, y)):
-                    self._hit_feedback(hit_rect, now, hitbox=self._snake_rect(x, y))
+                    if self.bdef.get('whale_trial'):
+                        # Each living split head is a target for the same timed health bar.
+                        super().hit_by(weapon_name, amount, source, hit_rect)
+                        if self.hp <= 0:
+                            self._start_death(now)
+                            return
+                    else:
+                        self._hit_feedback(hit_rect, now, hitbox=self._snake_rect(x, y))
                     self.split_hp[i] = max(0, self.split_hp[i] - amount)
                     if 0 < self.split_hp[i] <= self.head_max_hp * .3 and not self.split_charged[i]:
                         dx, dy = self.split_target[0] - x, self.split_target[1] - y
@@ -544,7 +551,7 @@ class OrochiBoss(Boss):
         if self.y < Enemy.ENTRY_DAMAGE_Y:
             return
         super().hit_by(weapon_name, amount, source, hit_rect)
-        if self.storm_thresholds and self.hp <= self.max_hp * self.storm_thresholds[0]:
+        if self.storm_thresholds and self.hp <= self.max_hp * self.storm_thresholds[0] + 1e-9:
             threshold = self.storm_thresholds.pop(0)
             self.hp = self.max_hp * threshold
             self.final_storm = threshold == .01

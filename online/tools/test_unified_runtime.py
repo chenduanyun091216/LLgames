@@ -159,12 +159,12 @@ async def run(args, report):
                         await page.wait_for_function(
                             '() => { const s = JSON.parse(ttgamesLAN.state); return '
                             's.players.every(p => p.hp > p.max_hp) && '
-                            's.world.players.every(p => p.water_haste_until > s.world.time_ms); }')
+                            's.world.players.every(p => p.invincible_until > s.world.time_ms && !p.water_haste_until); }')
                     await p1.keyboard.press('l')
                     await p2.wait_for_function(
                         '() => { const w = JSON.parse(ttgamesLAN.state).world; return '
                         'w.players.every(p => p.water_boost_until > w.time_ms); }')
-                    desktop_checks.append('Both clients receive temporary HP and water skill buffs from P1')
+                    desktop_checks.append('P1 heals both players without haste, then grants the team tidal boost')
                 x = room.game.all_players[1].x
                 if portrait:
                     cdp = await p2.context.new_cdp_session(p2)

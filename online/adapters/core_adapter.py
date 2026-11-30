@@ -103,6 +103,7 @@ class OnlineGame(Game):
             player = SharedPlayer(wallet)
             player.slot = slot
             self.players_by_slot[slot] = player
+        self.enemy_hp_mult = config.coop_enemy_hp_multiplier(len(self.players_by_slot))
         self.player = next(iter(self.players_by_slot.values()))
         with self._capture_sounds():
             if mode == 'infinite':
@@ -246,7 +247,7 @@ class OnlineGame(Game):
             self._expire_visuals(now)
             return
         accepting_input = (self.state != GameState.LEVEL_TRANSITION
-                           and not self.campaign_boss_intro_active() and not self._whale_is_swallowing())
+                           and not self.campaign_boss_intro_active() and not self._whale_transition_active())
         for p in self.players if accepting_input else ():
             dx, dy, shooting = self._inputs[p.slot]
             if now >= max(p.niu_freeze_until, p.geyser_lift_until):
@@ -626,8 +627,8 @@ class OnlineGame(Game):
                 return '当前玩家无需继续'
             self.continuing.setdefault(slot, 180)
             return None
-        if self._whale_is_swallowing():
-            return '等待巨鲸吞入动画结束'
+        if self._whale_transition_active():
+            return '等待鲸腹转场结束'
         if action == 'rage' and p.alive and not self.paused:
             self._activate_rage()
             return None
@@ -715,7 +716,7 @@ class OnlineGame(Game):
         now = config.game_ticks()
         moving = (self.phase == 'playing' and not self.paused
                   and self.state != GameState.LEVEL_TRANSITION
-                  and not self.campaign_boss_intro_active() and not self._whale_is_swallowing())
+                  and not self.campaign_boss_intro_active() and not self._whale_transition_active())
         for p in self.all_players:
             if p.slot in self.departed:
                 continue
@@ -737,6 +738,7 @@ class OnlineGame(Game):
         stage = {GameState.LEVEL_TRANSITION: 'transition', GameState.BOSS_FIGHT: 'boss'}.get(self.state, self.phase)
         return {'tick': self.tick, 'phase': self.phase, 'paused': self.paused,
                 'orientation': self.orientation, 'world_size': list(self.world_size),
+                'whale_phase': self.finale_whale.phase if self.finale_whale else None,
                 'current_level': self.current_level, 'total_levels': len(core_game.LEVEL_CONFIGS), 'stage': stage,
                 'level_title': f'第 {self.chapter} 章' if self.infinite_mode else core_game.LEVEL_CONFIGS[self.current_level - 1]['title'],
                 'transition_reward': config.CAMPAIGN_REWARDS[self.current_level - 1] if stage == 'transition' else None,

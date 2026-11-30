@@ -112,6 +112,19 @@ class SideViewTests(unittest.TestCase):
         first.encounter.damage(boss, 3, start, (255, 225, 80))
         self.assertEqual(room.snapshot()['world']['encounter']['boss']['hp'],boss['max_hp']-3)
 
+    def test_coop_enemy_health_by_team_size_across_stages(self):
+        for count, factor in enumerate((1, 1.5, 2, 2.5), 1):
+            room = RunGunRoom(player_slots=tuple(range(1, count + 1)))
+            for stage in range(3):
+                with self.subTest(count=count, stage=stage):
+                    room.start_stage(stage)
+                    solo = RunGun(stage)
+                    actor = room.actors[0]
+                    for unit, base in zip(actor.encounter.units, solo.encounter.units, strict=True):
+                        hp = base['max_hp'] * factor
+                        self.assertEqual((unit['hp'], unit['max_hp']), (hp, hp))
+                    self.assertEqual(actor.crabs, [[x, hp * factor] for x, hp in solo.crabs])
+
     def test_four_player_room_shares_camera_rescue_and_stage_progress(self):
         room = RunGunRoom(player_slots=(1, 2, 3, 4))
         first, _, third, fourth = room.actors
@@ -156,7 +169,7 @@ class SideViewTests(unittest.TestCase):
         room = RunGunRoom()
         turret = room.actors[0].encounter.units[0]
         room.actors[0].keys = {pygame.K_j}
-        for _ in range(170):
+        for _ in range(240):
             room.step()
             if not turret['hp']:
                 break

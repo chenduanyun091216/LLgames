@@ -11,23 +11,29 @@ async def main():
     screen = pygame.display.set_mode((960, 720))
     pygame.display.set_caption('海洋生物入侵 · 双人联机')
     from online.adapters.presentation import Presentation
-    renderer = Presentation(screen)
+    from game_core.main import _browser_size
+    renderer = Presentation(pygame.Surface(screen.get_size()))
     bridge = platform.window.LLOnline
+    canvas = platform.window.document.getElementById('canvas')
     bridge.readyRenderer()
     while True:
         pygame.event.get()  # Drain SDL events; DOM owns input, never accumulate them.
         payload = str(bridge.takeState())
         if payload:
             snapshot = json.loads(payload)
-            size = snapshot.get("world_size")
-            if size and tuple(size) != screen.get_size():
-                if tuple(size) not in ((960, 720), (480, 720)):
-                    raise ValueError("Invalid shared world size")
-                screen = pygame.display.set_mode(tuple(size))
-                renderer = Presentation(screen)
             if snapshot.get("world"):
                 renderer.apply(snapshot, int(bridge.slot))
-        renderer.draw()
+        view = renderer.view
+        finale = (view.infinite_background_level if view.infinite_mode else view.current_level) == 12
+        canvas.classList.toggle('whale-view', finale)
+        size = renderer.surface.get_size()
+        if finale:
+            viewport = int(platform.window.innerWidth), int(platform.window.innerHeight)
+            if min(viewport) > 0:
+                size = _browser_size(viewport, 1.75)
+        if screen.get_size() != size:
+            screen = pygame.display.set_mode(size)
+        renderer.draw(screen)
         pygame.display.flip()
         await asyncio.sleep(1 / 60)
 

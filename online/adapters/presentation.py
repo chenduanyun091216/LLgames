@@ -7,6 +7,7 @@ from game_core.background import make_background
 from game_core.sounds import play_sound, start_music, advance_music
 from game_core.game import Game, GameState
 from game_core.menu_dialogs import results_actions
+from game_core.render import RenderSurface
 from game_core.asset_loader import scale_surface_cached
 from game_core.bosses.skills import BossSignature
 from game_core.sprites import (make_player_surface, make_fire_player_surface,
@@ -287,7 +288,7 @@ class Presentation:
         if name not in CLASSES: raise ValueError('Unknown visual type')
         if name == 'Player': return E.Player()
         if name == 'Enemy': return E.Enemy(record['edef'])
-        if name in ('Boss', 'NiuBoss', 'ZongBoss', 'OrochiBoss', 'MechaLizardBoss', 'AncientWhaleBoss', 'ShieldfishBoss'):
+        if issubclass(CLASSES[name], E.Boss):
             boss = CLASSES[name](record['bdef'], self.view.difficulty)
             boss.intro_until = 0
             return boss
@@ -439,7 +440,7 @@ class Presentation:
             self._music_boss = music
         allowed_sounds = {'shoot_pistol','shoot_rifle','shoot_shotgun','shoot_sniper','hit','boss_hit','niu_shield_hit','niu_axe_impact',
             'coin','buy','error','level_up','game_over','boss_appear','fire_cast','ice_cast','player_hit',
-            'water_cast','grenade','lightning','orochi_thunder','storm','laser','laser_hit','dart_cast','dart_burst','kill'}
+            'water_cast','grenade','lightning','whale_call','orochi_thunder','storm','laser','laser_hit','dart_cast','dart_burst','kill'}
         for event in full_snapshot.get('events',[]):
             ident = event.get('id')
             if type(ident) is not int or ident <= self._last_sound_id:
@@ -479,5 +480,16 @@ class Presentation:
                     self.view.bg_transition_prev = previous_background
                 self.view.desktop_controls = was_desktop
         else:
-            self.view.draw()
+            if target is not None and target.get_size() != self.surface.get_size():
+                size = self.surface.get_size()
+                rect = pygame.Rect((0, 0), size).fit(target.get_rect())
+                background = self.view.scrolling_background(target.get_size(), room_size=size)
+                if background is not None:
+                    target.blit(background, (0, 0))
+                else:
+                    target.fill(config.OCEAN_DEEP)
+                config.SCR = RenderSurface(target, size, rect.size, rect.topleft)
+                self.view.draw(draw_background=background is None)
+            else:
+                self.view.draw()
             advance_music()

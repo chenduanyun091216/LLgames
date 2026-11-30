@@ -49,7 +49,7 @@ class WeaponUpgradeEffectsTests(unittest.TestCase):
                     normal = game.bullets[0]
                     base = config.CAMPAIGN_BULLET_DAMAGE['rifle']
                     self.assertAlmostEqual(normal.damage, base * (1 + .1 * level))
-                    gap = math.ceil(math.ceil(200 / .70) / (1 + config.RIFLE_SPEED_PER_LEVEL * level))
+                    gap = math.ceil(math.ceil(200 / .70) / (1 + .10 * level))
                     self.assertFalse(game.player.can_shoot(10000 + gap - 1))
                     self.assertTrue(game.player.can_shoot(10000 + gap))
                     self.fire(game, chance - .001).assert_called_once_with()
@@ -97,9 +97,8 @@ class WeaponUpgradeEffectsTests(unittest.TestCase):
                 self.fire(game, chance - .001).assert_called_once_with()
                 self.assertEqual(game.player.sniper_haste_until, 13000)
                 self.assertEqual(game.bullets[0].damage, config.SNIPER_MISSILE_DAMAGE[level - 1])
-                delay = math.ceil(config.WEAPON_DEFS['sniper'].fire_rate / .70) / (1 + .10 * level)
-                normal_gap = math.ceil(delay)
-                fast_gap = math.ceil(delay / 1.5)
+                normal_gap = math.ceil(config.WEAPON_DEFS['sniper'].fire_rate / .70)
+                fast_gap = math.ceil(normal_gap / 1.2)
                 for now, gap in ((12999, fast_gap), (13000, normal_gap)):
                     game.player.last_shot_time = now - gap + 1
                     self.assertFalse(game.player.can_shoot(now))
@@ -181,10 +180,16 @@ class WeaponUpgradeEffectsTests(unittest.TestCase):
             with patch('game_core.game.random.random', return_value=0):
                 game._shoot(now)
             self.assertEqual(game.player.sniper_haste_until, now + 3000)
-        normal_gap = math.ceil(config.WEAPON_DEFS['sniper'].fire_rate / .70)
-        fast_gap = math.ceil(normal_gap / 1.1 / 1.5)
+        fast_gap = math.ceil(560 / 1.2)
         self.assertFalse(game.player.can_shoot(11000 + fast_gap - 1))
         self.assertTrue(game.player.can_shoot(11000 + fast_gap))
+        self.assertTrue(game.try_switch_weapon('pistol'))
+        game.player.last_shot_time = 12000
+        self.assertFalse(game.player.can_shoot(12333))
+        self.assertTrue(game.player.can_shoot(12334))
+        game.player.last_shot_time = 13999
+        self.assertFalse(game.player.can_shoot(14398))
+        self.assertTrue(game.player.can_shoot(14399))
         game._start_game('medium')
         self.assertEqual(game.player.sniper_haste_until, 0)
         game.player.sniper_haste_until = 20000

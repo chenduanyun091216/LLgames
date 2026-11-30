@@ -63,6 +63,7 @@ test('offline navigation and temporary server failure use the complete cached pa
         const instance = worker(fetch);
         assert.equal(await instance.request('/'), instance.cachedPage);
         assert.equal(await instance.request('/play.html'), instance.cachedPage);
+        assert.equal(instance.request('/latest.html'), undefined);
     }
 });
 

@@ -11,7 +11,7 @@ import pygame
 
 from .. import animation, config
 from ..asset_loader import image_asset, scale_surface_cached
-from ..entities import Boss, BossProjectile
+from ..entities import Boss, BossProjectile, DRAGON_FIREBALL_IMAGE
 from ..render import Draw, RenderSurface, blit_effect, effect_layer
 from ..visuals import draw_glow, draw_missile_trail
 
@@ -30,7 +30,10 @@ EFFECT_ASSETS = {
     'tidal_crescent': 'bosses/ancient_whale/effects/whale_tidal_crescent.png',
     'rune_geyser': 'bosses/ancient_whale/effects/whale_rune_geyser.png',
     'ancient_pearl': 'bosses/ancient_whale/effects/whale_ancient_pearl.png',
+    'whale_ember': DRAGON_FIREBALL_IMAGE,
 }
+EFFECT_ASSETS['fluke_wave'] = EFFECT_ASSETS['tidal_crescent']
+CRESCENTS = ('tidal_crescent', 'fluke_wave')
 RINGS = ('emp_ring',)
 LANES = ('plasma_rail', 'rune_geyser')
 GEYSER_PEEK_MS = 460
@@ -55,7 +58,7 @@ BOSS_EFFECT_IMAGES = {
     'boss_mecha_lizard': (EFFECT_ASSETS['guided_missile'], EFFECT_ASSETS['molten_burst'],
                           EMP_ORB_ASSET, 'bosses/mecha_lizard/anim_boss_mecha_lizard.png'),
     'boss_ancient_whale': (EFFECT_ASSETS['tidal_crescent'], EFFECT_ASSETS['rune_geyser'],
-                           EFFECT_ASSETS['ancient_pearl'], 'enemies/enemy_ancient_rift.png'),
+                           EFFECT_ASSETS['ancient_pearl'], DRAGON_FIREBALL_IMAGE, 'enemies/enemy_ancient_rift.png'),
 }
 
 
@@ -85,6 +88,12 @@ def _whale_swim_frame(image, direction):
     return pygame.transform.rotate(image, 7 * direction)
 
 
+@lru_cache(maxsize=64)
+def _ember_sprite(image, height, angle):
+    width = max(1, round(height * image.get_width() / image.get_height()))
+    return pygame.transform.rotate(scale_surface_cached(image, (width, height)), angle)
+
+
 class AbyssProjectile(BossProjectile):
     """One serializable attack object, harmless until its visible warning ends.
 
@@ -102,9 +111,9 @@ class AbyssProjectile(BossProjectile):
         self.last_update = self.spawn_time
         self.visual_scale = scale
         self.r = {'guided_missile': 14, 'molten_burst': 30, 'emp_ring': 23,
-                  'ancient_pearl': 30, 'pearl_fragment': 8}.get(skill, 12) * scale
-        self.width = (148 if skill == 'tidal_crescent' else 54) * scale
-        self.height = (40 if skill == 'tidal_crescent' else 28) * scale
+                  'ancient_pearl': 30, 'pearl_fragment': 8, 'whale_ember': 19}.get(skill, 12) * scale
+        self.width = (148 if skill in CRESCENTS else 54) * scale
+        self.height = (40 if skill in CRESCENTS else 28) * scale
         self.ring_radius = 0.0
         self.ring_speed = (150 if skill == 'emp_ring' else 170) * scale
         self.ring_thickness = 13 * scale
@@ -308,7 +317,7 @@ class AbyssProjectile(BossProjectile):
                 radius = self.ring_radius + max(0, self._active_age() - EMP_BURST_AT_MS) * .29 + self.r
             return pygame.Rect(round(self.x - radius), round(self.y - radius),
                                math.ceil(2 * radius), math.ceil(2 * radius))
-        if self.skill == 'tidal_crescent':
+        if self.skill in CRESCENTS:
             return pygame.Rect(round(self.x - self.width / 2), round(self.y - self.height / 2),
                                round(self.width), round(self.height))
         return super().rect()
@@ -343,7 +352,7 @@ class AbyssProjectile(BossProjectile):
             return any(band.clipline(a, b) for a, b in zip(points, points[1:]))
         if self.skill == 'rune_geyser':
             return self._active_age() < GEYSER_BREAK_MS
-        if self.skill in LANES or self.skill == 'tidal_crescent':
+        if self.skill in LANES + CRESCENTS:
             return True
         nearest_x = max(rect.left, min(self.x, rect.right))
         nearest_y = max(rect.top, min(self.y, rect.bottom))
@@ -368,6 +377,35 @@ class AbyssProjectile(BossProjectile):
         if not self.alive:
             return
         active = self.is_active()
+        if self.skill == 'whale_ember':
+            rad = math.radians(self.angle)
+            dx, dy = math.sin(rad), math.cos(rad)
+            if not active:
+                charge = min(1, max(0, (config.game_ticks() - self.spawn_time) / self.warning_ms))
+                reach = self.r * (2 + 5 * charge)
+                Draw.line(surf, (255, 177, 78), (self.x, self.y),
+                          (self.x + dx * reach, self.y + dy * reach), 2)
+                Draw.circle(surf, (255, 208, 108), (self.x, self.y), max(2, round(self.r * charge)), 2)
+            else:
+                image = image_asset(DRAGON_FIREBALL_IMAGE)
+                draw_glow(surf, (self.x, self.y), round(2 * self.r), (255, 100, 38), 120)
+                if image is not None:
+                    scale = surf.scale if isinstance(surf, RenderSurface) else 1
+                    # The bright ball is at the foot of the flame. Anchor it to the hit circle.
+                    height = max(3, round(self.r * 4.5 * scale))
+                    art = _ember_sprite(image, height, round(self.angle / 5) * 5)
+                    _blit(surf, art, (self.x - dx * self.r * 1.05, self.y - dy * self.r * 1.05))
+                else:
+                    Draw.circle(surf, (255, 193, 75), (self.x, self.y), round(self.r))
+            return
+        if self.skill == 'fluke_wave' and not active:
+            if config.game_ticks() < self.spawn_time + self.warning_ms - 750:
+                return
+            x, y, w = self.x, self.y, self.width
+            Draw.lines(surf, (122, 230, 248), False,
+                       ((x - w * .5, y), (x - w * .25, y + 5), (x, y + 8),
+                        (x + w * .25, y + 5), (x + w * .5, y)), 2)
+            return
         color = (255, 179, 65) if self.skill in ('molten_burst', 'ancient_pearl') else (95, 230, 255)
         if self.skill == 'plasma_rail':
             grip = self.x, self.y
@@ -434,7 +472,7 @@ class AbyssProjectile(BossProjectile):
         effect_size = None
         if self.skill == 'ancient_pearl':
             effect_size = (max(1, round(self.r * 3 * scale)),) * 2
-        elif self.skill == 'tidal_crescent':
+        elif self.skill in CRESCENTS:
             effect_size = (max(1, round(self.width * scale)),
                            max(1, round(self.height * 2.2 * scale)))
         image = image_asset(EFFECT_ASSETS[self.skill], effect_size)
@@ -470,7 +508,7 @@ class AbyssProjectile(BossProjectile):
         if self.skill in LANES:
             size = (self.width * 1.35, self.height)
             center = (self.x, self.y + self.height / 2)
-        elif self.skill == 'tidal_crescent':
+        elif self.skill in CRESCENTS:
             size, center = (self.width, self.height * 2.2), (self.x, self.y)
         else:
             size, center = (self.r * 3, self.r * 3), (self.x, self.y)
@@ -686,6 +724,7 @@ class MechaLizardBoss(AbyssBoss):
 
 class AncientWhaleBoss(AbyssBoss):
     SKILLS = ('tidal_crescent', 'rune_geyser', 'ancient_pearl', 'whale_suction')
+    OPENING_SKILLS = ('tidal_crescent', 'rune_geyser', 'ancient_pearl')
     CAST_SKILLS = SKILLS
     SUCTION_MS = 5000
     SWALLOW_MS = 700
@@ -776,7 +815,7 @@ class AncientWhaleBoss(AbyssBoss):
 
     def _next_attack_skill(self):
         if self._pending_attack_skill is None and self._last_attack_skill is None:
-            self._pending_attack_skill = self._choose_attack_skill(('tidal_crescent', 'rune_geyser', 'ancient_pearl'))
+            self._pending_attack_skill = self._choose_attack_skill(self.OPENING_SKILLS)
         return super()._next_attack_skill()
 
     def draw(self, surf, *, visual_scale=1):

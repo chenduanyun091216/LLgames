@@ -920,13 +920,16 @@ class MobileWebTests(unittest.TestCase):
                     game.update()
                 boss = game.boss
                 self.assertEqual(game.infinite_boss_index, defeated)
-                self.assertEqual(boss.bdef['key'], config.BOSS_DEFS[defeated % cycle]['key'])
-                self.assertGreater(boss.max_hp, previous_hp)
+                stage = config.LEVEL_CONFIGS[defeated % cycle]
+                self.assertEqual(boss.bdef['key'], config.BOSS_DEFS[stage['boss_idx']]['key'])
+                total_hp = boss.max_hp + (sum(boss.trial_hp) if game.finale_whale else 0)
+                self.assertEqual(total_hp, game._infinite_boss_hp())
+                self.assertGreater(total_hp, previous_hp)
                 self.assertLessEqual(boss.attack_interval, previous_interval)
                 self.assertGreaterEqual(boss.attack_interval, config.INFINITE_PROGRESSION['boss_attack_min_ms'])
                 if boss.bdef['key'] == 'boss_niu':
                     self.assertEqual(len(boss.shield_thresholds), 2 if defeated < 2 * cycle else 3)
-                previous_hp, previous_interval = boss.max_hp, boss.attack_interval
+                previous_hp, previous_interval = total_hp, boss.attack_interval
                 if isinstance(boss, OrochiBoss):
                     boss._start_death(config.game_ticks() - boss.DEATH_DURATION)
                 else:
@@ -1153,7 +1156,7 @@ class MobileWebTests(unittest.TestCase):
                 normal_speed = game._player_speed(player, 1000)
                 with patch('game_core.config.game_ticks', return_value=1000):
                     game._activate_rage()
-                self.assertAlmostEqual(game._player_speed(player, 20999), normal_speed * 1.6)
+                self.assertAlmostEqual(game._player_speed(player, 20999), normal_speed * 1.25)
                 self.assertAlmostEqual(game._player_speed(player, 21000), normal_speed)
 
     def test_web_speed_and_pause_exit(self):

@@ -18,7 +18,7 @@ class PositionBuffer:
         scroll = game.get('background_scroll_ticks', 0)
         context = (state.get('match_id'), state.get('orientation'),
                    game.get('current_level'), game.get('infinite_background_level'),
-                   game.get('infinite_mode'), state.get('phase'), state.get('paused'))
+                   game.get('infinite_mode'), state.get('phase'), state.get('whale_phase'), state.get('paused'))
         if (context != self.context or self.offset is None
                 or self.frames and (stamp < self.frames[-1][0]
                                     or now - self.frames[-1][2] > 250

@@ -114,7 +114,7 @@ def draw_scene(a,target,*,teammates=()):
             rect=a.crab_rect(origin)
             sprite(image_asset('enemies/enemy_crab.png'),rect.centerx-cam,rect.bottom+3,48,37)
     e=a.encounter
-    boss_name,boss_asset,boss_max=BOSSES[a.stage]
+    boss_name,boss_asset,_=BOSSES[a.stage]
     for u in e.units:
         x,y=u['x']-cam,u['y']
         if not u['hp'] or not -110<x<1070:continue
@@ -143,7 +143,7 @@ def draw_scene(a,target,*,teammates=()):
             r(s,(27,36,53),(310,15,340,45),border_radius=6)
             label(boss_name,324,19,15,(255,219,158),True)
             r(s,(85,55,65),(325,46,310,5))
-            r(s,(242,131,79),(325,46,310*u['hp']/boss_max,5))
+            r(s,(242,131,79),(325,46,310*u['hp']/u['max_hp'],5))
     for kind,x,_,start,end in e.zones:
         x-=cam
         if e.clock<start:

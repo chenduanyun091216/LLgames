@@ -633,8 +633,12 @@ class LAN:
         key = next_level, size, image_variant()
         if key != self.panorama_key:
             self.panorama_key = key
-            self.panorama_steps = prepare_web_panorama(*key)
-        if self.panorama_steps is not None and next(self.panorama_steps, True):
+            if next_level == 12:
+                from game_core.main import _load_browser_level_art
+                self.panorama_steps = _load_browser_level_art(*key, (), ())
+            else:
+                self.panorama_steps = prepare_web_panorama(*key)
+        if self.panorama_steps is not None and next(self.panorama_steps, True) is True:
             self.panorama_steps = None
 
     def _warm_trench_art(self, wave_time=None):
@@ -700,7 +704,7 @@ class LAN:
         self.prediction_speed = me.get('move_speed', 0)
         self.predicting = (active and self.prediction_speed > 0
                            and 'input_seq' in me and 'input_age_ms' in me)
-        context = (state['match_id'], state['orientation'], state.get('current_level'), self.predicting)
+        context = (state['match_id'], state['orientation'], state.get('current_level'), state.get('whale_phase'), self.predicting)
         context_changed = context != self.prediction_context
         if context_changed:
             self.prediction = LocalPrediction()
@@ -855,7 +859,8 @@ class LAN:
                 for text, font_size, bold, color, x, y, w, h, align in labels)
         from game_core.background import background_art, draw_scrolling_background_art, scrolling_background_art, trench_boss_art
         level = view.infinite_background_level if view.infinite_mode else view.current_level
-        if view.web or self.desktop_level_art is not None:
+        finale = level == 12
+        if not finale and (view.web or self.desktop_level_art is not None):
             self._prepare_next_panorama(view, level, view_size)
         if view.web and level == 11 and view.boss is None:
             # A running party can reach the trench without visiting the lobby.
@@ -863,7 +868,8 @@ class LAN:
             self._warm_trench_art(now)
         if target.get_size() != view_size:
             target.fill(config.OCEAN_DEEP)
-        background = view.trench_boss_background(view_size)
+        background = (view.scrolling_background(view_size, room_size=size) if finale
+                      else view.trench_boss_background(view_size))
         scrolling = background is None and self.render_scroll is not None and view._scrolls_background()
         progress = self.render_scroll / BACKGROUND_SCROLL_TICKS if scrolling else None
         subpixel = scrolling and self.render_density == 2

@@ -112,8 +112,9 @@ def _art(image, rect):
 
 
 def _boss_art(level):
-    boss = config.BOSS_DEFS[config.LEVEL_CONFIGS[level - 1]['boss_idx']]
-    return image_asset(boss.get('sprite_asset', f"bosses/{boss['key']}.png"))
+    info = config.LEVEL_CONFIGS[level - 1]
+    boss = config.BOSS_DEFS[info['boss_idx']]
+    return image_asset(info.get('boss_art') or boss.get('sprite_asset', f"bosses/{boss['key']}.png"))
 
 
 @lru_cache(maxsize=2)
@@ -524,9 +525,13 @@ def campaign_rects(game):
 
 @lru_cache(maxsize=24)
 def _chapter_scene(atlas, level, size, dark):
-    w, h = atlas.get_width() // 4, atlas.get_height() // 3
-    row, col = divmod(level - 1, 4)
-    image = atlas.subsurface((col * w, row * h, w, h))
+    if level in (10, 12):
+        image = atlas
+        w, h = image.get_size()
+    else:
+        w, h = atlas.get_width() // 4, atlas.get_height() // 3
+        row, col = divmod(level - 1, 4)
+        image = atlas.subsurface((col * w, row * h, w, h))
     dest_w, dest_h = size
     crop_w = min(w, max(1, round(h * dest_w / dest_h)))
     crop_h = min(h, max(1, round(w * dest_h / dest_w)))
@@ -547,7 +552,8 @@ def _shade_menu_scene(result, dark):
 
 
 def _scene(rect, level, darkness):
-    atlas = image_asset('ui/chapter_scenes.png')
+    artwork = {10: 'ui/temple-orochi.png', 12: 'ui/leviathan.png'}
+    atlas = image_asset(artwork.get(level, 'ui/chapter_scenes.png'))
     if atlas is not None and rect.w > 0 and rect.h > 0:
         target = config.SCR
         if isinstance(target, RenderSurface):

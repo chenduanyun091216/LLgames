@@ -23,7 +23,13 @@ BROWSER_QUALITIES = (1.5, 1.75, 2)
 def _load_desktop_level_art(level, size, variant, title_assets, effect_assets):
     from .background import load_panorama
 
-    panorama = load_panorama(level, size, variant)
+    if level == 12:
+        from .bosses.whale_scene import background
+        panorama = background('outside', size, variant)
+        background('inhaling', size, variant)
+        background('inside', size, variant)
+    else:
+        panorama = load_panorama(level, size, variant)
     images = asset_loader.prepare_images(title_assets, variant)
     for surface, _ in images.values():
         trim_transparent(surface)
@@ -34,11 +40,18 @@ def _load_desktop_level_art(level, size, variant, title_assets, effect_assets):
 def _load_browser_level_art(level, size, variant, title_assets, effect_assets):
     from .background import load_panorama, make_background
 
-    panorama = load_panorama(level, size, variant)
-    yield panorama
-    if panorama is not None:
-        make_background(level, art_size=size, scrolling=True)
-        yield
+    if level == 12:
+        from .bosses.whale_scene import background
+        yield background('outside', size, variant)
+        for phase in ('inhaling', 'inside'):
+            background(phase, size, variant)
+            yield
+    else:
+        panorama = load_panorama(level, size, variant)
+        yield panorama
+        if panorama is not None:
+            make_background(level, art_size=size, scrolling=True)
+            yield
     for filename in title_assets:
         image = asset_loader.image_asset(filename)
         if image is not None:
@@ -78,7 +91,7 @@ class _CampaignPreload:
             self.panorama, images = self.task.result()
             asset_loader.remember_prepared_images(images)
             self.task = None
-            if self.panorama is not None and logical_background:
+            if self.panorama is not None and logical_background and level != 12:
                 make_background(level, art_size=size, scrolling=True)
         if browser_ready and self.remaining is not None:
             try:
@@ -671,13 +684,13 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 draw_ui(json.dumps(labels, separators=(",", ":")), *frame[1:])
                 previous_ui = frame
         if not hidden and game.difficulty and game.state in advancing_states:
-            if game.infinite_mode and use_hd and game.bg_transition_prev is None:
+            if game.infinite_mode and level != 11 and use_hd and game.bg_transition_prev is None:
                 next_level = level % len(config.INFINITE_BOSS_HP) + 1
                 background_key = (next_level, scene.get_size(), config.VIEW_SIZE)
                 if background_key != warmed_background:
                     make_background(next_level, art_size=config.VIEW_SIZE)
                     warmed_background = background_key
-            elif not game.infinite_mode and level < len(config.LEVEL_CONFIGS):
+            elif level == 11 or (not game.infinite_mode and level < len(config.LEVEL_CONFIGS)):
                 if game.web_level_intro_active():
                     # Let the new level card finish fading in before loading ahead.
                     browser_ready = game.level_title_until - game._level_title_ticks() < 2000

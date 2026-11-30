@@ -343,6 +343,7 @@ _SOUND_BUILDERS = {
     'courier_power': lambda: _gen_tone(150, 380, .18, 'soft', .18),
     'courier_leak': lambda: _gen_tone(920, 690, .35, 'soft', .22),
     'courier_latch': lambda: _gen_tone(520, 220, .12, 'triangle', .23),
+    'whale_call': lambda: _gen_tone(148, 46, 1.35, 'soft', .36, attack=.15, decay=2.3),
     'courier_whale': lambda: _gen_tone(230, 95, .61, 'sine', .24),
     'courier_deliver': _snd_level_up,
     'courier_impact': _snd_player_hit,

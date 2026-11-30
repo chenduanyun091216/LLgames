@@ -47,11 +47,12 @@ class CampaignAdapterTests(unittest.TestCase):
         finally:
             random.setstate(rng)
 
-    def test_infinite_rollover_and_orochi_bubble_health_in_shared_view(self):
-        game = self.boss_game(12, mode='infinite')
+    def test_infinite_temple_orochi_locks_health_and_shares_its_bubbles(self):
+        game = self.boss_game(10, mode='infinite')
         boss = game.boss
-        boss._start_skill('storm', config.game_ticks())
-        cap = config.INFINITE_PROGRESSION['orochi_head_health_cap']
+        boss.hit_by('sniper', boss.max_hp * 2)
+        self.assertEqual((boss.hp, boss.skill), (boss.max_hp * .5, 'storm'))
+        cap = config.INFINITE_PROGRESSION['orochi_head_health_cap'] * 1.5
         bubble_hp = cap * boss.STORM_HEAD_HP_RATIO
         self.assertEqual(boss.head_hp, [bubble_hp] * 8)
 
@@ -63,10 +64,10 @@ class CampaignAdapterTests(unittest.TestCase):
         game.tick = boss.DEATH_DURATION * config.FPS // 1000
         boss._start_death(0)
         game.step()
-        self.assertEqual((game.chapter, game.infinite_background_level), (13, 1))
+        self.assertEqual((game.chapter, game.infinite_background_level), (11, 11))
         game.background_scroll_ticks = core.BACKGROUND_SCROLL_TICKS - 1
         game.step()
-        self.assertEqual(game.boss.bdef['key'], 'boss_lobster')
+        self.assertEqual(game.boss.bdef['key'], 'boss_shieldfish')
         self.assertGreater(game.boss.max_hp, boss.max_hp)
         self.assertLess(game.boss.attack_interval, boss.attack_interval)
         self.assertTrue(all(player.alive for player in game.players))
@@ -97,17 +98,21 @@ class CampaignAdapterTests(unittest.TestCase):
                 game.step()
                 self.assertEqual(game.tick, 2)
 
-    def test_infinite_whale_interrupt_hint_matches_shared_battle(self):
-        game = self.boss_game(22, mode='infinite')
-        boss = game.boss
-        boss.current_skill = 'whale_suction'
-        boss.skill_started_at = config.game_ticks()
-        boss.suction_start_hp = boss.hp
-        boss.hp -= 5
+    def test_infinite_whale_shares_belly_opponent_health_and_deadline(self):
+        game = self.boss_game(24, mode='infinite')
+        whale = game.boss
+        whale.hit_by('sniper', whale.max_hp)
+        with patch('game_core.bosses.leviathan.random') as draw:
+            draw.choice.return_value = 6
+            for _ in range(96):
+                game.step()
         view = Presentation(pygame.Surface(game.world_size))
         view.apply(game.snapshot(), 2)
-        self.assertEqual(boss.suction_damage_remaining, 12)
-        self.assertEqual(view.view.boss.suction_damage_remaining, boss.suction_damage_remaining)
+        remote = view.view.finale_whale
+        self.assertEqual((remote.phase, remote.deadline, remote.trial_hp), ('inside', whale.deadline, whale.trial_hp))
+        self.assertEqual(view.view.boss.bdef['campaign_level'], 6)
+        self.assertAlmostEqual(view.view.boss.max_hp, remote.max_hp * .60)
+        self.assertEqual((game.chapter, game.score), (24, 0))
 
     def test_signatures_preserve_original_geometry_and_per_player_hits(self):
         for level in (1, 3, 4, 6):
@@ -303,7 +308,7 @@ class CampaignAdapterTests(unittest.TestCase):
     def test_orochi_slam_split_and_laser_geometry_hits_both(self):
         for skill in ('slam', 'split', 'laser'):
             with self.subTest(skill=skill):
-                game = self.boss_game(12)
+                game = self.boss_game(10)
                 boss = game.boss
                 boss._start_skill(skill, 0)
                 now = boss.SLAM_IMPACT if skill == 'slam' else boss.LASER_WARNING if skill == 'laser' else 100
@@ -326,7 +331,7 @@ class CampaignAdapterTests(unittest.TestCase):
 
     def test_orochi_special_contact_exclusions(self):
         for skill in ('split', 'storm', 'laser'):
-            game = self.boss_game(12)
+            game = self.boss_game(10)
             game.boss._start_skill(skill, 0)
             body = game.boss.hitboxes()[0]
             self.stack(game, body.centerx, body.centery)
@@ -350,8 +355,8 @@ class CampaignAdapterTests(unittest.TestCase):
         boss.hit_by('pistol', 10)
         self.assertTrue(all(a < b for a, b in zip(boss.body_hp, bodies)))
 
-    def test_orochi_threshold_and_death_animation_precede_victory(self):
-        game = self.boss_game(12)
+    def test_orochi_threshold_and_death_animation_precede_temple_clear(self):
+        game = self.boss_game(10)
         boss = game.boss
         boss.hit_by('pistol', boss.max_hp)
         self.assertEqual(boss.skill, 'storm')
@@ -362,14 +367,8 @@ class CampaignAdapterTests(unittest.TestCase):
         game.tick = (boss.DEATH_DURATION * 60 + 999) // 1000
         config.campaign_time_ms = round(game.tick * 1000 / 60)
         game._settle_boss_if_killed()
-        self.assertEqual(game.phase, 'won')
-        tick = game.tick
-        game.step()
-        self.assertEqual(game.tick, tick + 1)
-        for _ in range(240):
-            game.step()
-        self.assertEqual(game.tick, tick + 240)
-        self.assertEqual(game.phase, 'won')
+        self.assertEqual(game.snapshot()['stage'], 'transition')
+        self.assertEqual(game.current_level, 10)
 
     def test_boss_clear_heals_each_survivor_but_never_revives(self):
         game = self.boss_game(1)
@@ -401,7 +400,7 @@ class CampaignAdapterTests(unittest.TestCase):
     def test_orochi_sound_capture_restores_both_bindings_even_on_error(self):
         from game_core import entities
         from game_core.bosses import orochi
-        game = self.boss_game(12)
+        game = self.boss_game(10)
         original = core.play_sound, orochi.play_sound, entities.play_sound
         with self.assertRaises(RuntimeError):
             with game._capture_sounds():

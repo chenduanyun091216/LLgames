@@ -333,7 +333,12 @@ class CoOpRulesTests(unittest.TestCase):
                 self.assertEqual([p for p, _ in game.water_heal_effects], [p1, p2])
                 for p in (p1, p2):
                     self.assertEqual(p.invincible_until, 2000 if mode == 'infinite' else 800)
-                    self.assertEqual(p.water_haste_until, 5000 if mode == 'infinite' else 0)
+                    p.last_shot_time = 0
+                    self.assertFalse(p.can_shoot(399))
+                    self.assertTrue(p.can_shoot(400))
+                heal_ready = 9000 if mode == 'infinite' else 12000
+                self.assertFalse(game._skill_ready(caster, 'water_heal', heal_ready - 1))
+                self.assertTrue(game._skill_ready(caster, 'water_heal', heal_ready))
                 self.assertIsNone(game.action(caster_slot, 'skill1'))
                 self.assertEqual(len(game.water_heal_effects), 2)
                 self.assertIsNone(game.action(caster_slot, 'skill2'))

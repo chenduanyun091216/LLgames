@@ -24,6 +24,11 @@ class RunGunRoom:
                        for i in range(len(self.player_slots))]
         self._actors_by_slot = dict(zip(self.player_slots, self.actors))
         lead = self.actors[0]
+        hp_mult = config.coop_enemy_hp_multiplier(len(self.player_slots))
+        for unit in lead.encounter.units:
+            unit['hp'] = unit['max_hp'] = unit['max_hp'] * hp_mult
+        for crab in lead.crabs:
+            crab[1] *= hp_mult
         for actor in self.actors[1:]:
             actor.crabs = lead.crabs
             actor.objectives = lead.objectives

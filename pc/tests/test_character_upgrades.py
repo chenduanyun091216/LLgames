@@ -118,7 +118,7 @@ class CharacterUpgradeTests(unittest.TestCase):
         self.assertEqual(game.enemy_freeze_until, 0)
 
     def test_ice_freezes_small_enemy_and_orochi_windup_while_inflight_shot_moves(self):
-        game = self.game(level=12)
+        game = self.game(level=10)
         game._trigger_boss()
         self.equip(game, 'ice', 3)
         boss = game.boss
@@ -151,9 +151,9 @@ class CharacterUpgradeTests(unittest.TestCase):
         self.equip(game, 'water', 1)
         self.cast(game, .0)
         game.player.last_shot_time = self.now
-        self.assertFalse(game.player.can_shoot(self.now + 266))
-        self.assertTrue(game.player.can_shoot(self.now + 267))
-        self.assertAlmostEqual(game._player_speed(game.player, self.now + 3999), 5.2 * 1.3)
+        self.assertFalse(game.player.can_shoot(self.now + 399))
+        self.assertTrue(game.player.can_shoot(self.now + 400))
+        self.assertAlmostEqual(game._player_speed(game.player, self.now + 3999), 5.2 * 1.25)
         self.assertAlmostEqual(game._player_speed(game.player, self.now + 4000), 5.2)
         game.player.last_shot_time = self.now + 4000
         self.assertFalse(game.player.can_shoot(self.now + 4267))

@@ -186,7 +186,7 @@ DEFAULT_ASSET_SCALE = 0.75
 def prepare_image(path, target_images, hd_images):
     from PIL import Image
 
-    background = re.fullmatch(r'bg[0-9]+|background|trench-boss-(wide|portrait)', path.stem)
+    background = re.fullmatch(r'bg[0-9]+|background|trench-boss-(wide|portrait)|whale-(eye-wide|eye-portrait|swim|mouth|belly)', path.stem)
     atlas = path.stem.startswith('anim_')
     # UI icons are small on both tiers. A single copy also keeps the startup title shared.
     limits = {'enemies': 512, 'players': 512, 'bosses': 1024, 'effects': 768,
@@ -201,6 +201,8 @@ def prepare_image(path, target_images, hd_images):
         original = source.convert('RGB' if background else 'RGBA')
         if background:
             max_size = (1600, 2400) if source.height > source.width else (2160, 2160)
+            if path.stem == 'whale-swim':
+                max_size = source.size
         elif atlas:
             columns, rows, edge = _atlas_layout(source, path.stem)
         else:
@@ -208,7 +210,7 @@ def prepare_image(path, target_images, hd_images):
             max_size = (limit, limit) if limit else source.size
 
         previous_size = None
-        default_scale = 1 if category in ('ui', 'weapons') else DEFAULT_ASSET_SCALE
+        default_scale = 1 if category in ('ui', 'weapons') or path.stem == 'whale-swim' else DEFAULT_ASSET_SCALE
         variants = [(target_images, default_scale)]
         if default_scale < 1:
             variants.append((hd_images, 1))
@@ -477,6 +479,8 @@ def finalize_webroot(target, pygbag_output, manifest):
     if target.offline:
         # Older workers intercept only the root and index.html.
         (webroot / 'play.html').write_text(html, encoding='utf-8')
+        # Keep this entry outside the worker's navigation fallback so it always opens the server build.
+        (webroot / 'latest.html').write_text(html, encoding='utf-8')
     sw = sw.replace('__BUILD_VERSION__', cache_version).replace('__PRECACHE__', json.dumps(precache))
     (webroot / 'sw.js').write_text(sw, encoding='utf-8')
     target.manifest.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
