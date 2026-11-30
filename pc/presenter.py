@@ -70,7 +70,7 @@ class WindowsPresenter:
             frame.draw(dstrect=destination)
         self.renderer.present()
 
-    def draw_layers(self, background, foreground, source, destination, *, fade=0, shade=0):
+    def draw_layers(self, background, foreground, source, destination, *, fade=0, shade=0, scroll_phase=0):
         scaled = source.size != destination.size
         if (background is None or background.get_size() != source.size or background.get_masks()[3]
                 or background.get_alpha() is not None or background.get_colorkey() is not None
@@ -123,7 +123,16 @@ class WindowsPresenter:
             self.renderer.clear()
         layer_rect = pygame.Rect((0, 0), source.size) if scaled else destination
         try:
-            self.background.draw(pygame.Rect(background.get_abs_offset(), source.size), layer_rect)
+            crop = pygame.Rect(background.get_abs_offset(), source.size)
+            self.background.draw(crop, layer_rect)
+            if scroll_phase:
+                self.background.blend_mode = pygame.BLENDMODE_BLEND
+                self.background.alpha = abs(scroll_phase) * 64
+                try:
+                    self.background.draw(crop.move(0, 1 if scroll_phase > 0 else -1), layer_rect)
+                finally:
+                    self.background.alpha = 255
+                    self.background.blend_mode = pygame.BLENDMODE_NONE
             if shade:
                 self._draw_scrim(layer_rect, (2, 16, 25, shade))
             for region in regions:

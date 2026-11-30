@@ -186,7 +186,7 @@ DEFAULT_ASSET_SCALE = 0.75
 def prepare_image(path, target_images, hd_images):
     from PIL import Image
 
-    background = re.fullmatch(r'bg[0-9]+|background|trench-boss-(wide|portrait)|whale-(eye-wide|eye-portrait|swim|mouth|belly)', path.stem)
+    background = re.fullmatch(r'bg[0-9]+|background|trench-boss-(wide|portrait)|whale-(eye-wide|eye-portrait|swim|mouth(-closed)?|belly)', path.stem)
     atlas = path.stem.startswith('anim_')
     # UI icons are small on both tiers. A single copy also keeps the startup title shared.
     limits = {'enemies': 512, 'players': 512, 'bosses': 1024, 'effects': 768,

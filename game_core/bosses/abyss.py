@@ -11,7 +11,7 @@ import pygame
 
 from .. import animation, config
 from ..asset_loader import image_asset, scale_surface_cached
-from ..entities import Boss, BossProjectile, DRAGON_FIREBALL_IMAGE
+from ..entities import Boss, BossProjectile
 from ..render import Draw, RenderSurface, blit_effect, effect_layer
 from ..visuals import draw_glow, draw_missile_trail
 
@@ -27,12 +27,13 @@ EFFECT_ASSETS = {
     'guided_missile': 'bosses/mecha_lizard/effects/mecha_guided_missile.png',
     'emp_ring': 'bosses/mecha_lizard/effects/mecha_emp_ring.png',
     'molten_burst': 'bosses/mecha_lizard/effects/mecha_molten_burst.png',
-    'tidal_crescent': 'bosses/ancient_whale/effects/whale_tidal_crescent.png',
-    'rune_geyser': 'bosses/ancient_whale/effects/whale_rune_geyser.png',
-    'ancient_pearl': 'bosses/ancient_whale/effects/whale_ancient_pearl.png',
-    'whale_ember': DRAGON_FIREBALL_IMAGE,
+    'tidal_crescent': 'bosses/ancient_whale/effects/whale_reef_crescent.png',
+    'rune_geyser': 'bosses/ancient_whale/effects/whale_breach_column.png',
+    'ancient_pearl': 'bosses/ancient_whale/effects/whale_gilded_pearl.png',
+    'whale_ember': 'bosses/ancient_whale/effects/whale_tidefire.png',
+    'fluke_wave': 'bosses/ancient_whale/effects/whale_fluke_breaker.png',
+    'pearl_fragment': 'bosses/ancient_whale/effects/whale_nacre_shard.png',
 }
-EFFECT_ASSETS['fluke_wave'] = EFFECT_ASSETS['tidal_crescent']
 CRESCENTS = ('tidal_crescent', 'fluke_wave')
 RINGS = ('emp_ring',)
 LANES = ('plasma_rail', 'rune_geyser')
@@ -58,7 +59,8 @@ BOSS_EFFECT_IMAGES = {
     'boss_mecha_lizard': (EFFECT_ASSETS['guided_missile'], EFFECT_ASSETS['molten_burst'],
                           EMP_ORB_ASSET, 'bosses/mecha_lizard/anim_boss_mecha_lizard.png'),
     'boss_ancient_whale': (EFFECT_ASSETS['tidal_crescent'], EFFECT_ASSETS['rune_geyser'],
-                           EFFECT_ASSETS['ancient_pearl'], DRAGON_FIREBALL_IMAGE, 'enemies/enemy_ancient_rift.png'),
+                           EFFECT_ASSETS['ancient_pearl'], EFFECT_ASSETS['pearl_fragment'],
+                           EFFECT_ASSETS['fluke_wave'], EFFECT_ASSETS['whale_ember'], 'enemies/enemy_ancient_rift.png'),
 }
 
 
@@ -381,20 +383,22 @@ class AbyssProjectile(BossProjectile):
             rad = math.radians(self.angle)
             dx, dy = math.sin(rad), math.cos(rad)
             if not active:
+                if not self.warning_ms:
+                    return
                 charge = min(1, max(0, (config.game_ticks() - self.spawn_time) / self.warning_ms))
                 reach = self.r * (2 + 5 * charge)
                 Draw.line(surf, (255, 177, 78), (self.x, self.y),
                           (self.x + dx * reach, self.y + dy * reach), 2)
                 Draw.circle(surf, (255, 208, 108), (self.x, self.y), max(2, round(self.r * charge)), 2)
             else:
-                image = image_asset(DRAGON_FIREBALL_IMAGE)
+                image = image_asset(EFFECT_ASSETS['whale_ember'])
                 draw_glow(surf, (self.x, self.y), round(2 * self.r), (255, 100, 38), 120)
                 if image is not None:
                     scale = surf.scale if isinstance(surf, RenderSurface) else 1
                     # The bright ball is at the foot of the flame. Anchor it to the hit circle.
                     height = max(3, round(self.r * 4.5 * scale))
                     art = _ember_sprite(image, height, round(self.angle / 5) * 5)
-                    _blit(surf, art, (self.x - dx * self.r * 1.05, self.y - dy * self.r * 1.05))
+                    _blit(surf, art, (self.x - dx * self.r * 1.65, self.y - dy * self.r * 1.65))
                 else:
                     Draw.circle(surf, (255, 193, 75), (self.x, self.y), round(self.r))
             return
@@ -456,12 +460,13 @@ class AbyssProjectile(BossProjectile):
         if self.skill == 'pearl_fragment':
             if not active:
                 return
-            rad = math.radians(self.angle)
-            dx, dy = math.sin(rad) * self.r, math.cos(rad) * self.r
-            points = [(self.x + dx, self.y + dy), (self.x - dy * .55, self.y + dx * .55),
-                      (self.x - dx * .9, self.y - dy * .9), (self.x + dy * .55, self.y - dx * .55)]
-            Draw.polygon(surf, (255, 222, 156), points)
-            Draw.polygon(surf, (189, 118, 52), points, 1)
+            scale = surf.scale if isinstance(surf, RenderSurface) else 1
+            shard = image_asset(EFFECT_ASSETS['pearl_fragment'])
+            if shard is not None:
+                art = _ember_sprite(shard, max(3, round(self.r * 2.6 * scale)), round(self.angle) - 151)
+                _blit(surf, art, (self.x, self.y))
+            else:
+                Draw.circle(surf, (255, 222, 156), (self.x, self.y), round(self.r))
             return
         if self.skill == 'rune_geyser':
             self._draw_geyser(surf, color)

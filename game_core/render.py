@@ -46,6 +46,7 @@ class RenderSurface:
                  blit_flags=0):
         self.surface = surface
         self.logical_size = logical_size
+        self.view_size = view_size
         self.scale = view_size[0] / logical_size[0]
         self.offset = offset
         self.desktop_ui = desktop_ui

@@ -3,13 +3,15 @@ import math
 import random
 
 from .. import config
-from . import whale_scene
+from . import whale_motion, whale_scene
 from .abyss import AncientWhaleBoss
 
 
 class LeviathanBoss(AncientWhaleBoss):
     THRESHOLDS = (.75, .50, .25, .01)
     TRIAL_HP_PERCENT = (60, 70, 80, 90)
+    SHELL_CLOSED_MS = 4200
+    RIFT_OPEN_MS = 2400
     TRIAL_MS = 30000
     HEAL_FRACTION = .08
     SKILLS = ('whale_embers', 'fluke_wake', 'tidal_crescent', 'rune_geyser', 'ancient_pearl')
@@ -27,6 +29,8 @@ class LeviathanBoss(AncientWhaleBoss):
         self.phase_at = self.fight_start_time = config.game_ticks()
         self.entered = True
         self.gate = 0
+        self.inhale_wake_age = None
+        self.last_eye_volley_cycle = -1
         self.trial_levels = []
         self.deadline = 0
         self.overdue = False
@@ -38,18 +42,26 @@ class LeviathanBoss(AncientWhaleBoss):
         return self.phase == 'inhaling'
 
     def swallow_progress(self, now):
-        duration = 1550 if self.gate == 1 else 1000
-        return max(0., min(1., (now - self.phase_at) / duration))
+        return max(0., min(1., (now - self.phase_at) / 1550))
 
     def swim_time(self, now):
-        return max(0, now - self.fight_start_time) + self.gate * 5500
+        pass_index = self.gate - (self.phase == 'inhaling')
+        return max(0, now - self.fight_start_time) + pass_index * 5500
+
+    def wake_age(self, now):
+        if self.phase == 'inhaling' and self.inhale_wake_age is not None:
+            return self.inhale_wake_age + now - self.phase_at
+        if self.current_skill == 'fluke_wake' and self._casting(now):
+            return now - self.skill_started_at
+        return None
 
     def update(self):
         # The painted marking and the target for bullets/auto-aim share one camera path.
         width = config.GAME_AREA_RIGHT - config.GAME_AREA_LEFT
         self.w = round(width * .19)
         self.h = max(20, round(self.w * .33))
-        mark = whale_scene.swim_mark(self.swim_time(config.game_ticks()))
+        now = config.game_ticks()
+        mark = whale_scene.swim_mark(self.swim_time(now), self.wake_age(now))
         self.x, y = whale_scene.arena_point(mark)
         self.y = y - self.h / 2
 
@@ -57,23 +69,44 @@ class LeviathanBoss(AncientWhaleBoss):
         self.size_scale = scale
         self.update()
 
+    def rift_open(self, now):
+        elapsed = max(0, now - self.fight_start_time)
+        return (self.phase == 'outside' and
+                elapsed % (self.SHELL_CLOSED_MS + self.RIFT_OPEN_MS) >= self.SHELL_CLOSED_MS)
+
+    def eye_volley(self, now, target):
+        if not self.rift_open(now):
+            return []
+        cycle = (now - self.fight_start_time) // (self.SHELL_CLOSED_MS + self.RIFT_OPEN_MS)
+        if cycle == self.last_eye_volley_cycle:
+            return []
+        self.last_eye_volley_cycle = cycle
+        x, y = self.rect().center
+        aim = math.degrees(math.atan2(target.x - x, target.y - y))
+        return [self._shot('whale_ember', x, y, angle=aim + offset, speed=4.8,
+                           warning_ms=0, active_ms=4500)
+                for offset in (-45, -27, -9, 9, 27, 45)]
+
     def collides(self, rect):
-        return self.phase == 'outside' and self.rect().colliderect(rect)
+        return self.rift_open(config.game_ticks()) and self.rect().colliderect(rect)
 
     def hitboxes(self):
-        return (self.rect(),) if self.phase == 'outside' else ()
+        return (self.rect(),) if self.rift_open(config.game_ticks()) else ()
 
     def hit_by(self, weapon_name, amount=1., source='skill', hit_rect=None):
-        if self.phase != 'outside' or amount <= 0:
+        if not self.rift_open(config.game_ticks()) or amount <= 0:
+            return
+        if hit_rect is not None and not self.rect().colliderect(hit_rect):
             return
         super().hit_by(weapon_name, amount, source, hit_rect)
         if self.gate < len(self.THRESHOLDS):
             floor = self.max_hp * self.THRESHOLDS[self.gate]
             if self.hp <= floor + 1e-9:
                 self.hp = floor
+                self.phase_at = config.game_ticks()
+                self.inhale_wake_age = self.wake_age(self.phase_at)
                 self.gate += 1
                 self.phase = 'inhaling'
-                self.phase_at = config.game_ticks()
                 self.current_skill = ''
                 self.origins.clear()
 
@@ -101,7 +134,7 @@ class LeviathanBoss(AncientWhaleBoss):
             lane = (config.GAME_AREA_RIGHT - left) / 5
             first_gap = 1 if player_x < self.x else 3
             shots = []
-            for gap, delay in ((first_gap, 950), (2, 1720)):
+            for gap, delay in zip((first_gap, 2), whale_motion.WAKE_RELEASES):
                 for index in range(5):
                     if index != gap:
                         shot = self._shot('fluke_wave', left + (index + .5) * lane,
@@ -112,20 +145,29 @@ class LeviathanBoss(AncientWhaleBoss):
         return super()._skill_shots(skill, player_x, player_y)
 
     def draw(self, surf, *, visual_scale=1):
-        if self.phase == 'outside':
-            whale_scene.draw_weak_spot(surf, self.rect(), config.game_ticks())
+        if self.phase != 'outside':
+            return
+        now = config.game_ticks()
+        opened = self.rift_open(now)
+        aperture = 0
+        if opened:
+            age = (now - self.fight_start_time) % (self.SHELL_CLOSED_MS + self.RIFT_OPEN_MS) - self.SHELL_CLOSED_MS
+            aperture = 1 + round(7 * min(1., age / 160, (self.RIFT_OPEN_MS - age) / 180))
+        whale_scene.draw_rift_eye(surf, self.rect(), aperture)
 
     def advance_inhale(self, game, now):
         if not self.origins:
             self.clear_arena(game, now)
         progress = self.swallow_progress(now)
         mouth_x, mouth_y = whale_scene.arena_point(whale_scene.MOUTH)
-        travel = progress * progress
+        travel = whale_motion.suction(progress)
         for player in game.players:
             origin = self.origins.setdefault(player, (player.x / config.SCREEN_WIDTH,
                                                        player.y / config.SCREEN_HEIGHT))
             x, y = origin[0] * config.SCREEN_WIDTH, origin[1] * config.SCREEN_HEIGHT
-            player.x = x + (mouth_x - x) * travel
+            # Drift inward in a current that straightens at the throat.
+            arc = math.sin(math.pi * travel) * config.SCREEN_WIDTH * .055
+            player.x = x + (mouth_x - x) * travel + (arc if x <= mouth_x else -arc)
             player.y = y + (mouth_y - y) * travel
         if progress < 1:
             return
@@ -164,6 +206,7 @@ class LeviathanBoss(AncientWhaleBoss):
         self.place_players(game)
         self.origins.clear()
         self.phase = 'outside'
+        self.last_eye_volley_cycle = -1
         self.phase_at = self.last_attack_time = self.fight_start_time = now
         self.hit_flashes.clear()
         self.update()
@@ -203,9 +246,8 @@ class LeviathanBoss(AncientWhaleBoss):
             return f'鲸腹 {self.gate}/4 · {tenths / 10:.1f} 秒'
         if self.phase == 'escaping' or self.gate and now - self.phase_at < 2200:
             return '超时脱困 · 巨鲸回血 8%' if self.overdue else '及时脱困 · 重返海域'
+        hint = '血瞳睁开 · 穿过火隙反击' if self.rift_open(now) else '血瞳闭合 · 清理小怪'
         if self.current_skill in ('whale_embers', 'fluke_wake') and self._casting(now):
-            return '鲸火齐射 · 横移躲避' if self.current_skill == 'whale_embers' else '尾鳍拍浪 · 穿过浪隙'
-        if self.gate == 4:
-            return '最后一击 · 击破鲸纹'
-        u = whale_scene.swim_mark(self.swim_time(now))[0]
-        return '击中发光颌纹' if u < .34 else '击中发光鳍纹' if u < .68 else '击中发光尾纹'
+            skill = '鲸火齐射' if self.current_skill == 'whale_embers' else '尾鳍拍浪'
+            return f'{skill} · {hint}'
+        return hint

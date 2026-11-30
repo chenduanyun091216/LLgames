@@ -230,6 +230,7 @@ class CampaignParityTests(unittest.TestCase):
             game._trigger_boss()
             game.lives = game.player.gold = 0
             whale = game.boss
+            whale.fight_start_time = config.game_ticks() - whale.SHELL_CLOSED_MS
             whale.hit_by('sniper', whale.max_hp * 2)
             for p in game.players:
                 p.current_weapon = 'rifle'
@@ -260,6 +261,7 @@ class CampaignParityTests(unittest.TestCase):
         game = OnlineGame('easy', start_level=12)
         game._trigger_boss()
         whale = game.boss
+        whale.fight_start_time = config.game_ticks() - whale.SHELL_CLOSED_MS
         whale.hit_by('sniper', whale.max_hp)
         for _ in range(95):
             game.step()

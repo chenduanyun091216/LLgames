@@ -3,6 +3,7 @@ import pygame
 from functools import lru_cache
 from game_core import config, entities as E
 from game_core.bosses import special as S, orochi as O
+from game_core.bosses import whale_scene
 from game_core.background import make_background
 from game_core.sounds import play_sound, start_music, advance_music
 from game_core.game import Game, GameState
@@ -470,7 +471,7 @@ class Presentation:
                 self.view.desktop_controls = False
                 if clear:
                     (target.surface if target is not None else self.surface).fill((0, 0, 0, 0))
-                self.view.draw(ui_labels, draw_background=False)
+                self.view.draw(ui_labels, draw_background=False, draw_whale_motion=False)
             finally:
                 controls.draw = draw
                 self.view.world_scrims = None
@@ -486,10 +487,11 @@ class Presentation:
                 background = self.view.scrolling_background(target.get_size(), room_size=size)
                 if background is not None:
                     target.blit(background, (0, 0))
+                    whale_scene.draw_motion(target, self.view.finale_whale, room_size=size)
                 else:
                     target.fill(config.OCEAN_DEEP)
                 config.SCR = RenderSurface(target, size, rect.size, rect.topleft)
-                self.view.draw(draw_background=background is None)
+                self.view.draw(draw_background=background is None, draw_whale_motion=False)
             else:
                 self.view.draw()
             advance_music()

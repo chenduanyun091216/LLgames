@@ -415,8 +415,8 @@ LEVEL_CONFIGS = [
      'enemy_pool': TEMPLE_ENEMY_KEYS},
     {'level': 11, 'title': '沉骨海沟', 'kills_needed': 32, 'boss_idx': 10, 'gold_reward': 40,
      'enemy_pool': TRENCH_ENEMY_KEYS},
-    {'level': 12, 'title': '巨鲸之渊', 'kills_needed': 0, 'boss_idx': 9, 'gold_reward': 0,
-     'enemy_pool': [], 'boss_on_start': True, 'boss_art': 'ui/leviathan.png'},
+    {'level': 12, 'title': '吞天之鲸', 'kills_needed': 0, 'boss_idx': 9, 'gold_reward': 0,
+     'enemy_pool': ['jellyfish', 'cuttlefish', 'anglerfish', 'ancient_ray'], 'boss_on_start': True, 'boss_art': 'ui/leviathan.png'},
 ]
 
 

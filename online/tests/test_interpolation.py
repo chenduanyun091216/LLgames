@@ -200,7 +200,7 @@ class InterpolationTests(unittest.TestCase):
                 client.render_density = quality
                 with patch('game_core.background.draw_scrolling_background_art', return_value=False) as blend:
                     client.battle(game, state, [], False, None, window)
-                    self.assertEqual(blend.called, quality == 2)
+                    self.assertTrue(blend.called)
                 buffs = [label for label in client.ui_labels if label[0].startswith('水增益')]
                 self.assertEqual(len(buffs), 2)
                 self.assertTrue(any(label[0].startswith('FPS ') for label in client.ui_labels))

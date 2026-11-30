@@ -49,6 +49,12 @@ class FullscreenTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(composed.get_at((244, 170))[:3], (0, 255, 0))
         self.assertFalse(pixels.get_bounding_rect())
 
+        self.assertTrue(presenter.draw_layers(background, foreground, source, destination, scroll_phase=-2))
+        top_edge = renderer.to_surface().get_at((24, destination.y))
+        for actual, expected in zip(top_edge, (15, 75, 165)):
+            self.assertAlmostEqual(actual, expected, delta=2)
+        self.assertEqual(presenter.background.alpha, 255)
+
     async def test_accelerated_presenter_keeps_render_sizes_and_physical_clicks(self):
         presenter = Mock()
         presenter.window.size = (3840, 2160)

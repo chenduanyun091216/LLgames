@@ -114,6 +114,19 @@ class ZongSkillsTests(unittest.TestCase):
         total_tiles = (output[0] // view.tile) * len(view._dirty_rows)
         self.assertGreater(dirty_tiles, 0)
         self.assertLess(dirty_tiles, total_tiles // 2)
+        edges = (
+            pygame.Rect(0, 0, output[0], 1),
+            pygame.Rect(0, output[1] - 1, output[0], 1),
+            pygame.Rect(0, 0, 1, output[1]),
+            pygame.Rect(output[0] - 1, 0, 1, output[1]),
+        )
+        for edge in edges:
+            self.assertLess(pygame.mask.from_surface(canvas.subsurface(edge), 0).count(), max(edge.size) // 4)
+        half_width, half_height = output[0] // 2, output[1] // 2
+        for x in (0, half_width):
+            for y in (0, half_height):
+                quadrant = canvas.subsurface((x, y, half_width, half_height))
+                self.assertGreater(pygame.mask.from_surface(quadrant, 200).count(), 2000)
 
     def test_bombs_have_three_distinct_colors(self):
         boss = self.make_boss()

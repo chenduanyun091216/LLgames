@@ -41,7 +41,7 @@ from .bosses.skills import BOSS_COLORS, CRAB_BUBBLE_BURST_MS, CRAB_BUBBLE_COLORS
 from .bosses.orochi import OrochiBoss, OrochiSideOrb
 from .bosses.abyss import AbyssProjectile, MechaLizardBoss, AncientWhaleBoss
 from .bosses.leviathan import LeviathanBoss
-from .bosses import whale_scene
+from .bosses import whale_motion, whale_scene
 from .bosses.trench import (ShieldfishBoss, TrenchBolt, TrenchSpire, cannon_shots, draw_cannon_charge,
                      enemy_shots as trench_enemy_shots, wave_key as trench_wave_key)
 from .bosses.special import CrescentWave, NiuBoss, NiuShieldShard, ReturningAxe, ZongBomb, ZongBoss, ZongReflectBullet
@@ -69,7 +69,7 @@ LEVEL_TITLE_ART = (
     (('mecha_crab', 'mecha_ray', 'mecha_jelly'), (255, 193, 129)),
     (('ancient_nautilus', 'ancient_turtle', 'ancient_ray'), (230, 209, 149)),
     (('trench_angler', 'trench_anomalocaris', 'trench_jelly'), (150, 226, 236)),
-    ((), (255, 156, 120)),
+    (('jellyfish', 'cuttlefish', 'ancient_ray'), (255, 156, 120)),
 )
 
 
@@ -301,8 +301,11 @@ class Game:
         level = self.infinite_background_level if self.infinite_mode else self.current_level
         if level == 12:
             whale = self.finale_whale
+            now = config.game_ticks()
             return whale_scene.background(whale.phase if whale else 'outside', size, room_size=room_size,
-                                          elapsed=whale.swim_time(config.game_ticks()) if whale else 0)
+                                          elapsed=whale.swim_time(now) if whale else 0,
+                                          wake_age=whale.wake_age(now) if whale else None, gate=whale.gate if whale else 0,
+                                          swallow=whale.swallow_progress(now) if whale and whale.swallowing else 0.)
         boss_background = self.trench_boss_background(size)
         if boss_background is not None:
             return boss_background
@@ -3302,6 +3305,9 @@ class Game:
                 self.boss.update(self._nearest_player(self.boss.x, self.boss.y))
             else:
                 self.boss.update()
+        if isinstance(self.boss, LeviathanBoss):
+            target = self._nearest_player(self.boss.x, self.boss.y)
+            self._add_boss_projectiles(self.boss.eye_volley(now, target))
         if not self.infinite_mode and now and getattr(self.boss, 'laser_warning_start', 0) == now:
             zones = self.boss.death_laser_zones()
             warning = self._hazard_warning_ms(list(zones), now)
@@ -3383,7 +3389,13 @@ class Game:
         else:
             interval = self._campaign_value(config.CAMPAIGN_REINFORCEMENT_MS)
             cap = self._campaign_value(config.CAMPAIGN_REINFORCEMENT_CAP)
-        if (interval and not self.finale_whale and (not self.infinite_mode or self.boss.entered) and now - self.last_spawn_time >= interval
+        if self.finale_whale is self.boss and self.finale_whale.phase == 'outside':
+            tier = self._campaign_tier()
+            if now - self.last_spawn_time >= (1150, 950, 800)[tier]:
+                for _ in range(min(2, (10, 12, 14)[tier] - len(self.enemies))):
+                    self.spawn_enemy()
+                self.last_spawn_time = now
+        elif (interval and not self.finale_whale and (not self.infinite_mode or self.boss.entered) and now - self.last_spawn_time >= interval
                 and not self.warned_boss_shots and not self.boss.laser_warning_start
                 and now >= self.boss.laser_active_until
                 and sum(not e.temple_kind for e in self.enemies) < cap):
@@ -4158,7 +4170,7 @@ class Game:
             self._spawn_campaign_enemy()
             return
         level = self.infinite_background_level
-        pool = get_level_enemy_defs(LEVEL_CONFIGS[level - 1]) if level in (9, 10, 11) else self.level_enemy_defs
+        pool = get_level_enemy_defs(LEVEL_CONFIGS[level - 1]) if level in (9, 10, 11, 12) else self.level_enemy_defs
         large_pool = [e for e in pool if e['is_large']]
         zong_pool = [e for e in pool if e['key'] == 'zongzong']
         normal_pool = [e for e in pool if not e['is_large'] and e['key'] != 'zongzong']
@@ -4346,7 +4358,8 @@ class Game:
             return 0
         return round(255 * max(0, min(1, fade)))
 
-    def draw(self, ui_labels=None, draw_background=True, *, draw_level_fade=True, draw_intro_scrim=True):
+    def draw(self, ui_labels=None, draw_background=True, *, draw_level_fade=True, draw_intro_scrim=True,
+             draw_whale_motion=True):
         s = self.state
         fade = self.level_fade_alpha()
         self._ui_labels = None if fade > 0 else ui_labels
@@ -4359,6 +4372,8 @@ class Game:
         if draw_background:
             background = self.scrolling_background(self.bg.get_size())
             config.SCR.blit(background if background is not None else self.bg, (0, 0))
+        if draw_whale_motion:
+            whale_scene.draw_motion(config.SCR, self.finale_whale)
         if self.bg_transition_prev:
             now = config.game_ticks()
             if now < self.bg_transition_until:
@@ -4644,8 +4659,10 @@ class Game:
                 continue
             if self._whale_is_swallowing():
                 progress = self.boss.swallow_progress(now)
-                if progress < .96:
-                    player.draw(player_surface, visual_scale=visual_scale * max(.08, 1 - progress ** 2))
+                travel = (whale_motion.suction(progress) if isinstance(self.boss, LeviathanBoss)
+                          else progress ** 2)
+                if travel < .92:
+                    player.draw(player_surface, visual_scale=visual_scale * max(.08, 1 - travel))
                 continue
             player.draw(player_surface, visual_scale=visual_scale)
             self._draw_invincible_shield(player)

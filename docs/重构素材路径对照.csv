@@ -95,9 +95,9 @@ effects/mecha_molten_burst.png,bosses/mecha_lizard/effects/mecha_molten_burst.pn
 effects/mecha_plasma_rail.png,bosses/mecha_lizard/effects/mecha_plasma_rail.png
 effects/orochi_fireball.png,bosses/orochi/effects/orochi_fireball.png
 effects/trench_roll.png,bosses/shieldfish/effects/trench_roll.png
-effects/whale_ancient_pearl.png,bosses/ancient_whale/effects/whale_ancient_pearl.png
-effects/whale_rune_geyser.png,bosses/ancient_whale/effects/whale_rune_geyser.png
-effects/whale_tidal_crescent.png,bosses/ancient_whale/effects/whale_tidal_crescent.png
+effects/whale_ancient_pearl.png,bosses/ancient_whale/effects/whale_gilded_pearl.png
+effects/whale_rune_geyser.png,bosses/ancient_whale/effects/whale_breach_column.png
+effects/whale_tidal_crescent.png,bosses/ancient_whale/effects/whale_reef_crescent.png
 effects/zong_bomb_black.png,bosses/zongzong/effects/zong_bomb_black.png
 effects/zong_bomb_red.png,bosses/zongzong/effects/zong_bomb_red.png
 effects/zong_bomb_yellow.png,bosses/zongzong/effects/zong_bomb_yellow.png

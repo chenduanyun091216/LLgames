@@ -727,8 +727,6 @@ class LAN:
         if new_state:
             self.positions.push(state, stamp)
         positions, scroll = self.positions.sample(stamp)
-        if not view.web:
-            scroll = None
         # Local movement is predicted immediately, while remote objects use the buffer.
         for player in state['world']['players']:
             if player['slot'] == slot:
@@ -872,8 +870,7 @@ class LAN:
                       else view.trench_boss_background(view_size))
         scrolling = background is None and self.render_scroll is not None and view._scrolls_background()
         progress = self.render_scroll / BACKGROUND_SCROLL_TICKS if scrolling else None
-        subpixel = scrolling and self.render_density == 2
-        if not (subpixel and draw_scrolling_background_art(
+        if not (scrolling and draw_scrolling_background_art(
                 target, offset, level, view_size, progress)):
             if background is None:
                 background = (scrolling_background_art(level, view_size, progress) if scrolling
@@ -882,6 +879,9 @@ class LAN:
                 background = background_art(level, view_size)
             if background is not None:
                 target.blit(background, offset)
+                if finale:
+                    from game_core.bosses.whale_scene import draw_motion
+                    draw_motion(target.subsurface((offset, view_size)), view.finale_whale, room_size=size)
             else:
                 target.fill(config.OCEAN_DEEP)
         if view.bg_transition_prev is not None:

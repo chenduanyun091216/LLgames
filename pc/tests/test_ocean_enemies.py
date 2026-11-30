@@ -34,7 +34,10 @@ class OceanEnemiesTests(unittest.TestCase):
             with self.subTest(level=level['level']):
                 enemies = config.get_level_enemy_defs(level)
                 keys = {enemy['key'] for enemy in enemies if not enemy['is_large']}
-                self.assertEqual(keys & OCEAN_KEYS, OCEAN_KEYS if level['level'] <= 8 else set())
+                expected = OCEAN_KEYS if level['level'] <= 8 else set()
+                if level['level'] == 12:
+                    expected = {'anglerfish', 'cuttlefish'}
+                self.assertEqual(keys & OCEAN_KEYS, expected)
 
     def test_each_enemy_draws_its_action_pose_without_changing_hitbox(self):
         canvas = pygame.Surface((config.SCREEN_WIDTH, 240), pygame.SRCALPHA)

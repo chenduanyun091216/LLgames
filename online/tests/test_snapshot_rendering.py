@@ -18,6 +18,48 @@ class SnapshotTests(unittest.TestCase):
     def setUpClass(cls):
         pygame.init()
         pygame.display.set_mode((960,720))
+
+    def test_whale_art_reaches_both_gutters_through_the_swallow(self):
+        from types import SimpleNamespace
+        from online.adapters.core_adapter import OnlineGame
+        from online.client.integrated import LAN
+        from online.shared.world import _LAYOUT_FIELDS
+
+        for name in (*_LAYOUT_FIELDS, 'SCR', 'campaign_time_ms'):
+            self.addCleanup(setattr, config, name, getattr(config, name))
+
+        for orientation, size in (('landscape', (1008, 448)), ('portrait', (320, 720))):
+            host = OnlineGame(start_level=12, orientation=orientation)
+            host._trigger_boss()
+            packets = [host.snapshot()]
+            host.boss.fight_start_time = config.game_ticks() - host.boss.SHELL_CLOSED_MS
+            host.boss.hit_by('rifle', host.boss.max_hp)
+            host.step()
+            packets.append(host.snapshot())
+            for _ in range(96):
+                host.step()
+            packets.append(host.snapshot())
+            preview = Presentation(pygame.Surface(host.world_size))
+            client = LAN(SimpleNamespace(slot=1, error='', send=lambda msg: None))
+            window = pygame.Surface(size)
+            local = Game(web=True)
+            for packet, phase in zip(packets, ('outside', 'inhaling', 'inside')):
+                state = dict(packet, match_id='whale', mode='campaign')
+                self.assertEqual(state['whale_phase'], phase)
+                for integrated in (False, True):
+                    with self.subTest(orientation=orientation, phase=phase, integrated=integrated):
+                        window.fill('black')
+                        if integrated:
+                            config.update_mobile_view(size)
+                            client.battle(local, state, [], False, None, window)
+                        else:
+                            preview.apply(state)
+                            preview.draw(window)
+                        for side in (0, 1):
+                            points = ([(side * (size[0] - 1), size[1] * i // 20) for i in range(3, 18)]
+                                      if orientation == 'landscape' else
+                                      [(size[0] * i // 20, side * (size[1] - 1)) for i in range(3, 18)])
+                            self.assertGreater(len({tuple(window.get_at(p)[:3]) for p in points}), 5)
     def world(self):
         config.campaign_time_ms=100
         g=Game()

@@ -17,6 +17,37 @@ class SideView:
         self.context=None
         self.last_input=None
         self.sent=0
+        self.motion_tick = None
+        self.motion_start = {}
+        self.motion_end = {}
+        self.motion_at = self.motion_span = 0.
+
+    def _positions(self, state, reset):
+        world = state['world']
+        tick = world['clock']
+        now = monotonic()
+        end = {p['slot']: (p['x'], p['y']) for p in state['players']}
+        end['camera'] = (world['camera'], 0)
+        if reset or self.motion_tick is None or tick < self.motion_tick or now - self.motion_at > .2:
+            self.motion_start = self.motion_end = end
+            self.motion_span = 0.
+            self.motion_tick, self.motion_at = tick, now
+        elif tick != self.motion_tick:
+            self.motion_start = self._sample_motion(now)
+            self.motion_end = end
+            self.motion_span = min(.1, (tick - self.motion_tick) / 60)
+            self.motion_tick, self.motion_at = tick, now
+        return self._sample_motion(now)
+
+    def _sample_motion(self, now):
+        alpha = min(1., (now - self.motion_at) / self.motion_span) if self.motion_span else 1.
+        points = {}
+        for key, (x, y) in self.motion_end.items():
+            px, py = self.motion_start.get(key, (x, y))
+            if abs(px-x) + abs(py-y) > 160:
+                px, py = x, y
+            points[key] = (px + (x-px)*alpha, py + (y-py)*alpha)
+        return points
 
     @staticmethod
     def snapshot_bullets(world):
@@ -35,18 +66,21 @@ class SideView:
     def frame(self,lan,game,state,events,away,window):
         world=state['world']
         context=state['match_id'],world['epoch']
-        if self.context!=context:
+        changed = self.context != context
+        if changed:
             auto_fire = self.actor.auto_fire if self.actor is not None and self.context[0] == context[0] else False
             self.actor = RunGun(world['stage'], touch=game.mobile_web, controls=game.controls, auto_fire=auto_fire)
             self.context=context
             self.last_input=None
         a=self.actor
         me=next(p for p in state['players'] if p['slot']==int(lan.transport.slot))
-        a.x,a.y,a.hp=me['x'],me['y'],me['hp']
+        points = self._positions(state, changed or away or state['paused'] or state['phase'] != 'playing')
+        a.x, a.y = points[me['slot']]
+        a.hp = me['hp']
         a.facing,a.crouching=me['facing'],me['crouching']
         a.grounded = me.get('grounded', True)
         a.radiation_view = me.get('radiation', (None, None))
-        a.camera,a.tick=world['camera'],world['clock']
+        a.camera,a.tick=points['camera'][0],world['clock']
         a.bullets, a.crabs = list(self.snapshot_bullets(world)), world['crabs']
         a.objectives,a.objective_ticks=world['objectives'],world['winch']
         a.player.character=me.get('character')
@@ -139,7 +173,9 @@ class SideView:
             self.sent=monotonic()
             self.last_input=inputs
         target=window.subsurface((config.VIEW_OFFSET,config.VIEW_SIZE))
-        draw_scene(a,target,teammates=[p for p in state['players'] if p['slot']!=me['slot']])
+        teammates = [dict(p, x=points[p['slot']][0], y=points[p['slot']][1])
+                     for p in state['players'] if p['slot'] != me['slot']]
+        draw_scene(a, target, teammates=teammates)
         if overlay != 'playing':
             from online.client.integrated import PAUSE_STATUS
 

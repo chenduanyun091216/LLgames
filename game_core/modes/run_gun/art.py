@@ -150,10 +150,10 @@ def draw_scene(a,target,*,teammates=()):
             line(s,(255,178,100),(x-21,397),(x+21,397),4)
             label({'shockwave':'跃过冲击波','drill':'避开钻击','geyser':'离开水柱'}[kind],x-32,340,12)
         elif kind=='shockwave':
-            sprite(image_asset('bosses/ancient_whale/effects/whale_tidal_crescent.png'),x,473,53,99)
+            sprite(image_asset('bosses/ancient_whale/effects/whale_reef_crescent.png'),x,473,53,99)
         else:
-            effect='whale_rune_geyser' if kind=='geyser' else 'mecha_plasma_rail'
-            sprite(image_asset('effects/'+effect+'.png'),x,484,50,318)
+            effect='ancient_whale/effects/whale_breach_column' if kind=='geyser' else 'mecha_lizard/effects/mecha_plasma_rail'
+            sprite(image_asset('bosses/'+effect+'.png'),x,484,50,318)
     for bx,by,dx,dy,_,strong in e.shots:
         line(s,(247,98,83),(bx-cam-dx*3,by-dy*3),(bx-cam,by),5)
         circle(s,(255,207,123),(bx-cam,by),6 if strong else 4)

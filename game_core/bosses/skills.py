@@ -28,7 +28,9 @@ TRIDENT_IMAGES = ('effects/boss_trident_gold.png', 'effects/boss_trident_red.png
 TRIDENT_INTERVAL_MS = 220
 CRAB_BURST_IMAGE = 'bosses/crab/effects/boss_crab_burst.png'
 DRAGON_FIREBALL_IMAGE = 'bosses/dragon/effects/boss_dragon_fireball.png'
-SKILL_IMAGES = ('bosses/boss/effects/boss_bite.png', 'bosses/lobster/effects/boss_claw.png', *TRIDENT_IMAGES,
+BOSS_BITE_IMAGE = 'bosses/boss/effects/boss_bite.png'
+BOSS_BITE_UP_IMAGE = 'bosses/boss/effects/boss_bite_up.png'
+SKILL_IMAGES = (BOSS_BITE_IMAGE, BOSS_BITE_UP_IMAGE, 'bosses/lobster/effects/boss_claw.png', *TRIDENT_IMAGES,
                 CRAB_BURST_IMAGE, DRAGON_FIREBALL_IMAGE,
                 'effects/bubble_crab.png', 'effects/bubble_crab_red.png')
 
@@ -265,28 +267,30 @@ class BossSignature:
         elif age < 0:
             _ripples(surface, boss.x, boss.y + boss.h * .8, boss.w * .30, self.color, phase)
         elif self.chasing:
+            wake_direction = 1 if self.chasing_up else -1
             for side in (-1, 1):
                 x = boss.x + side * boss.w * .62
-                y = boss.y + boss.h * .22
+                y = boss.y + boss.h * (.80 if self.chasing_up else .22)
                 for i in range(4):
                     travel = (phase + i / 4) % 1
-                    dx, dy = side * 18 * travel, -40 * travel
+                    dx, dy = side * 18 * travel, wake_direction * 40 * travel
                     origin = x + dx, y + dy
                     Draw.polygon(surface, (106, 172, 198),
-                                 (origin, (origin[0] + side * 8, origin[1] - 3),
-                                  (origin[0] + side * 18, origin[1] - 24)))
+                                 (origin, (origin[0] + side * 8, origin[1] + wake_direction * 3),
+                                  (origin[0] + side * 18, origin[1] + wake_direction * 24)))
 
     def draw_bite(self, surface, boss, *, visual_scale=1):
         if not self.chasing:
             return False
         width, height = round(boss.w * 1.47), round(boss.h * 1.45)
         size = round(width * visual_scale), round(height * visual_scale)
-        image = image_asset('bosses/boss/effects/boss_bite.png', size)
+        source = BOSS_BITE_UP_IMAGE if self.chasing_up else BOSS_BITE_IMAGE
+        image = image_asset(source, size)
         if image is None:
             return False
         blit_lit_sprite(surface, image, (boss.x - image.get_width() / 2,
                                         boss.y - boss.h * .22 + (height - size[1]) / 2), (130, 189, 207), 84,
-                        source='bosses/boss/effects/boss_bite.png', angle=180 if self.chasing_up else 0)
+                        source=source)
         return True
 
 

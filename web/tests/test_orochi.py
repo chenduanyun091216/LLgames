@@ -195,6 +195,8 @@ class OrochiTests(unittest.TestCase):
                     self.game._trigger_boss()
                 boss = self.game.boss
                 boss.y, boss.entered = 60, True
+                if isinstance(boss, LeviathanBoss):
+                    boss.fight_start_time = config.game_ticks() - boss.SHELL_CLOSED_MS
                 rect = boss.hitboxes()[0]
                 boss.hit_by('pistol', 1, hit_rect=rect)
                 sound.assert_called_once_with('boss_hit')
@@ -458,6 +460,7 @@ class OrochiTests(unittest.TestCase):
         self.assertIsInstance(game.boss, LeviathanBoss)
         self.assertEqual(game.boss.bdef['campaign_level'], 12)
         game.boss.gate = len(game.boss.THRESHOLDS)
+        game.boss.fight_start_time = config.game_ticks() - game.boss.SHELL_CLOSED_MS
         game.boss.hit_by('sniper', game.boss.max_hp)
         game.update()
         self.assertEqual(game.chapter, 13)

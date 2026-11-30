@@ -1418,9 +1418,7 @@ class MobileWebTests(unittest.TestCase):
                     self.assertIn(boss['name'], labels)
                     self.assertRegex(boss['name'], r'^[\u4e00-\u9fff]{4}·[\u4e00-\u9fff]{2}$')
                     icons = blit.call_args_list
-                    self.assertEqual(len(icons), 1 if level == 12 else 4)
-                    if level == 12:
-                        self.assertIn('直接挑战', labels)
+                    self.assertEqual(len(icons), 4)
                     self.assertTrue(all(icon.kwargs['logical_size'][0] <= 30 for icon in icons[:-1]))
                     plaque = pygame.Rect(*panel.call_args.args)
                     boss_rect = pygame.Rect(icons[-1].args[1], icons[-1].kwargs['logical_size'])
@@ -2260,18 +2258,19 @@ class MobileWebTests(unittest.TestCase):
             game._kill_enemy(enemy)
         self.assertEqual(boss.next_signature_time, 19000)
 
-    def test_abyss_upward_bite_faces_up(self):
+    def test_abyss_bites_use_dedicated_sprites_without_rotation(self):
         from game_core.bosses.skills import BossSignature, BITE_REPEAT_MS
         game = self.game
         game._start_game('easy', 6)
         game._trigger_boss()
         signature = BossSignature(game.boss, game.player, 3000, 0, campaign=True)
         surface = pygame.Surface((480, 850), pygame.SRCALPHA)
-        for age, angle in ((100, 0), (BITE_REPEAT_MS + 100, 180)):
+        for age, filename in ((100, 'boss_bite.png'), (BITE_REPEAT_MS + 100, 'boss_bite_up.png')):
             signature.move(game.boss, 3000 + age, game.player)
             with patch('game_core.bosses.skills.blit_lit_sprite') as blit:
                 self.assertTrue(signature.draw_bite(surface, game.boss))
-                self.assertEqual(blit.call_args.kwargs['angle'], angle)
+                self.assertEqual(blit.call_args.kwargs['source'], f'bosses/boss/effects/{filename}')
+                self.assertEqual(blit.call_args.kwargs.get('angle', 0), 0)
 
     def test_animated_boss_signatures_exclude_bosses_with_custom_skills(self):
         from game_core.bosses.skills import SIGNATURES

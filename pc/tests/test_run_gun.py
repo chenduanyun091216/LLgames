@@ -13,6 +13,27 @@ from game_core.modes.run_gun.view import SideView
 
 
 class SideViewTests(unittest.TestCase):
+    def test_room_interpolates_both_players_between_snapshots(self):
+        room = RunGunRoom()
+        for slot in (1, 2):
+            room.mode_input(slot, dict(type='mode_input', x=1, y=0, held=0))
+        client = SideView()
+        local, peer = [], []
+        for frame in range(90):
+            room.step()
+            if frame % 2 == 0:
+                state = dict(room.snapshot(), paused=False)
+            with patch('game_core.modes.run_gun.view.monotonic', return_value=frame / 60):
+                points = client._positions(state, reset=frame == 0)
+            local.append(points[1][0])
+            peer.append(points[2][0])
+        for positions in (local, peer):
+            self.assertGreaterEqual(len(set(positions)), 87)
+        state['players'][0]['x'] += 500
+        state['world']['clock'] += 2
+        with patch('game_core.modes.run_gun.view.monotonic', return_value=1.5):
+            self.assertEqual(client._positions(state, False)[1][0], state['players'][0]['x'])
+
     def test_fixed_turret_warns_then_fires_and_cover_stops_the_round(self):
         game = RunGun()
         world = game.encounter

@@ -101,6 +101,7 @@ class CampaignAdapterTests(unittest.TestCase):
     def test_infinite_whale_shares_belly_opponent_health_and_deadline(self):
         game = self.boss_game(24, mode='infinite')
         whale = game.boss
+        whale.fight_start_time = config.game_ticks() - whale.SHELL_CLOSED_MS
         whale.hit_by('sniper', whale.max_hp)
         with patch('game_core.bosses.leviathan.random') as draw:
             draw.choice.return_value = 6
