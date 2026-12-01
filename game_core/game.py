@@ -5,7 +5,9 @@ P2: 方向键移动 小键盘1射击 小键盘2/3技能 小键盘Enter激光 小
 """
 import math, random, pygame
 from copy import deepcopy
+from dataclasses import dataclass
 from functools import lru_cache
+from typing import Callable
 from . import asset_loader, config, menu_dialogs, menu_ui
 from .render import Draw, RenderSurface, blit_effect, effect_layer, trim_transparent, scaled_surface
 from .asset_loader import image_asset, scale_surface_cached
@@ -18,7 +20,8 @@ from .config import (
     DIFFICULTY_PRESETS, BOSS_DEFS, LEVEL_CONFIGS,
     get_level_enemy_defs,
 )
-from .controls import CONTROL_DEFS, DEFAULT_CONTROLS, DESKTOP_BATTLE_KEYS, DESKTOP_WEAPON_KEYS, key_name
+from .controls import (CONTROL_DEFS, DEFAULT_CONTROLS, DESKTOP_BATTLE_KEYS,
+                       DESKTOP_RADIATION_SHORTCUTS, DESKTOP_WEAPON_KEYS, key_name)
 from .sprites import (
     _circle, _rect, _ellipse, _line, _polygon, _aaline,
     make_player_surface, make_fire_player_surface, make_ice_player_surface,
@@ -105,6 +108,8 @@ TEMPLE_RIFT = {'key': 'ancient_rift', 'name': '裂隙之眼', 'is_large': False,
 
 CONTACT_DAMAGE_COOLDOWN = 1000
 REVIVE_INVINCIBILITY_MS = 1500
+INFINITE_CONTINUE_MS = 5000
+WINDOW_INPUT_INTERRUPTED = (pygame.WINDOWFOCUSLOST, pygame.WINDOWHIDDEN, pygame.WINDOWMINIMIZED)
 FISHER_GRENADE_COOLDOWN = 3000
 FISHER_GRENADE_RADIUS = 90
 GIFT_DROP_MIN_MS = 15000
@@ -118,6 +123,14 @@ SHOP_KEYPAD_KEYS = (pygame.K_KP1, pygame.K_KP2, pygame.K_KP3, pygame.K_KP4,
                     pygame.K_KP5, pygame.K_KP6, pygame.K_KP7, pygame.K_KP8)
 DESKTOP_HUD_KEYS = (pygame.K_LEFTBRACKET, pygame.K_p, pygame.K_RIGHTBRACKET)
 ACTOR_SCALE_MIN, ACTOR_SCALE_MAX, ACTOR_SCALE_STEP = 50, 150, 5
+
+
+@dataclass(frozen=True)
+class ExitPrompt:
+    action: Callable[[], None]
+    title: str
+    message: str
+    label: str
 
 
 class Game:
@@ -137,7 +150,6 @@ class Game:
         self.desktop_controls = desktop_controls
         self.desktop_quality = 2
         self.campaign_ending = campaign_ending
-        self.exit_confirmation = False
         self.actor_scale_percent = 100
         self.on_return_home = None
         self.clock = pygame.time.Clock()
@@ -193,6 +205,8 @@ class Game:
         self.opening = None
         self.ending = None
         self.state = GameState.MENU
+        self.exit_prompt = None
+        self.application_exiting = False
         self.selected_difficulty = 'easy'
         self.selected_level = 1
         self.shop_category = 'weapon'
@@ -212,11 +226,13 @@ class Game:
         self.infinite_background_level = 1
         self.temple_rifts_at = 0
         self.player_invincible_until = 0
+        self.infinite_continue_end = None
+        self._exit_hold = None
         self.infinite_countdown_end = 0
         self.infinite_resume_state = GameState.PLAYING
         self.player = Player()
         self._clear_character_fields()
-        self.player.x = config.SCREEN_WIDTH // 2 - 80
+        self.player.x = config.battle_center_x() - 80
         self.player.surface = make_player_surface('players/player1.png')
         self.player.sprite_asset = 'players/player1.png'
         self.enemies = []; self.bullets = []; self.coins = []; self.particles = []
@@ -347,6 +363,22 @@ class Game:
             anchor = entity.start_x, entity.start_y
         entity.draw(self._combat_surface(anchor))
 
+    def fit_battlefield(self):
+        config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT = self.mobile_controls.battlefield_bounds(self)
+
+    def _horizontal_actor_scale(self, player):
+        if (self.desktop_controls or self.web) and not self.online_view:
+            return self._player_visual_scale(player) * self._combat_zoom()
+        return None
+
+    def _clamp_player_x(self, player):
+        left, right = player.horizontal_limits(self._horizontal_actor_scale(player))
+        player.x = max(left, min(right, player.x))
+
+    def _move_player(self, player, dx, dy):
+        player.move(dx, dy, visual_scale=self._player_visual_scale(player),
+                    horizontal_scale=self._horizontal_actor_scale(player))
+
     def resize_view(self, previous_area=None):
         self._desktop_fonts.clear()
         self._desktop_label.cache_clear()
@@ -371,12 +403,7 @@ class Game:
                       if config.MOBILE_LANDSCAPE_VIEW else
                       config.MOBILE_PORTRAIT_ENTITY_SCALE)
         for player in self.players:
-            player_width = player.rect().w
-            half_width = player_width // 2
-            min_x = max(40, config.GAME_AREA_LEFT + half_width)
-            max_x = min(config.SCREEN_WIDTH - 40,
-                        config.GAME_AREA_RIGHT - (player_width + 1) // 2)
-            player.x = max(min_x, min(max_x, player.x))
+            self._clamp_player_x(player)
             player.y = max(80, min(player.bottom_limit(self._player_visual_scale(player)), player.y))
         for enemy in self.enemies:
             if enemy.temple_kind == 'rift':
@@ -423,6 +450,13 @@ class Game:
     def _key(self, action):
         return self.controls.get(action, DEFAULT_CONTROLS[action])
 
+    def _battle_input_key(self, key):
+        action = DESKTOP_RADIATION_SHORTCUTS.get(key)
+        if (action and self.desktop_controls and self.player.character == 'radiation'
+                and all(key != self._key(binding) for binding in DEFAULT_CONTROLS)):
+            return self._key(action)
+        return key
+
     def _key_name(self, key):
         return key_name(key)
 
@@ -454,18 +488,23 @@ class Game:
 
     # ═══ Events ═══════════════════════════════════════════════════════════════
     def handle_events(self, events=None):
-        for event in pygame.event.get() if events is None else events:
-            if event.type == pygame.QUIT:
-                if self.opening is not None:
-                    self.opening.close()
-                if self.ending is not None:
-                    self.ending.close()
-                return False
-            if event.type in (
-                    getattr(pygame, 'WINDOWFOCUSLOST', -1),
-                    getattr(pygame, 'WINDOWHIDDEN', -2),
-                    getattr(pygame, 'WINDOWMINIMIZED', -3)):
+        events = pygame.event.get() if events is None else tuple(events)
+        if any(event.type == pygame.QUIT for event in events):
+            self._close_cutscenes()
+            return False
+        if self.exit_prompt is not None:
+            self.handle_exit_prompt(events)
+            return not self.application_exiting
+        for event in events:
+            # An input from the old screen may open a dialog, but cannot interact with it.
+            if self.exit_prompt is not None:
+                break
+            if event.type in WINDOW_INPUT_INTERRUPTED:
                 self.mobile_controls.reset()
+                self._exit_hold = None
+                continue
+            if self.state in (GameState.INFINITE_CONTINUE, GameState.PAID_REVIVE):
+                self._handle_revive_choice(event)
                 continue
             if self.state in (GameState.OPENING, GameState.ENDING):
                 if (event.type == pygame.KEYDOWN and event.key in
@@ -479,30 +518,6 @@ class Game:
                         self.ending.skip()
                 continue
             if self.web_level_intro_active() or self.campaign_boss_intro_active():
-                continue
-            if self.exit_confirmation:
-                if event.type == pygame.MOUSEMOTION and not getattr(event, 'touch', False):
-                    self.cursor_pos = config.window_to_game(event.pos)
-                if event.type == pygame.KEYDOWN and event.key in (pygame.K_ESCAPE, pygame.K_RETURN):
-                    self.exit_confirmation = False
-                    if event.key == pygame.K_RETURN:
-                        self.reset()
-                    continue
-                if not self.desktop_controls and event.type == pygame.FINGERDOWN:
-                    self._last_touch_event = pygame.time.get_ticks()
-                    position = self.mobile_controls.event_position(event)
-                elif (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
-                      and not getattr(event, 'touch', False)
-                      and pygame.time.get_ticks() - self._last_touch_event >= 120):
-                    position = config.window_to_game(event.pos)
-                else:
-                    continue
-                cancel, confirm = self._choice_rects()
-                if cancel.collidepoint(position):
-                    self.exit_confirmation = False
-                elif confirm.collidepoint(position):
-                    self.exit_confirmation = False
-                    self.reset()
                 continue
             if event.type == pygame.MOUSEBUTTONUP and event.button == 1:
                 self.mobile_controls.release(-1)
@@ -554,12 +569,8 @@ class Game:
                     self.setting_key_action = None
                     continue
                 if event.key == pygame.K_ESCAPE:
-                    if self.desktop_controls and (
-                            self.state in (GameState.PLAYING, GameState.BOSS_FIGHT, GameState.LEVEL_TRANSITION)):
-                        self.exit_confirmation = True
-                        continue
-                    if not self._handle_escape():
-                        return False
+                    if not getattr(event, 'repeat', False):
+                        self._handle_escape()
                     continue
                 self._handle_keydown(event)
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
@@ -568,10 +579,142 @@ class Game:
                 self.cursor_pos = config.window_to_game(event.pos)
         return True
 
+    def _handle_revive_choice(self, event):
+        infinite = self.state == GameState.INFINITE_CONTINUE
+        primary, end = menu_dialogs.results_actions(infinite=True) if infinite else self._choice_rects()
+        can_end = (not infinite or self.infinite_continue_end is None
+                   or pygame.time.get_ticks() < self.infinite_continue_end)
+        position = self._handle_exit_hold(event, end, can_start=can_end)
+        continue_keys = (pygame.K_y, pygame.K_RETURN, pygame.K_KP_ENTER)
+        if infinite:
+            continue_keys += (pygame.K_SPACE,)
+        if ((position is not None and primary.collidepoint(position))
+                or (event.type == pygame.KEYDOWN and event.key in continue_keys
+                    and not getattr(event, 'repeat', False))):
+            if infinite:
+                self._continue_infinite()
+            else:
+                self._paid_revive()
+
+    def _handle_exit_hold(self, event, button, *, can_start=True):
+        kind = event.type
+        if kind in (*WINDOW_INPUT_INTERRUPTED, pygame.WINDOWLEAVE, pygame.WINDOWSIZECHANGED, pygame.VIDEORESIZE):
+            self._exit_hold = None
+            return
+        if kind in (pygame.KEYDOWN, pygame.KEYUP):
+            control = ('key', event.key)
+            if kind == pygame.KEYUP:
+                self._release_exit_hold(control)
+            elif not getattr(event, 'repeat', False):
+                if event.key == pygame.K_ESCAPE:
+                    self._exit_hold = None
+                elif event.key == pygame.K_n and can_start:
+                    self._start_exit_hold(control)
+            return
+
+        if kind in (pygame.FINGERDOWN, pygame.FINGERMOTION, pygame.FINGERUP):
+            self._last_touch_event = pygame.time.get_ticks()
+            position = self.mobile_controls.event_position(event)
+            control = ('finger', event.finger_id)
+        elif kind in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEMOTION, pygame.MOUSEBUTTONUP):
+            if getattr(event, 'touch', False) or (kind != pygame.MOUSEMOTION and event.button != 1):
+                return
+            if kind == pygame.MOUSEBUTTONDOWN and pygame.time.get_ticks() - self._last_touch_event < 120:
+                return
+            position = self.cursor_pos = config.window_to_game(event.pos)
+            control = ('mouse', 1)
+        else:
+            return
+
+        if kind in (pygame.FINGERDOWN, pygame.MOUSEBUTTONDOWN):
+            if can_start and button.collidepoint(position):
+                self._start_exit_hold(control)
+            return position
+        if kind in (pygame.FINGERUP, pygame.MOUSEBUTTONUP) or not button.collidepoint(position):
+            self._release_exit_hold(control)
+
+    def _start_exit_hold(self, control):
+        if self._exit_hold is None:
+            self._exit_hold = (control, pygame.time.get_ticks())
+
+    def _release_exit_hold(self, control):
+        if self._exit_hold is not None and self._exit_hold[0] == control:
+            self._exit_hold = None
+
+    def check_exit_hold(self, touch_active=None, *, interrupted=False):
+        if self._exit_hold is not None:
+            (source, identifier), _ = self._exit_hold
+            if interrupted or (source == 'finger' and touch_active is not None and not touch_active(identifier)):
+                self._exit_hold = None
+
+    def exit_hold_progress(self, now):
+        if self._exit_hold is None:
+            return None
+        return min(1, (now - self._exit_hold[1]) / config.EXIT_HOLD_MS)
+
+    def _update_infinite_continue(self, now):
+        progress = self.exit_hold_progress(now)
+        # A hold started before the deadline can finish even if the countdown has expired.
+        if progress is not None:
+            if progress >= 1:
+                self._exit_hold = None
+                self.infinite_continue_end = None
+                self._end_infinite_game()
+        elif self.infinite_continue_end is not None and now >= self.infinite_continue_end:
+            self._continue_infinite()
+
+    def _end_infinite_game(self):
+        self.reset()
+
+    def request_exit(self, action, *, title='退出本局？', message='离开后，本局进度将丢失。', label='确认退出'):
+        self._exit_hold = None
+        self.mobile_controls.reset()
+        self.exit_prompt = ExitPrompt(action, title, message, label)
+
+    def request_application_exit(self, message='确认后将关闭游戏。'):
+        if not self.confirming_application_exit:
+            self.request_exit(self._exit_application, title='退出游戏？', message=message)
+
+    @property
+    def confirming_application_exit(self):
+        return self.exit_prompt is not None and self.exit_prompt.action == self._exit_application
+
+    def _close_cutscenes(self):
+        if self.opening is not None:
+            self.opening.close()
+        if self.ending is not None:
+            self.ending.close()
+
+    def _exit_application(self):
+        self._close_cutscenes()
+        self.application_exiting = True
+
+    def dismiss_exit_prompt(self):
+        self.exit_prompt = None
+        self._exit_hold = None
+
+    def handle_exit_prompt(self, events, touch_active=None, *, interrupted=False):
+        if interrupted:
+            self.check_exit_hold(interrupted=True)
+            return
+        _, (cancel, confirm) = menu_dialogs.exit_layout()
+        for event in events:
+            position = self._handle_exit_hold(event, confirm)
+            if ((position is not None and cancel.collidepoint(position))
+                    or (event.type == pygame.KEYDOWN and not getattr(event, 'repeat', False)
+                        and event.key in (pygame.K_ESCAPE, pygame.K_RETURN, pygame.K_KP_ENTER))):
+                self.dismiss_exit_prompt()
+                return
+        self.check_exit_hold(touch_active)
+        if self.exit_hold_progress(pygame.time.get_ticks()) == 1:
+            action = self.exit_prompt.action
+            self.dismiss_exit_prompt()
+            action()
+
     def _hud_controls(self):
         width = 170 if config.MOBILE_LANDSCAPE_VIEW else 108
         health = pygame.Rect(0, config.SCREEN_HEIGHT - config.WEB_SAFE_INSETS[3] - 43, width, 28)
-        health.centerx = config.SCREEN_WIDTH // 2 - (0 if config.MOBILE_LANDSCAPE_VIEW else 8)
+        health.centerx = config.battle_center_x() if config.MOBILE_LANDSCAPE_VIEW else config.SCREEN_WIDTH // 2 - 8
         return (pygame.Rect(health.left - 36, health.y, 32, health.h),
                 health,
                 pygame.Rect(health.right + 4, health.y, 32, health.h))
@@ -655,13 +798,12 @@ class Game:
 
     def _handle_escape(self):
         if self.state == GameState.MENU:
-            return False
+            self.request_application_exit()
+            return
         if self.state == GameState.DIFFICULTY_SELECT:
             self.state = GameState.MENU
         elif self.state == GameState.PAUSED:
             self.state = self.pause_prev_state
-        elif self.state == GameState.PAID_REVIVE:
-            self.state = GameState.GAME_OVER
         elif self.state == GameState.KEY_SETTINGS:
             self.setting_key_action = None
             self.state = GameState.MENU
@@ -669,12 +811,11 @@ class Game:
             self.state = GameState.MENU
         elif self.state == GameState.SHOP:
             self._close_shop()
-        elif self.state in (GameState.PLAYING, GameState.BOSS_FIGHT, GameState.LEVEL_TRANSITION):
+        elif self.state in (GameState.PLAYING, GameState.BOSS_FIGHT, GameState.LEVEL_TRANSITION,
+                            GameState.INFINITE_COUNTDOWN):
+            self._handle_mobile_action('pause')
+        elif self.state in (GameState.GAME_OVER, GameState.VICTORY):
             self.reset()
-        elif self.state in (GameState.GAME_OVER, GameState.VICTORY,
-                            GameState.INFINITE_CONTINUE, GameState.INFINITE_COUNTDOWN):
-            self.reset()
-        return True
 
     def _handle_keydown(self, event):
         if self._handle_gold_shortcut(event):
@@ -685,11 +826,13 @@ class Game:
             self._activate_rage()
             return
         if k == DESKTOP_BATTLE_KEYS['pause'] and s in (GameState.PLAYING, GameState.BOSS_FIGHT, GameState.PAUSED):
-            self._handle_mobile_action('pause')
+            if not getattr(event, 'repeat', False):
+                self._handle_mobile_action('pause')
             return
-        if self.desktop_controls and s == GameState.PAUSED:
-            if k == pygame.K_RETURN: self._handle_mobile_action('pause')
-            elif k == pygame.K_n: self.exit_confirmation = True
+        if s == GameState.PAUSED:
+            if not getattr(event, 'repeat', False):
+                if k in (pygame.K_RETURN, pygame.K_KP_ENTER): self._handle_mobile_action('pause')
+                elif k == pygame.K_n: self.request_exit(self.reset)
             return
         if self.desktop_controls and s in (GameState.PLAYING, GameState.BOSS_FIGHT):
             for index, key in enumerate(DESKTOP_HUD_KEYS):
@@ -728,6 +871,8 @@ class Game:
             elif k == pygame.K_r:
                 self.custom_values = self._difficulty_to_values(DIFFICULTY_PRESETS['medium'])
         elif s == GameState.MENU:
+            if getattr(event, 'repeat', False):
+                return
             if not self.web and k in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE):
                 k = pygame.K_1
             for action, _, shortcut in menu_ui.HOME_ACTIONS:
@@ -741,17 +886,14 @@ class Game:
             elif k in (pygame.K_RETURN, pygame.K_KP_ENTER):
                 self.setting_key_action = CONTROL_DEFS[self.key_settings_row][0]
         elif s == GameState.GAME_OVER:
+            if getattr(event, 'repeat', False):
+                return
             if k in (pygame.K_RETURN, pygame.K_SPACE): self._retry_level()
             elif k == pygame.K_n: self.reset()
-        elif s == GameState.PAID_REVIVE:
-            if k in (pygame.K_y, pygame.K_RETURN): self._paid_revive()
-            elif k == pygame.K_n: self.state = GameState.GAME_OVER
-        elif s == GameState.INFINITE_CONTINUE:
-            if k in (pygame.K_y, pygame.K_RETURN, pygame.K_SPACE): self._continue_infinite()
-            elif k in (pygame.K_n, pygame.K_ESCAPE): self.reset()
         elif s in (GameState.PLAYING, GameState.BOSS_FIGHT):
             if self._whale_transition_active():
                 return
+            k = self._battle_input_key(k)
             if k == self._key('p1_weapon_prev'): self.cycle_weapon(self.player, -1)
             elif k == self._key('p1_weapon_next'): self.cycle_weapon(self.player, 1)
             elif k == self._key('p1_char_ice'): self.try_switch_character('ice', self.player)
@@ -794,31 +936,30 @@ class Game:
         elif s == GameState.PAUSED:
             resume, exit_run = self._choice_rects()
             if resume.collidepoint(pos): self.state = self.pause_prev_state
-            elif exit_run.collidepoint(pos): self.exit_confirmation = True
+            elif exit_run.collidepoint(pos): self.request_exit(self.reset)
             else:
                 (quieter, louder), (zoom_out, zoom_in) = self._pause_settings_rects()
                 if quieter.collidepoint(pos):
                     set_music_volume_percent(music_volume_percent() - 10)
                 elif louder.collidepoint(pos):
                     set_music_volume_percent(music_volume_percent() + 10)
-                elif zoom_out.collidepoint(pos):
-                    self.actor_scale_percent = max(ACTOR_SCALE_MIN, self.actor_scale_percent - ACTOR_SCALE_STEP)
-                elif zoom_in.collidepoint(pos):
-                    self.actor_scale_percent = min(ACTOR_SCALE_MAX, self.actor_scale_percent + ACTOR_SCALE_STEP)
+                elif zoom_out.collidepoint(pos) or zoom_in.collidepoint(pos):
+                    delta = ACTOR_SCALE_STEP if zoom_in.collidepoint(pos) else -ACTOR_SCALE_STEP
+                    self.actor_scale_percent = max(ACTOR_SCALE_MIN, min(ACTOR_SCALE_MAX, self.actor_scale_percent + delta))
+                    if config.MOBILE_LANDSCAPE_VIEW:
+                        self._clamp_player_x(self.player)
                 elif self.desktop_controls and not self.web:
                     for quality, rect in zip((2, 4), self._pause_quality_rects()):
                         if rect.collidepoint(pos):
                             self.desktop_quality = quality
                             break
         elif s == GameState.PAID_REVIVE:
-            revive, end_run = self._choice_rects()
+            revive, _ = self._choice_rects()
             if revive.collidepoint(pos): self._paid_revive()
-            elif end_run.collidepoint(pos): self.state = GameState.GAME_OVER
         elif s == GameState.KEY_SETTINGS: self._handle_key_settings_click(mx, my)
         elif s == GameState.INFINITE_CONTINUE:
-            resume, end = menu_dialogs.results_actions()
+            resume, _ = menu_dialogs.results_actions(infinite=True)
             if resume.collidepoint(pos): self._continue_infinite()
-            elif end.collidepoint(pos): self.reset()
         elif s == GameState.GAME_OVER:
             retry, home = self._game_over_choice_rects()
             if retry.collidepoint(pos): self._retry_level()
@@ -851,6 +992,8 @@ class Game:
             self._start_infinite_game()
         elif action == 'keys':
             self.state = GameState.KEY_SETTINGS
+        elif action == 'quit':
+            self.request_application_exit()
         elif action in DIFFICULTY_PRESETS:
             self._select_campaign(action)
 
@@ -971,7 +1114,7 @@ class Game:
         self._reset_campaign_totals(start_level)
         self.player_hit_impact = None
         self.selecting_infinite_mode = False
-        self.player.x = config.SCREEN_WIDTH // 2
+        self.player.x = config.battle_center_x()
         self.player.y = config.GAME_AREA_BOTTOM - 14
         if not keep_loadout:
             self.player.current_weapon = 'pistol'
@@ -1005,7 +1148,7 @@ class Game:
         self.infinite_mode = True
         self.player.campaign = False
         self.difficulty = DIFFICULTY_PRESETS['hard']
-        self.player.x = config.SCREEN_WIDTH // 2
+        self.player.x = config.battle_center_x()
         self.player.y = config.GAME_AREA_BOTTOM - 14
         self.player.owned_weapons = list(_WEAPON_KEYS_ORDERED)
         self.player.owned_characters = list(_CHAR_KEYS_ORDERED)
@@ -1384,9 +1527,10 @@ class Game:
     def _player_defeated(self, reason):
         self.player_defeat_visual_at = pygame.time.get_ticks()
         self.game_over_reason = reason
+        self._exit_hold = None
         if self.infinite_mode:
             self.infinite_deaths += 1
-            self.state = GameState.INFINITE_CONTINUE
+            self._show_infinite_continue()
         else:
             self.campaign_deaths += 1
             self.lives -= 1
@@ -1395,7 +1539,14 @@ class Game:
                 return
             self.state = (GameState.PAID_REVIVE if self._can_buy_revive()
                           else GameState.GAME_OVER)
+            self.mobile_controls.reset()
         play_sound('game_over')
+
+    def _show_infinite_continue(self):
+        self.state = GameState.INFINITE_CONTINUE
+        self.infinite_continue_end = pygame.time.get_ticks() + INFINITE_CONTINUE_MS
+        self._exit_hold = None
+        self.mobile_controls.reset()
 
     def _revive_cost(self):
         return (50, 75, 100)[self._campaign_tier()]
@@ -1410,6 +1561,7 @@ class Game:
     def _paid_revive(self):
         if self.state != GameState.PAID_REVIVE or not self._can_buy_revive():
             return
+        self._exit_hold = None
         self.player.gold -= self._revive_cost()
         self.revive_count += 1
         self.lives = 1
@@ -1419,18 +1571,22 @@ class Game:
         self.enemies = [e for e in self.enemies if not e.reached_bottom()]
 
     def _continue_infinite(self):
+        if self.state != GameState.INFINITE_CONTINUE:
+            return
+        self.infinite_continue_end = None
+        self._exit_hold = None
         self.score = 0
         self.revive_count += 1
-        self._resume_after_defeat()
+        self._resume_after_defeat(countdown=False)
 
     @staticmethod
     def _place_revived_player(player):
         player.geyser_lift_until = 0
         player.animation_hit_at = None
         player.animation_skill_at = None
-        player.x, player.y = config.SCREEN_WIDTH // 2, config.GAME_AREA_BOTTOM - 14
+        player.x, player.y = config.battle_center_x(), config.GAME_AREA_BOTTOM - 14
 
-    def _resume_after_defeat(self):
+    def _resume_after_defeat(self, *, countdown=True):
         now = config.game_ticks()
         self._clear_invaded_enemies()
         if self.boss and self.boss.signature:
@@ -1440,14 +1596,22 @@ class Game:
                 signature.stop(self.boss)
                 self.boss.signature = None
         self.player_hp = self.max_player_hp
-        self.infinite_countdown_end = pygame.time.get_ticks() + 3000
         if not self.infinite_mode:
             for projectiles in (self.enemy_projectiles, self.boss_projectiles):
                 projectiles[:] = [p for p in projectiles if math.hypot(
                     p.x - self.player.x, p.y - self.player.y) > 150]
         self.infinite_resume_state = GameState.BOSS_FIGHT if self.boss else GameState.PLAYING
         self.last_spawn_time = now
-        self.state = GameState.INFINITE_COUNTDOWN
+        if countdown:
+            self.infinite_countdown_end = pygame.time.get_ticks() + 3000
+            self.state = GameState.INFINITE_COUNTDOWN
+        else:
+            self._finish_revive(now)
+
+    def _finish_revive(self, now):
+        self._place_revived_player(self.player)
+        self.player_invincible_until = now + REVIVE_INVINCIBILITY_MS
+        self.state = self.infinite_resume_state
 
     def _level_complete(self):
         self.gift_boats.clear()
@@ -1595,6 +1759,8 @@ class Game:
             return False
         sm = {'fire': make_fire_player_surface, 'ice': make_ice_player_surface, 'water': make_water_player_surface, 'radiation': make_radiation_player_surface}
         player.surface = sm[key](); player.character = key
+        if config.MOBILE_LANDSCAPE_VIEW and (self.desktop_controls or self.web) and not self.online_view:
+            self._clamp_player_x(player)
         return True
 
     def _bullet_cost(self, wkey):
@@ -2228,11 +2394,17 @@ class Game:
                 self.reset()
                 start_music()
             return
+        if self.state == GameState.INFINITE_CONTINUE:
+            self._update_infinite_continue(pygame.time.get_ticks())
+            return
+        if self.state == GameState.PAID_REVIVE:
+            if self.exit_hold_progress(pygame.time.get_ticks()) == 1:
+                self._exit_hold = None
+                self.state = GameState.GAME_OVER
+            return
         if self.state == GameState.INFINITE_COUNTDOWN:
             if pygame.time.get_ticks() >= self.infinite_countdown_end:
-                self._place_revived_player(self.player)
-                self.player_invincible_until = now + REVIVE_INVINCIBILITY_MS
-                self.state = self.infinite_resume_state
+                self._finish_revive(now)
             return
         if self.state == GameState.PLAYING and not self.infinite_mode and self._boss_starts_immediately():
             if not self.campaign_boss_intro_active():
@@ -2363,8 +2535,7 @@ class Game:
         contact = next((box for box in self._boss_contact_boxes(now) if self._hit_player(box)), None)
         if contact and not self._player_is_invincible(now):
             self._play_contact_impact(self.player, contact, heavy=True)
-            self.player.move(0, contact.bottom - self.player.rect().top + 2,
-                             visual_scale=self._player_visual_scale(self.player))
+            self._move_player(self.player, 0, contact.bottom - self.player.rect().top + 2)
             return self._damage_player(now, 2, f'被{self.boss.name}撞击击败！')
         return False
 
@@ -2457,7 +2628,7 @@ class Game:
             if key_dx or key_dy:
                 dx, dy = key_dx, key_dy
         speed = self._player_speed(player, now)
-        player.move(dx * speed, dy * speed, visual_scale=self._player_visual_scale(player))
+        self._move_player(player, dx * speed, dy * speed)
 
     def _mobile_fire_active(self):
         return self.mobile_controls.auto_fire or self.mobile_controls.is_pressed('attack')
@@ -3288,7 +3459,7 @@ class Game:
             # Keep the player outside the mouth until the final gulp.
             if distance > boss.h * .4:
                 strength = min(pull, 1 - boss.h * .4 / distance)
-                player.move(dx * strength, dy * strength, visual_scale=self._player_visual_scale(player))
+                self._move_player(player, dx * strength, dy * strength)
         for enemy in self.enemies:
             if enemy.temple_kind == 'rift':
                 continue
@@ -4428,15 +4599,15 @@ class Game:
         elif s == GameState.VICTORY: self._draw_game(); self._draw_victory()
         elif s == GameState.PAUSED:
             self._draw_game()
-            if not self.exit_confirmation:
+            if self.exit_prompt is None:
                 self._draw_pause_overlay()
         elif s == GameState.PAID_REVIVE: self._draw_game(); self._draw_pause_overlay()
         if self.player_hit_impact is not None:
             self._draw_player_hit_impact()
         if fade and draw_level_fade:
             self._draw_scrim(fade, (0, 0, 0))
-        if self.exit_confirmation:
-            self._draw_pause_overlay()
+        if self.exit_prompt is not None:
+            menu_dialogs.draw_exit_confirmation(self)
         self._ui_labels = None
 
     def _draw_player_hit_impact(self):
@@ -5048,6 +5219,8 @@ class Game:
         bounds = player.rect()
         badge = pygame.Rect(0, 0, 28, 16)
         badge.bottomright = (bounds.left - 4, bounds.bottom + 8)
+        if config.MOBILE_LANDSCAPE_VIEW and badge.left < config.GAME_AREA_LEFT:
+            badge.left = bounds.right + 4
         badge.clamp_ip(pygame.Rect(0, 0, config.SCREEN_WIDTH, config.SCREEN_HEIGHT))
         _rect(config.SCR, (5, 18, 34, 185), badge, border_radius=5)
         color = (255, 230, 160) if label == 'P1' else (170, 230, 255)
@@ -5097,27 +5270,28 @@ class Game:
     def hud_diagnostics_y(self):
         return 141 if self.infinite_mode else 119
 
-    def _draw_gift_hud(self, now, right, y):
+    def _draw_gift_hud(self, now, slots):
         effects = (
             ('火弹', self.gift_fire_until, (255, 153, 92)),
             ('冰弹', self.gift_ice_until, (122, 198, 255)),
             ('极速', max(p.gift_speed_until for p in self.players), (134, 244, 181)),
             ('闪电', self.gift_lightning_icon_until, (255, 219, 116)),
         )
-        for name, end, color in reversed(effects):
-            if end <= now:
-                continue
-            x = right - 70
-            self._draw_panel(x, y, 70, 18, accent=color, fill=(6, 23, 37), r=6, alpha=219)
+        active = (effect for effect in reversed(effects) if effect[1] > now)
+        for (name, end, color), rect in zip(active, slots):
+            self._draw_panel(*rect, accent=color, fill=(6, 23, 37), r=6, alpha=219)
             seconds = (end - now + 999) // 1000
             self._draw_text_fit(f'{name} {seconds}s', self.font_tiny, color,
-                                pygame.Rect(x + 4, y + 1, 62, 16), align='center')
-            right = x - 4
+                                rect.inflate(-4, -2), align='center')
+
+    def _diagnostics_rect(self):
+        sx, sy, _, _ = config.WEB_SAFE_INSETS
+        return pygame.Rect(sx + 8, sy + 8, 162, self.hud_diagnostics_y - 9)
 
     def _draw_hud(self):
         now = config.game_ticks()
         sx, sy, _, _ = config.WEB_SAFE_INSETS
-        self._draw_panel(sx + 8, sy + 8, 162, self.hud_diagnostics_y - 9,
+        self._draw_panel(*self._diagnostics_rect(),
                          accent=(89, 188, 206), fill=(6, 23, 37), r=10, alpha=219)
         if self.desktop_controls and isinstance(config.SCR, RenderSurface):
             source = image_asset('ui/coin.png') or self.coin_surface
@@ -5176,8 +5350,9 @@ class Game:
         menu_ui.draw_shop(self)
 
     def _choice_rects(self):
-        return menu_dialogs.pause_layout(self, confirm=self.exit_confirmation,
-                                         paid=self.state == GameState.PAID_REVIVE)[1]
+        if self.exit_prompt is not None:
+            return menu_dialogs.exit_layout()[1]
+        return menu_dialogs.pause_layout(self, paid=self.state == GameState.PAID_REVIVE)[1]
 
     def _pause_settings_rects(self):
         return menu_dialogs.pause_layout(self)[2]
@@ -5189,8 +5364,7 @@ class Game:
         return menu_dialogs.native_quality_buttons(menu_dialogs.pause_layout(self)[3])
 
     def _draw_pause_overlay(self, *, shade=145):
-        menu_dialogs.draw_pause(self, shade=shade, confirm=self.exit_confirmation,
-                                paid=self.state == GameState.PAID_REVIVE,
+        menu_dialogs.draw_pause(self, shade=shade, paid=self.state == GameState.PAID_REVIVE,
                                 scale_bounds=(ACTOR_SCALE_MIN, ACTOR_SCALE_MAX))
 
     def _game_over_choice_rects(self):

@@ -11,7 +11,7 @@ os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 
 import pygame
 
-from game_core import config, menu_ui
+from game_core import config, menu_dialogs, menu_ui
 from game_core.game import BACKGROUND_SCROLL_TICKS, Game, GameState
 from game_core.entities import Bullet, Enemy, GiftBox, SkillProjectile
 from game_core.entities import MagneticStorm, RadiationLaser, SpinningDarts
@@ -344,7 +344,7 @@ class MobileWebTests(unittest.TestCase):
                 game._update_lightnings(1055)
                 hit.assert_called_once_with('sniper', 3)
 
-    def test_infinite_continue_clears_score_and_keeps_elapsed_time(self):
+    def test_infinite_continue_tap_revives_immediately_and_keeps_elapsed_time(self):
         game = self.game
         with patch.object(config, 'campaign_time_ms', 1000):
             game._begin_infinite_run()
@@ -352,16 +352,31 @@ class MobileWebTests(unittest.TestCase):
             game.score = 320
             game._player_defeated('测试')
             self.assertEqual(game.score, 320)
-            game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_y, mod=0)])
-            self.assertEqual(game.state, GameState.INFINITE_COUNTDOWN)
+            resume, _ = menu_dialogs.results_actions(infinite=True)
+            game.handle_events([pygame.event.Event(pygame.FINGERDOWN, finger_id=7,
+                                                   x=resume.centerx / 480, y=resume.centery / 850)])
+            self.assertEqual(game.state, GameState.PLAYING)
             self.assertEqual(game.score, 0)
             with patch.object(game, '_draw_text_fit', wraps=game._draw_text_fit) as draw_text:
                 game.draw()
             self.assertIn('用时 01:05', {call.args[0] for call in draw_text.call_args_list})
-            with patch.object(pygame.time, 'get_ticks', return_value=game.infinite_countdown_end):
-                game.update()
-            self.assertEqual(game.state, GameState.PLAYING)
-            self.assertEqual(game.score, 0)
+
+    def test_cancelled_touch_restores_automatic_continue_when_time_is_up(self):
+        game = self.game
+        game._begin_infinite_run()
+        _, end = menu_dialogs.results_actions(infinite=True)
+        press = pygame.event.Event(pygame.FINGERDOWN, finger_id=7, x=end.centerx / 480, y=end.centery / 850)
+        with patch.object(pygame.time, 'get_ticks', return_value=1000) as ticks:
+            game._player_defeated('测试')
+            ticks.return_value = 5500
+            game.handle_events([press])
+            ticks.return_value = 6000
+            game.check_exit_hold(lambda finger_id: finger_id == 7)
+            game.update()
+            self.assertEqual(game.state, GameState.INFINITE_CONTINUE)
+            game.check_exit_hold(lambda _: False)
+            game.update()
+        self.assertEqual(game.state, GameState.PLAYING)
 
     def test_hud_level_buttons_switch_infinite_chapter(self):
         game = self.game
@@ -1028,7 +1043,7 @@ class MobileWebTests(unittest.TestCase):
         game._player_defeated('测试')
         self.assertEqual(game.state, GameState.GAME_OVER)
 
-    def test_respawn_centers_player_and_starts_protection_after_countdown(self):
+    def test_respawn_centers_player_and_starts_protection_when_play_resumes(self):
         game = self.game
         for infinite in (False, True):
             with self.subTest(infinite=infinite):
@@ -1036,13 +1051,16 @@ class MobileWebTests(unittest.TestCase):
                 game.player.x, game.player.y = 100, 100
                 game.lives = 2
                 game._player_defeated('测试')
-                if infinite:
-                    game._continue_infinite()
-                self.assertEqual(game.state, GameState.INFINITE_COUNTDOWN)
                 self.assertEqual((game.player.x, game.player.y), (100, 100))
-                with patch.object(pygame.time, 'get_ticks', return_value=game.infinite_countdown_end), \
-                        patch.object(config, 'game_ticks', return_value=10000):
-                    game.update()
+                with patch.object(config, 'game_ticks', return_value=10000):
+                    if infinite:
+                        self.assertEqual(game.state, GameState.INFINITE_CONTINUE)
+                        game._continue_infinite()
+                    else:
+                        self.assertEqual(game.state, GameState.INFINITE_COUNTDOWN)
+                        with patch.object(pygame.time, 'get_ticks', return_value=game.infinite_countdown_end):
+                            game.update()
+                self.assertEqual(game.state, GameState.PLAYING)
                 self.assertEqual((game.player.x, game.player.y),
                                  (config.SCREEN_WIDTH // 2, config.GAME_AREA_BOTTOM - 14))
                 self.assertTrue(game._player_is_invincible(11499))
@@ -1132,12 +1150,26 @@ class MobileWebTests(unittest.TestCase):
         self.assertEqual(game.state, GameState.MENU)
         self.assertIsNone(game.level_checkpoint)
 
-    def test_declining_revive_does_not_spend_gold_and_infinite_keeps_continue(self):
+    def test_declining_revive_requires_a_hold_and_does_not_spend_gold(self):
         game = self.game
         game.lives = 1
         game.player.gold = 100
         game._player_defeated('测试')
-        game._handle_click(game._choice_rects()[1].center)
+        x, y = game._choice_rects()[1].center
+        press = pygame.event.Event(pygame.FINGERDOWN, finger_id=7, x=x / 480, y=y / 850)
+        release = pygame.event.Event(pygame.FINGERUP, finger_id=7, x=x / 480, y=y / 850)
+        escape = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)
+        with patch.object(pygame.time, 'get_ticks', return_value=1000) as ticks:
+            game.handle_events([press, release, press, release, escape])
+            ticks.return_value = 3000
+            game.update()
+            self.assertEqual(game.state, GameState.PAID_REVIVE)
+            game.handle_events([press])
+            ticks.return_value = 3000 + config.EXIT_HOLD_MS - 1
+            game.update()
+            self.assertEqual(game.state, GameState.PAID_REVIVE)
+            ticks.return_value += 1
+            game.update()
         self.assertEqual(game.state, GameState.GAME_OVER)
         self.assertEqual(game.player.gold, 100)
 
@@ -1173,18 +1205,24 @@ class MobileWebTests(unittest.TestCase):
             self.assertTrue(game.handle_events([event]))
 
         tap(game._choice_rects()[1])
-        self.assertTrue(game.exit_confirmation)
+        self.assertIsNotNone(game.exit_prompt)
         cancel, confirm = game._choice_rects()
-        game.handle_events([pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=confirm.center,
-                                               button=1, touch=True)])
-        self.assertTrue(game.exit_confirmation)
-        game.draw()
-        tap(cancel)
-        self.assertFalse(game.exit_confirmation)
-        self.assertEqual(game.state, GameState.PAUSED)
-        tap(game._choice_rects()[1])
-        tap(game._choice_rects()[1])
-        self.assertFalse(game.exit_confirmation)
+        with patch.object(pygame.time, 'get_ticks', return_value=1000) as ticks:
+            game.handle_events([pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=confirm.center,
+                                                   button=1, touch=True)])
+            ticks.return_value = 3000
+            game.handle_events([])
+            self.assertIsNotNone(game.exit_prompt)
+            game.draw()
+            tap(cancel)
+            self.assertIsNone(game.exit_prompt)
+            self.assertEqual(game.state, GameState.PAUSED)
+            tap(game._choice_rects()[1])
+            tap(game._choice_rects()[1])
+            self.assertEqual(game.state, GameState.PAUSED)
+            ticks.return_value = 3000 + config.EXIT_HOLD_MS
+            game.handle_events([])
+        self.assertIsNone(game.exit_prompt)
         self.assertEqual(game.state, GameState.MENU)
         self.assertEqual(game.lives, 3)
 
@@ -1318,7 +1356,7 @@ class MobileWebTests(unittest.TestCase):
             with self.subTest(size=size):
                 config.update_mobile_view(size)
                 rects = self.game._mobile_menu_rects()
-                self.assertEqual(set(rects), {'easy', 'medium', 'hard', 'infinite', 'keys', 'modes'})
+                self.assertEqual(set(rects), {'easy', 'medium', 'hard', 'infinite', 'keys', 'modes', 'quit'})
                 cards = list(rects.values())
                 self.assertEqual(len({rect.top for rect in cards}),
                                  1 if config.MOBILE_LANDSCAPE_VIEW else 3)
@@ -2036,6 +2074,38 @@ class MobileWebTests(unittest.TestCase):
         boss._move(1.0)
         self.assertGreaterEqual(boss.rect().left, left)
         self.assertLessEqual(boss.rect().right, right)
+
+    def test_landscape_hud_bounds_keep_the_full_player_sprite_clear_at_either_edge(self):
+        for desktop, insets in ((False, (42, 0, 42, 14)), (True, (0, 0, 0, 0))):
+            with self.subTest(desktop=desktop), patch.dict(vars(config)):
+                config.update_mobile_view((844, 390))
+                config.WEB_SAFE_INSETS = insets
+                game = Game(web=not desktop, mobile_web=not desktop, desktop_controls=desktop)
+                game.fit_battlefield()
+                bounds = config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT
+                self.assertGreater(bounds[0], game._diagnostics_rect().right)
+                game.player.owned_characters.append('radiation')
+                self.assertTrue(game.try_switch_character('radiation'))
+                game.fit_battlefield()
+                self.assertEqual(bounds, (config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT))
+                for action, (x, _), radius, _, _ in game.mobile_controls._buttons(game):
+                    if not action.startswith('weapon:'):
+                        self.assertGreater(x - radius, bounds[1])
+                game.actor_scale_percent = 150
+                size = config.SCR.get_size()
+                frame = pygame.Surface(size, pygame.SRCALPHA)
+                config.SCR = RenderSurface(frame, size, size, (0, 0), desktop_ui=desktop)
+                with patch.object(config, 'campaign_time_ms', 1000):
+                    game.player.breath_start_time = 0
+                    for direction in (-1, 1):
+                        game._move_player(game.player, direction * size[0], 0)
+                        frame.fill(0)
+                        game.player.draw(game._combat_surface((game.player.x, game.player.y), actor=True),
+                                         visual_scale=game._player_visual_scale(game.player))
+                        drawn = frame.get_bounding_rect(128)
+                        self.assertGreater(drawn.w, 0)
+                        self.assertGreaterEqual(drawn.left, bounds[0])
+                        self.assertLessEqual(drawn.right, bounds[1])
 
     def test_landscape_rotation_repositions_existing_combatants(self):
         enemy = Enemy(config.ENEMY_DEFS[0])

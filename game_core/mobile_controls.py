@@ -17,6 +17,8 @@ _CHAR_ASSETS = {
     'radiation': 'players/player_radiation.png',
 }
 _CHAR_LETTERS = {'fire': 'F', 'ice': 'I', 'water': 'W', 'radiation': 'R'}
+_BATTLE_GAP = 8
+_DESKTOP_SKILL_PANEL_WIDTH = 152
 
 
 _WEAPON_ASSETS = {
@@ -136,16 +138,19 @@ class MobileControls:
         width, height = self._window_size()
         return config.window_to_game((int(event.x * width), int(event.y * height)))
 
-    def _buttons(self, game):
+    def _buttons(self, game, *, reserve=False):
         width, height = config.SCREEN_WIDTH, config.SCREEN_HEIGHT
         safe_left, safe_top, safe_right, safe_bottom = config.WEB_SAFE_INSETS
         bottom = height - safe_bottom
         compact = bottom - safe_top < 500
+        touch_landscape = config.MOBILE_LANDSCAPE_VIEW and not game.desktop_controls
+        # Keep the right-side buttons separated on short landscape viewports.
+        controls_bottom = max(bottom, safe_top + 400) if touch_landscape else bottom
         gap = 70 if compact else 76
         inset = width // 50 if not game.desktop_controls else 0
         right = width - safe_right - (42 if compact else 48) - inset
         left = right - gap
-        fire_y = bottom - (72 if compact else 80)
+        fire_y = controls_bottom - (72 if compact else 80)
         auto_x = right if game.desktop_controls else right - 78
         if not config.MOBILE_LANDSCAPE_VIEW:
             auto_x += inset  # Keep clear of the portrait health controls.
@@ -187,18 +192,71 @@ class MobileControls:
                                 WEAPON_DEFS[key].name, WEAPON_DEFS[key].color))
         if game.desktop_controls:
             button_rows = [row for row in button_rows if row[0] not in ('attack', 'skill1', 'skill2')]
-        elif game.web and not game.player.character:
+        elif not reserve and game.web and not game.player.character:
             button_rows = [row for row in button_rows if row[0] != 'skill2']
-        elif game.player.character == 'radiation':
+        elif reserve or game.player.character == 'radiation':
             special_x = right - 174
+            laser = (special_x, fire_y - gap)
+            dart = (special_x, fire_y)
+            special_radius = utility_radius
+            if touch_landscape:
+                # Use the space on either side of skill 2, within the existing firing controls.
+                laser = (right - arc_long - 4, fire_y - arc_long - 11)
+                dart = (right + 28, fire_y - (70 if compact else 78))
+                special_radius = 18 if compact else 20
             button_rows.extend([
-                ('laser', (special_x, fire_y - gap), utility_radius, 'L', (165, 245, 125)),
-                ('dart', (special_x, fire_y), utility_radius, 'D', (245, 115, 145)),
+                ('laser', laser, special_radius, 'L', (165, 245, 125)),
+                ('dart', dart, special_radius, 'D', (245, 115, 145)),
             ])
         for key, center in zip(_CHAR_KEYS_ORDERED, char_positions):
             button_rows.append((f'character:{key}', center, char_radius,
                                 _CHAR_LETTERS[key], CHARACTER_DEFS[key].color))
+        if controls_bottom != bottom:
+            scale = (bottom - safe_top) / (controls_bottom - safe_top)
+            button_rows = [
+                (action, (x, safe_top + round((y - safe_top) * scale)), max(1, round(radius * scale)), label, color)
+                if not action.startswith('weapon:') else (action, (x, y), radius, label, color)
+                for action, (x, y), radius, label, color in button_rows
+            ]
         return button_rows
+
+    def _joystick_layout(self):
+        safe_left, safe_top, _, safe_bottom = config.WEB_SAFE_INSETS
+        bottom = config.SCREEN_HEIGHT - safe_bottom
+        short = bottom - safe_top < 500
+        center = (safe_left + (70 if short else 96) + config.SCREEN_WIDTH // 50,
+                  bottom - (70 if short else 108))
+        return center, 46 if short else 64
+
+    def _gift_rects(self, game, right, y):
+        if config.MOBILE_LANDSCAPE_VIEW and not game.desktop_controls:
+            _, top, safe_right, _ = config.WEB_SAFE_INSETS
+            right = config.SCREEN_WIDTH - safe_right - 8
+            return [pygame.Rect(right - 40 - 43 * index, top + 1, 40, 15) for index in range(4)]
+        if config.MOBILE_LANDSCAPE_VIEW:
+            return [pygame.Rect(right - 70 - 74 * (index % 2), y + 21 * (index // 2), 70, 18)
+                    for index in range(4)]
+        return [pygame.Rect(right - 70 - 74 * index, y, 70, 18) for index in range(4)]
+
+    def _left_column_edge(self, game, buttons):
+        left = max(game._diagnostics_rect().right,
+                   max(x + radius for action, (x, _), radius, _, _ in buttons if action.startswith('weapon:')))
+        if not game.desktop_controls:
+            (x, _), radius = self._joystick_layout()
+            left = max(left, x + radius)
+        return left
+
+    def battlefield_bounds(self, game):
+        if not config.MOBILE_LANDSCAPE_VIEW:
+            return 0, config.SCREEN_WIDTH
+        buttons = self._buttons(game, reserve=True)
+        left = self._left_column_edge(game, buttons)
+        right = min(x - radius for action, (x, _), radius, _, _ in buttons if not action.startswith('weapon:'))
+        _, (character_x, _), radius, _, _ = buttons[-1]
+        if game.desktop_controls:
+            right = min(right, character_x + radius - _DESKTOP_SKILL_PANEL_WIDTH)
+        right = min(right, *(rect.left for rect in self._gift_rects(game, character_x + radius, 0)))
+        return left + _BATTLE_GAP, right - _BATTLE_GAP
 
     def is_pressed(self, action):
         return action in self.fingers.values()
@@ -322,7 +380,7 @@ class MobileControls:
             skills.extend([('辐射激光', 'radiation_laser', 'p1_laser'),
                            ('飞镖', 'dart_shield', 'p1_dart')])
         keys = [game._key(action) for _, _, action in skills]
-        key_width = max(game._keycap_width(key) for key in keys)
+        key_width = 48 if config.MOBILE_LANDSCAPE_VIEW else max(game._keycap_width(key) for key in keys)
         name_width, status_width = 54, 30
         padding, gap, row_height = 6, 4, 18
         width = padding * 2 + name_width + key_width + status_width + gap * 2
@@ -341,7 +399,7 @@ class MobileControls:
             game._draw_keycap(key, (key_x + key_width // 2, row_y + row_height // 2))
             game._draw_text_fit(text, game.font_skill_status, color,
                                 pygame.Rect(status_x, row_y, status_width, row_height), align='right')
-        game._draw_gift_hud(now, cx + radius, y + 12 + row_height * len(skills))
+        game._draw_gift_hud(now, self._gift_rects(game, cx + radius, y + 12 + row_height * len(skills)))
 
     def draw(self, surface, game):
         hd = isinstance(surface, RenderSurface)
@@ -474,15 +532,15 @@ class MobileControls:
             self._draw_desktop_skill_status(game, buttons[-1])
             return
         _, (cx, cy), radius, _, _ = buttons[-1]
-        game._draw_gift_hud(config.game_ticks(), cx + radius, cy + radius + 3)
+        game._draw_gift_hud(config.game_ticks(), self._gift_rects(game, cx + radius, cy + radius + 3))
 
-        safe_left, safe_top, _, safe_bottom = config.WEB_SAFE_INSETS
-        bottom = config.SCREEN_HEIGHT - safe_bottom
-        short = bottom - safe_top < 500
-        center = self.joystick_origin or (safe_left + (70 if short else 96) + config.SCREEN_WIDTH // 50,
-                                         bottom - (70 if short else 108))
-        radius = 46 if short else 64
+        rest, radius = self._joystick_layout()
+        center = self.joystick_origin or rest
+        if self.joystick_origin and config.MOBILE_LANDSCAPE_VIEW:
+            left = config.WEB_SAFE_INSETS[0] + radius
+            right = self._left_column_edge(game, buttons) - radius
+            center = (max(left, min(right, center[0])), center[1])
         edge = (111, 226, 226) if self.joystick_origin is not None else (106, 172, 192)
         blit_center(_joystick_base(round(radius * scale), edge), center)
         thumb = tuple(round(pos + axis * (radius - 16)) for pos, axis in zip(center, self.axis))
-        blit_center(_joystick_grip(round((18 if short else 23) * scale), edge), thumb)
+        blit_center(_joystick_grip(round((18 if radius == 46 else 23) * scale), edge), thumb)

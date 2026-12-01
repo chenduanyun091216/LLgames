@@ -126,10 +126,10 @@ def _load_home_art(path):
     return pygame.image.load(path).convert() if os.path.isfile(path) else None
 
 
-def home_art(portrait):
+def home_art(portrait, *, wide=False):
     if os.environ.get('TTGAMES_DISABLE_IMAGE_ASSETS') == '1':
         return None
-    filename = 'portrait.png' if portrait else 'landscape.png'
+    filename = 'portrait.png' if portrait else 'landscape-wide.png' if wide else 'landscape.png'
     return _load_home_art(os.path.join(HOME_ART_DIR, filename))
 
 

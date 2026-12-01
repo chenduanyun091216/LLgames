@@ -8,10 +8,9 @@ from ... import config
 from ...arcade import font_at
 from ...controls import key_name
 from ...render import Draw
-from .controls import SPACE
 from .encounter import BOSSES
 from .mission import WINCH_TICKS
-from .radiation import RADIATION_ACTIONS
+from .skills import skills_for
 from .stage import CARGO_X, SECTORS
 
 
@@ -45,13 +44,20 @@ def bar(surface, rect, fraction, color):
 
 
 def skill_slots(character):
-    if character is None:
-        return [('skill1', '渔夫手雷', 'fisher_grenade')]
-    slots = [(f'skill{i}', skill.name, skill.skill_type)
-             for i, skill in enumerate(config.CHARACTER_DEFS[character].skills, 1)]
-    if character == 'radiation':
-        slots.extend((action, name, kind) for action, (name, kind) in RADIATION_ACTIONS.items())
-    return slots
+    return [(f'skill{i}', skill.name, skill.skill_type) for i, skill in enumerate(skills_for(character), 1)]
+
+
+def combat_status(actor):
+    now = actor.tick * 1000 // 60
+    player = actor.player
+    laser = actor.radiation.laser_until - now
+    if laser > 0:
+        return f'激光 {math.ceil(laser / 1000)}s', (211, 182, 254)
+    if player.fire_shield_until > now and player.fire_shield_hits:
+        return f'火盾 ×{player.fire_shield_hits}', AMBER
+    if player.water_boost_until > now:
+        return '潮汐强化', MINT
+    return f'积分 {actor.score}', AMBER
 
 
 def objective(actor):
@@ -79,7 +85,6 @@ def objective(actor):
 
 def draw_hud(actor, surface, control_surface, *, portrait):
     character = actor.player.character
-    now = actor.tick * 1000 // 60
     mission, world = actor.mission, actor.encounter
     sector = next(label for x, label in reversed(SECTORS[actor.stage]) if actor.x >= x)
     task, color = objective(actor)
@@ -118,10 +123,8 @@ def draw_hud(actor, surface, control_surface, *, portrait):
                   (728 + i * 18, 24, 14, 11), border_radius=3)
     nick = config.CHARACTER_DEFS[character].nick if character else '渔夫'
     text(surface, f'{nick} · {config.WEAPON_DEFS[actor.player.current_weapon].name}', 688, 45, 14)
-    if actor.player.water_boost_until > now:
-        text(surface, '潮汐强化', 859, 23, 14, MINT, True)
-    else:
-        text(surface, f'积分 {actor.score}', 854, 23, 14, AMBER)
+    status, status_color = combat_status(actor)
+    text(surface, status, 854, 23, 14, status_color, True)
 
     boss = world.boss
     if boss['hp'] > 0 and boss['x'] - actor.camera < 1070:
@@ -139,16 +142,15 @@ def draw_hud(actor, surface, control_surface, *, portrait):
         x = 14 + i * 147
         remaining = cooldowns[action]
         panel(surface, (x, 499, 138, 29))
-        binding = actor.bindings[action]
-        key = 'Shift+空格' if action == 'laser' and binding == SPACE else key_name(binding)
-        name = '激光' if action == 'laser' else name
+        key = key_name(actor.bindings[action])
         text(surface, f'{key}  {name}', x + 8, 504, 13, MUTED if remaining else AMBER)
         if remaining:
             text(surface, str(remaining), x + 117, 505, 12, TEXT)
     panel(surface, (615, 499, 331, 29))
+    jump = key_name(actor.bindings['jump'])
     shoot = key_name(actor.bindings['shoot'])
     weapons = '/'.join(key_name(actor.bindings[action]) for action in ('weapon_prev', 'weapon_next'))
-    text(surface, f'空格 跳跃     {shoot} 射击     F 交互     {weapons} 换枪', 631, 504, 13, MUTED)
+    text(surface, f'{jump} 跳跃     {shoot} 射击     F 交互     {weapons} 换枪', 631, 504, 13, MUTED)
 
 
 def draw_portrait_hud(actor, surface, sector, task, color):
@@ -166,7 +168,8 @@ def draw_portrait_hud(actor, surface, sector, task, color):
 
     panel(surface, (18, -135, 924, 78), color)
     text(surface, task, 35, -127, 31, color, True)
-    text(surface, f'积分 {actor.score}', 746, -121, 26, AMBER)
+    status, status_color = combat_status(actor)
+    text(surface, status, 746, -121, 26, status_color)
     if actor.mission.winch_at is not None:
         progress = actor.mission.elapsed / WINCH_TICKS
     else:
@@ -190,10 +193,8 @@ def touch_tile(size, active, primary):
 
 def draw_touch(actor, target, portrait, cooldowns, skills):
     names = {'up': '上', 'down': '下', 'left': '左', 'right': '右', 'shoot': '射击',
-             'jump': '跳跃', 'use': '操作', 'pause': '暂停', 'laser': '激光',
-             'dart': '飞镖', 'weapon': '换枪', 'hero': '角色',
+             'jump': '跳跃', 'use': '操作', 'pause': '暂停', 'weapon': '换枪', 'hero': '角色',
              'auto_fire': '连射 开' if actor.auto_fire else '连射 关', **skills}
-    names.update(laser='激光', dart='飞镖')
     for action, rect in actor.buttons(portrait).items():
         active = action in actor.touches.values()
         primary = action in ('shoot', 'jump', 'use')

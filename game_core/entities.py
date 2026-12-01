@@ -27,6 +27,7 @@ _CHAR_ASSETS = {
     'radiation': 'players/player_radiation.png',
 }
 from .sprites import (
+    MAX_PLAYER_SPRITE_SIZE, SPRITE_VISUAL_SCALE,
     _circle, _rect, _ellipse, _line, _polygon,
     make_player_surface, make_fire_player_surface, make_ice_player_surface,
     make_water_player_surface, make_radiation_player_surface,
@@ -62,6 +63,8 @@ class Player:
     GEYSER_LIFT_MS = 450
     SIZE = (56, 66)
     SPEED = 4
+    BREATH_SOURCE_SCALE = 1.5
+    MAX_BREATH_WIDTH = int(round(MAX_PLAYER_SPRITE_SIZE * SPRITE_VISUAL_SCALE) * BREATH_SOURCE_SCALE)
 
     def __init__(self):
         self.x = config.SCREEN_WIDTH // 2
@@ -121,7 +124,7 @@ class Player:
             return
         sw, sh = self.surface.get_size()
         asset = _CHAR_ASSETS.get(self.character, self.sprite_asset)
-        hi = image_asset_supersampled(asset, (sw, sh), 1.5)
+        hi = image_asset_supersampled(asset, (sw, sh), self.BREATH_SOURCE_SCALE)
         self.breath_base = hi if hi is not None else scale_surface_cached(
             self.surface, (int(sw * 1.3), int(sh * 1.3)))
         self._breath_src = self.surface
@@ -139,12 +142,23 @@ class Player:
         return config.SCREEN_HEIGHT - config.PLAYER_BOTTOM_MARGIN - max(
             sprite_bottom, (self.rect().h + 1) // 2)
 
-    def move(self, dx, dy=0, *, visual_scale=config.ACTOR_BASE_SCALE):
-        previous = (self.x, self.y)
+    @staticmethod
+    def sprite_half_width(visual_scale, frame_width=MAX_BREATH_WIDTH):
+        # Use the entire frame at full breathing scale and allow for the lit outline.
+        return math.ceil(frame_width * _mobile_entity_scale() * visual_scale / 2) + 4
+
+    def horizontal_limits(self, visual_scale=None):
         width = self.rect().w
-        half_width = width // 2
-        min_x = max(40, config.GAME_AREA_LEFT + half_width)
-        max_x = min(config.SCREEN_WIDTH - 40, config.GAME_AREA_RIGHT - (width + 1) // 2)
+        left, right = width // 2, (width + 1) // 2
+        if visual_scale is not None and config.MOBILE_LANDSCAPE_VIEW:
+            self._prepare_breath_base()
+            radius = self.sprite_half_width(visual_scale, self.breath_base.get_width())
+            left, right = max(left, radius), max(right, radius)
+        return max(40, config.GAME_AREA_LEFT + left), min(config.SCREEN_WIDTH - 40, config.GAME_AREA_RIGHT - right)
+
+    def move(self, dx, dy=0, *, visual_scale=config.ACTOR_BASE_SCALE, horizontal_scale=None):
+        previous = (self.x, self.y)
+        min_x, max_x = self.horizontal_limits(horizontal_scale)
         self.x = max(min_x, min(max_x, self.x + dx))
         self.y = max(80, min(self.bottom_limit(visual_scale), self.y + dy))
         self.animation_moving = (self.x, self.y) != previous
@@ -2183,7 +2197,7 @@ class Boss:
                            else config.MOBILE_PORTRAIT_ENTITY_SCALE)
         self.w = max(1, round(self.base_w * self.size_scale))
         self.h = max(1, round(self.base_h * self.size_scale))
-        self.x = config.SCREEN_WIDTH // 2
+        self.x = config.battle_center_x()
         self.y = -self.h
         self.movement_timer = 0
         self.entered = False

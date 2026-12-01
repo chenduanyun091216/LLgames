@@ -5,7 +5,7 @@ import pygame
 
 from game_core import config
 from game_core.entities import Bullet
-from .controls import KEYPAD_AIM, SPACE, command_for, portrait_controls
+from .controls import KEYPAD_AIM, command_for, portrait_controls
 from .game import RunGun
 from .art import draw_scene
 from .menu import draw_overlay, menu_target, overlay_layout
@@ -55,6 +55,7 @@ class SideView:
     @staticmethod
     def snapshot_bullets(world):
         styles = world.get('bullet_styles')
+        missiles = {index: (child, trail) for index, child, trail in world.get('bullet_missiles', ())}
         for i, (x, y, dx, dy, weapon, _) in enumerate(world['bullets']):
             heading = math.degrees(math.atan2(dx, -dy))
             # Older rooms only sent velocity. Their shot spread is relative to the closest 45° aim.
@@ -64,6 +65,10 @@ class SideView:
             if styles is not None:
                 bullet.radius, color = styles[i]
                 bullet.color = tuple(color)
+            if i in missiles:
+                child, bullet.sniper_trail = missiles[i]
+                bullet.sniper_missile = not child
+                bullet.sniper_submissile = child
             yield bullet
 
     def frame(self,lan,game,state,events,away,window):
@@ -96,6 +101,8 @@ class SideView:
         a.player.animation_skill_at=me.get('cast')
         a.player.last_shot_time=me.get('shot',-1000)
         a.player.water_boost_until = me.get('boost', 0)
+        a.player.fire_shield_until, a.player.fire_shield_hits = me.get('shield', (0, 0))
+        a.radiation.active_until = me.get('laser_until', 0)
         a.safe_until = me.get('guard', 0)
         a.view_alive = me['alive']
         a.view_party = len(state['players']) > 1
@@ -131,15 +138,22 @@ class SideView:
                 overlay = 'departed'
             elif state['paused']:
                 overlay = 'paused'
+        commands = []
         for e in events:
             command = key = None
             if e.type==pygame.KEYDOWN:
-                if e.key == pygame.K_ESCAPE or (e.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and state['phase'] != 'playing'):
+                if getattr(e, 'repeat', False):
+                    continue
+                if e.key == pygame.K_ESCAPE:
+                    command = {'playing': 'pause', 'paused': 'pause', 'won': 'leave', 'lost': 'leave'}.get(overlay)
+                elif e.key == pygame.K_n and overlay in ('paused', 'departed'):
+                    command = 'confirm_leave'
+                elif e.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and overlay in ('won', 'lost'):
                     command = 'leave'
                 elif e.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and world['choice']:
                     command = 'continue_solo'
-                elif not getattr(e, 'repeat', False):
-                    command, key = command_for(a.bindings, e.key, getattr(e, 'mod', 0))
+                else:
+                    command, key = command_for(a.bindings, e.key)
             elif e.type in (pygame.FINGERDOWN,pygame.MOUSEBUTTONDOWN):
                 if e.type==pygame.MOUSEBUTTONDOWN and (e.button != 1 or getattr(e,'touch',False)):continue
                 pos=(game.mobile_controls.event_position(e) if e.type==pygame.FINGERDOWN
@@ -147,7 +161,7 @@ class SideView:
                 if overlay != 'playing':
                     _, left, right = overlay_layout(overlay)
                     if left.collidepoint(pos):
-                        command = 'leave'
+                        command = 'leave' if overlay in ('won', 'lost') else 'confirm_leave'
                     elif right.collidepoint(pos):
                         command = {'departed': 'continue_solo', 'paused': 'pause'}.get(overlay)
                 else:
@@ -173,18 +187,23 @@ class SideView:
             if command == 'leave':
                 lan.leave()
                 return
+            if command == 'confirm_leave':
+                lan.request_leave(game)
+                commands.clear()
+                break
             if command == 'pause':
                 lan.send('unpause' if state['paused'] else 'pause')
             elif command == 'auto_fire':
                 a.command(command)
             elif command and not state['paused'] and not away:
-                action(command, key)
+                commands.append((command, key))
         keys=pygame.key.get_pressed()
         a.keys = {key for bindings in a.held_keys.values() for key in bindings if keys[key]}
         a.keys.update(key for key in KEYPAD_AIM if keys[key])
-        if a.bindings['laser'] == SPACE and pygame.key.get_mods() & pygame.KMOD_SHIFT:
-            a.keys.discard(SPACE)
         inputs = a.room_input()
+        if game.exit_prompt is not None:
+            a.reset_input()
+            inputs = (0, 0, 0, None)
         if state['paused'] or away:
             a.reset_input()
             self.last_input=None
@@ -195,14 +214,17 @@ class SideView:
             lan.transport.send(msg)
             self.sent=monotonic()
             self.last_input=inputs
+        for command, key in commands:
+            action(command, key)
         target=window.subsurface((config.VIEW_OFFSET,config.VIEW_SIZE))
         teammates = [dict(p, x=points[p['slot']][0], y=points[p['slot']][1])
                      for p in state['players'] if p['slot'] != me['slot']]
         draw_scene(a, target, teammates=teammates)
-        if overlay != 'playing':
+        if overlay != 'playing' and game.exit_prompt is None:
             from online.client.integrated import PAUSE_STATUS
 
             with menu_target(target):
-                draw_overlay(game, a, overlay, online=True, status=PAUSE_STATUS.get(state['pause_reason'], ''))
+                draw_overlay(game, a, overlay, online=True, status=PAUSE_STATUS.get(state['pause_reason'], ''),
+                             room_code=lan.room_code)
         lan.ui_state = (True, False)
         lan.drawn_to_window=True

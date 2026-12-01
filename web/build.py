@@ -27,6 +27,7 @@ WEB_SOURCE = ROOT / 'web'
 GAME_SOURCE = ROOT / 'game_core'
 IMAGE_SOURCE = ROOT / 'assets' / 'images'
 HOME_ART_SOURCE = ROOT / 'assets' / 'home'
+APP_ICON_SOURCE = ROOT / 'assets' / 'icons' / 'app.png'
 CUTSCENE_SOURCES = tuple(ROOT / 'assets' / name for name in ('opening', 'ending'))
 MODE_PACKAGES = GAME_SOURCE / 'modes'
 SOURCE_FILES = tuple(path for path in sorted(GAME_SOURCE.rglob('*.py'))
@@ -81,6 +82,7 @@ MAIN_BUILD = BuildTarget(
     offline=True,
     deferred_scripts=(
         ROOT / 'online/web/bridge.js',
+        ROOT / 'online/web/app_lan.js',
         ROOT / 'online/web/integrated.js',
     ),
 )
@@ -107,7 +109,7 @@ def _standard_images():
 
 def source_manifest(target):
     entries = []
-    paths = [*_python_files(target), *target.shell_files, Path(__file__),
+    paths = [*_python_files(target), *target.shell_files, Path(__file__), APP_ICON_SOURCE,
              ROOT / 'requirements.txt', *target.early_scripts, *target.deferred_scripts, *_standard_images()]
     if target.offline:
         paths.extend(sorted(HOME_ART_SOURCE.glob('*.png')))
@@ -393,8 +395,9 @@ def finalize_webroot(target, pygbag_output, manifest):
     startup_files = []
     startup_art = ''
     if target.offline:
-        for orientation, bounds in (('landscape', (1280, 720)), ('portrait', (640, 1140))):
-            with Image.open(HOME_ART_SOURCE / f'{orientation}.png') as source:
+        for variant, bounds in (('landscape', (1280, 720)), ('landscape-wide', (1280, 576)),
+                                ('portrait', (640, 1140))):
+            with Image.open(HOME_ART_SOURCE / f'{variant}.png') as source:
                 art = source.convert('RGB')
                 art.thumbnail(bounds, Image.Resampling.LANCZOS)
                 with BytesIO() as image:
@@ -403,9 +406,12 @@ def finalize_webroot(target, pygbag_output, manifest):
             name = f'startup-{hashlib.sha256(payload).hexdigest()[:16]}.jpg'
             (webroot / name).write_bytes(payload)
             startup_files.append(name)
-        landscape, portrait = startup_files
-        startup_art = ('<picture id="ttgames-startup-art"><source media="(orientation: portrait)" '
-                       f'srcset="{portrait}"><img src="{landscape}" alt="" fetchpriority="high"></picture>')
+        landscape, wide, portrait = startup_files
+        shutil.copyfile(webroot / landscape, webroot / 'launcher-art.jpg')
+        startup_art = ('<picture id="ttgames-startup-art">'
+                       f'<source media="(min-aspect-ratio: 2/1)" srcset="{wide}">'
+                       f'<source media="(orientation: portrait)" srcset="{portrait}">'
+                       f'<img src="{landscape}" alt="" fetchpriority="high"></picture>')
     html = html.replace('<div id="infobox">正在加载游戏…</div>',
                         startup_art + '<div id="infobox">正在加载游戏…</div>'
                         '<div id="ttgames-loading"><progress max="100" value="0" aria-label="游戏加载进度（估计）"></progress>'
@@ -445,9 +451,16 @@ def finalize_webroot(target, pygbag_output, manifest):
                         '<label><input type="radio" name="quality" value="1.75" checked>默认 <span></span></label>'
                         '<label><input type="radio" name="quality" value="2">高清 <span></span></label>'
                         '</fieldset></body>')
-    with Image.open(webroot / 'favicon.png') as icon:
-        icon.thumbnail((96, 96), Image.Resampling.LANCZOS)
-        icon.save(webroot / 'favicon.png', optimize=True)
+    icon_version = hashlib.sha256(APP_ICON_SOURCE.read_bytes()).hexdigest()[:16]
+    favicon = f'favicon-{icon_version}.png'
+    touch_icon = f'apple-touch-icon-{icon_version}.png'
+    with Image.open(APP_ICON_SOURCE) as icon:
+        icon.resize((96, 96), Image.Resampling.LANCZOS).save(webroot / favicon, optimize=True)
+        icon.resize((180, 180), Image.Resampling.LANCZOS).save(webroot / touch_icon, optimize=True)
+    shutil.copyfile(webroot / favicon, webroot / 'favicon.png')
+    html = re.sub(r'<link\s+rel="icon"[^>]*>', '', html)
+    html = html.replace('</head>', f'<link rel="icon" type="image/png" href="{favicon}" sizes="96x96">'
+                        f'<link rel="apple-touch-icon" href="{touch_icon}" sizes="180x180"></head>')
     remote_resources = [
         token for token in ('src="http://', 'src="https://', 'href="http://', 'href="https://')
         if token in html
@@ -464,7 +477,8 @@ def finalize_webroot(target, pygbag_output, manifest):
         if path.suffix in ('.wasm', '.data', '.js', '.py'):
             path.with_name(path.name + '.gz').write_bytes(gzip.compress(path.read_bytes(), compresslevel=6, mtime=0))
     precache = [
-        './', 'favicon.png', *startup_files, *shell_names.values(), *deferred_names, f'ttgames-{digest}.tar.gz',
+        './', 'favicon.png', favicon, touch_icon, *startup_files, *shell_names.values(),
+        *deferred_names, f'ttgames-{digest}.tar.gz',
         f'{RUNTIME_PATH}/{PACKAGE_INDEX}', f'{RUNTIME_PATH}/{PYGAME_WHEEL}',
         *(cdn + name for name in ('pythons.js', 'browserfs.min.js', 'cpythonrc.py', 'empty.ogg',
                                   f'cpython{PYBUILD.replace(".", "")}/main.js',

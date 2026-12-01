@@ -2,7 +2,7 @@
 import math
 
 from ... import config
-from .controls import AIM_LOCK, INTERACT, JUMP, LOCK, SHOOT, SPACE, USE
+from .controls import AIM_LOCK, INTERACT, JUMP, LOCK, SHOOT, USE
 from .game import RunGun
 
 
@@ -15,28 +15,28 @@ class RunGunRoom:
         self.phase = 'playing'
         self.player_slots = player_slots
         self.actors = []
+        self._actors_by_slot = {}
         self.score = 0
         self.cargo_secured = False
         self.start_stage(0)
 
     def start_stage(self, stage):
         self.stage = stage
-        previous = self.actors
-        self.actors = [RunGun(stage, player=previous[i].player if previous else None)
-                       for i in range(len(self.player_slots))]
+        previous = self._actors_by_slot
+        self.actors = [RunGun(stage, player=previous[slot].player if slot in previous else None)
+                       for slot in self.player_slots]
         self._actors_by_slot = dict(zip(self.player_slots, self.actors))
         lead = self.actors[0]
-        hp_mult = config.coop_enemy_hp_multiplier(len(self.player_slots))
-        lead.encounter.hp_scale = hp_mult
-        for unit in lead.encounter.units:
-            unit['hp'] = unit['max_hp'] = unit['max_hp'] * hp_mult
-        for crab in lead.crabs:
-            crab[1] *= hp_mult
         for actor in self.actors[1:]:
             actor.crabs = lead.crabs
             actor.mission = lead.mission
             actor.encounter = lead.encounter
         self._sync_party()
+        hp_mult = lead.encounter.hp_scale
+        for unit in lead.encounter.units:
+            unit['hp'] = unit['max_hp'] = unit['max_hp'] * hp_mult
+        for crab in lead.crabs:
+            crab[1] *= hp_mult
         if len(self.party) > 2:
             for index, actor in enumerate(self.party):
                 actor.x += index * 48
@@ -48,6 +48,7 @@ class RunGunRoom:
 
     def _sync_party(self):
         self.party = tuple(actor for slot, actor in self._actors_by_slot.items() if slot not in self.departed)
+        self.actors[0].encounter.hp_scale = config.coop_enemy_hp_multiplier(max(1, len(self.party)))
         for actor in self.party:
             actor.party = self.party
 
@@ -66,6 +67,9 @@ class RunGunRoom:
                 if action=='end_run':
                     self.phase='lost'
             elif actor.state == 'playing':
+                # Clients using the previous bindings still send these action names.
+                if actor.player.character == 'radiation':
+                    action = {'laser': 'skill1', 'dart': 'skill2'}.get(action, action)
                 actor.command(action, key)
             return
         held = msg['held']
@@ -74,12 +78,35 @@ class RunGunRoom:
             (msg['x'] < -.25, bindings['left']), (msg['x'] > .25, bindings['right']),
             (msg['y'] < -.25, bindings['up']), (msg['y'] > .25, bindings['down']),
             (held & SHOOT, bindings['shoot']), (held & LOCK, AIM_LOCK[0]),
-            (held & USE, INTERACT), (held & JUMP, SPACE),
+            (held & USE, INTERACT), (held & JUMP, bindings['jump']),
         ) if active}
         actor.manual_aim=tuple(msg['aim']) if msg.get('aim') else None
 
     def action(self,slot,action,key=None):
         return 'unsupported_action'
+
+    def add_player(self, slot):
+        lead = self.actors[0]
+        previous = self._actors_by_slot.get(slot)
+        teammate = max((actor for actor in self.party if actor is not previous),
+                       key=lambda actor: (actor.state == 'playing', actor.marker_index, actor.x), default=None)
+        actor = RunGun(self.stage)
+        actor.crabs, actor.mission, actor.encounter = lead.crabs, lead.mission, lead.encounter
+        actor.tick = actor.encounter.clock
+        actor.safe_until = actor.tick + 72
+        if teammate is not None:
+            actor.x, actor.y = teammate.x, teammate.y
+            actor.grounded, actor.support, actor.on_ramp = teammate.grounded, teammate.support, teammate.on_ramp
+            actor.checkpoint, actor.marker_index = teammate.checkpoint, teammate.marker_index
+        self._actors_by_slot[slot] = actor
+        self._actors_by_slot = dict(sorted(self._actors_by_slot.items()))
+        self.player_slots = tuple(self._actors_by_slot)
+        self.actors = list(self._actors_by_slot.values())
+        self.departed.discard(slot)
+        self.rescue[slot] = 0
+        self._sync_party()
+        self.choice = False
+        self.epoch += 1
 
     def remove_player(self,slot):
         self.departed.add(slot)
@@ -149,16 +176,20 @@ class RunGunRoom:
                       cooldowns=a.cast_ready,aim=getattr(a,"aim",None),skill=a.player.animation_skill,cast=a.player.animation_skill_at,shot=a.player.last_shot_time,
                       facing=a.facing,crouching=getattr(a,'crouching',False),grounded=a.grounded,
                       boost=a.player.water_boost_until, guard=a.safe_until, rescue=self.rescue[slot], marker=a.marker_index,
-                      radiation=a.radiation.snapshot())
+                      shield=(a.player.fire_shield_until, a.player.fire_shield_hits),
+                      laser_until=a.radiation.laser_until, radiation=a.radiation.snapshot())
                  for slot,a in self._actors_by_slot.items() if slot not in self.departed]
         a=self.actors[0]
         bullets = [bullet for actor in self.actors for bullet in actor.bullets]
         # Keep the original snapshot rows readable by clients that are still open.
-        rounds = []
-        for bullet in bullets:
+        rounds, missiles = [], []
+        for index, bullet in enumerate(bullets):
             angle = math.radians(bullet.angle)
             rounds.append((bullet.x, bullet.y, math.sin(angle) * bullet.speed, -math.cos(angle) * bullet.speed,
                            bullet.weapon_name, bullet.damage))
+            child = getattr(bullet, 'sniper_submissile', False)
+            if child or getattr(bullet, 'sniper_missile', False):
+                missiles.append((index, child, getattr(bullet, 'sniper_trail', ())[-8:]))
         return dict(tick=self.tick,phase=self.phase,players=players,world=dict(
             kind='run_gun',stage=self.stage,epoch=self.epoch,choice=self.choice,
             camera=self.camera,clock=a.encounter.clock,
@@ -166,4 +197,5 @@ class RunGunRoom:
             winch_at=a.mission.winch_at,cargo=a.mission.cargo,cargo_secured=self.cargo_secured,score=self.score,
             total_ticks=self.tick,
             effects=[e for actor in self.actors for e in actor.effects],
-            bullets=rounds, bullet_styles=[(bullet.radius, bullet.color) for bullet in bullets]))
+            bullets=rounds, bullet_styles=[(bullet.radius, bullet.color) for bullet in bullets],
+            bullet_missiles=missiles))

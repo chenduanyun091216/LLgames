@@ -9,7 +9,7 @@ import pygame
 from game_core.main import main as run_game
 
 
-async def run_native():
+async def run_native(*, start_fullscreen=False):
     open_desktop_presenter = None
     if sys.platform == 'win32':
         # Request physical window pixels before pygame initializes SDL video.
@@ -21,14 +21,14 @@ async def run_native():
     try:
         with ThreadPoolExecutor(max_workers=1) as preload:
             await run_game(transport, open_desktop_presenter=open_desktop_presenter,
-                           submit_preload=preload.submit)
+                           submit_preload=preload.submit, start_fullscreen=start_fullscreen)
     finally:
         await transport.close()
 
 
-def main():
+def main(*, start_fullscreen=False):
     try:
-        asyncio.run(run_native())
+        asyncio.run(run_native(start_fullscreen=start_fullscreen))
     finally:
         pygame.quit()
 

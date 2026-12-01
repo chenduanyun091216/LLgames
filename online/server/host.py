@@ -2,13 +2,28 @@
 import asyncio
 import contextlib
 import hashlib
+import ipaddress
 import secrets
 import time
+from functools import lru_cache
+from urllib.parse import urlsplit
 
 from aiohttp import web
+from qrcode import QRCode
 
 from online.shared.protocol import COOP_MODES, MAX_MESSAGE, UNIFIED_VERSION, ProtocolError, valid_id
+from web.lan_entry import render_setup_page
 from .app import HOST_KEY, Peer, Room, guard, static_file, websocket
+
+
+@lru_cache(maxsize=4)
+def entry_qr(url):
+    if not url or ipaddress.ip_address(urlsplit(url).hostname).is_loopback:
+        return ''
+    code = QRCode()
+    code.add_data(url)
+    return '\n'.join(''.join('1' if dark else '0' for dark in row) for row in code.get_matrix())
+
 
 class MatchRoom(Room):
     max_players = 4
@@ -27,7 +42,7 @@ class MatchRoom(Room):
     def snapshot(self):
         state = super().snapshot()
         available_modes = [mode for mode in COOP_MODES if self.mode_available(mode)]
-        state.update(version=UNIFIED_VERSION, mode=self.mode, start_level=self.start_level,
+        state.update(version=UNIFIED_VERSION, mode=self.mode, start_level=self.start_level, owner_slot=self.owner_slot,
                      settings_revision=self.revision, notices=list(self.notices.values()),
                      extra_modes=list(COOP_MODES), available_modes=available_modes,
                      max_players=self.max_players,
@@ -49,7 +64,7 @@ class MatchRoom(Room):
             peer.mode_caps = frozenset(message['modes'])
             return None
         if kind == 'room_settings':
-            if peer.slot != 1:
+            if peer.slot != self.owner_slot:
                 return 'host_only'
             if self.game is not None:
                 return 'match_in_progress'
@@ -85,12 +100,25 @@ class MatchRoom(Room):
             return None
         return super().handle(peer, message)
 
-    def remove(self, peer):
+    def add(self, peer, replacing=None):
         if self.game:
-            self.game.set_input(peer.slot, 0, 0, False)
-            self.game.remove_player(peer.slot)
+            self.game.add_player(peer.slot)
+        if replacing is not None:
+            self._forget_peer(replacing)
+        self.players.append(peer)
+        self.players.sort(key=lambda p: p.slot)
+
+    def _forget_peer(self, peer):
         self.players.remove(peer)
         self.notices.pop(peer.slot, None)
+        if peer.slot == self.owner_slot and self.players:
+            owner = next((p for p in self.players if p.ws is not None), self.players[0])
+            self.owner_slot = owner.slot
+
+    def remove(self, peer):
+        if self.game:
+            self.game.remove_player(peer.slot)
+        self._forget_peer(peer)
         if self.game:
             for player in self.players:
                 self.notices[player.slot] = {
@@ -109,9 +137,15 @@ class Host:
         self.room = None
         self.public_url = ''
         self.setup_url = ''
+        self.play_url = ''
+        self.app_port = None
         self.lan_warning = lan_warning
         self.attempts = {}
         self.receipts = {}
+
+    @property
+    def entry_url(self):
+        return self.setup_url or ('' if self.lan_warning else self.public_url)
 
     def limited(self, address):
         now = self.clock()
@@ -130,25 +164,46 @@ class Host:
             peer = next((p for p in room.players if secrets.compare_digest(p.token, token)), None)
             if peer is None:
                 raise ProtocolError('invalid_reconnect_token')
-        else:
-            if host_token:
-                if room.host_token is None or not secrets.compare_digest(room.host_token, host_token):
-                    raise ProtocolError('invalid_host_token')
-                slot = 1
-                peer = next((p for p in room.players if p.slot == slot), None)
-            else:
-                occupied = {p.slot for p in room.players}
-                slot = next((s for s in range(2, room.max_players + 1) if s not in occupied), None)
-                if slot is None or room.game is not None:
-                    raise ProtocolError('room_full')
-                peer = None
+        elif host_token:
+            if room.host_token is None or not secrets.compare_digest(room.host_token, host_token):
+                raise ProtocolError('invalid_host_token')
+            peer = next((p for p in room.players if p.slot == 1), None)
             if peer is None:
-                peer = Peer(slot)
-                room.players.append(peer)
-                room.players.sort(key=lambda p: p.slot)
+                peer = Peer(1, mode_caps=self.mode_caps(hello))
+                room.add(peer)
+        else:
+            peer = self.admit_guest(room, hello)
         if peer.ws is not None:
             raise ProtocolError('already_connected')
         return room, peer
+
+    @staticmethod
+    def mode_caps(hello):
+        return frozenset(COOP_MODES.keys() & hello.get('extra_modes', {}).keys())
+
+    def admit_guest(self, room, hello):
+        modes = self.mode_caps(hello)
+        replacing = None
+        playing = room.game is not None
+        if playing:
+            if room.failed:
+                raise ProtocolError('server_error')
+            if room.game.phase != 'playing':
+                raise ProtocolError('match_ended')
+            if room.mode in COOP_MODES and room.mode not in modes:
+                raise ProtocolError('unsupported_mode')
+            # Fill a disconnected seat first so an entrant with only the code
+            # can end the wait without taking over the prior player's identity.
+            replacing = min((p for p in room.players if p.dropped_at is not None),
+                            key=lambda p: (p.dropped_at, p.slot), default=None)
+        occupied = {p.slot for p in room.players}
+        slot = replacing.slot if replacing else next(
+            (s for s in range(1 if playing else 2, room.max_players + 1) if s not in occupied), None)
+        if slot is None:
+            raise ProtocolError('room_full')
+        peer = Peer(slot, ready=playing, mode_caps=modes)
+        room.add(peer, replacing)
+        return peer
 
     async def dispose(self, room):
         if self.room is room:
@@ -161,16 +216,7 @@ class Host:
                 await peer.ws.close(code=1001, message=b'Room closed')
 
     async def remove(self, room, peer):
-        if room.game and room.mode in COOP_MODES:
-            room.remove(peer)
-            if room.players:
-                room.broadcast()
-            else:
-                await self.dispose(room)
-            return
-        if (room.game and (room.mode == 'infinite' or
-                           not room.game.players_by_slot[peer.slot].alive)
-                or not room.game and peer.slot != 1):
+        if room.game or peer.slot != room.owner_slot:
             room.remove(peer)
             if room.players:
                 room.broadcast()
@@ -195,7 +241,66 @@ class Host:
                         break
 
 
-def create_host(static_root, **options):
+APP_JOIN_NETWORKS = tuple(map(ipaddress.IPv4Network, ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')))
+
+
+def app_join_address(value, *, loopback=False):
+    try:
+        address = ipaddress.IPv4Address(value)
+    except (ValueError, TypeError):
+        return False
+    return (loopback and address.is_loopback) or any(address in network for network in APP_JOIN_NETWORKS)
+
+
+@web.middleware
+async def app_join_guard(request, handler):
+    destination = request.host.partition(':')[0]
+    if (request.headers.get('X-TTgames-App') != '1'
+            or not app_join_address(destination, loopback=True)
+            or not app_join_address(request.remote, loopback=True)):
+        raise web.HTTPForbidden(text='Local TTgames app connection required')
+    return await handler(request)
+
+
+async def leave_room(request):
+    host = request.app[HOST_KEY]
+    if host.limited(request.remote):
+        return web.json_response({'error': 'rate_limit'}, status=429)
+    try:
+        body = await request.json()
+    except (ValueError, UnicodeError):
+        return web.json_response({'error': 'invalid_json'}, status=400)
+    if not isinstance(body, dict) or not all(valid_id(body.get(k)) for k in ('token', 'request_id', 'room_id')):
+        return web.json_response({'error': 'invalid_request'}, status=400)
+    key = (body['room_id'], body['token'], body['request_id'])
+    if key in host.receipts:
+        return web.json_response({'left': True})
+    room = host.room
+    peer = next((p for p in room.players if secrets.compare_digest(p.token, body['token'])), None) if room and room.id == body['room_id'] else None
+    if peer is None:
+        return web.json_response({'error': 'invalid_reconnect_token'}, status=403)
+    host.receipts[key] = host.clock()
+    await host.remove(room, peer)
+    if peer.ws is not None:
+        await peer.ws.close()
+    return web.json_response({'left': True})
+
+
+async def join_room(request):
+    if request.app[HOST_KEY].limited(request.remote):
+        return web.json_response({'error': 'rate_limit'}, status=429)
+    return await websocket(request)
+
+
+def create_app_join_entry(host):
+    app = web.Application(middlewares=[app_join_guard], client_max_size=MAX_MESSAGE)
+    app[HOST_KEY] = host
+    app.router.add_get('/ws', join_room)
+    app.router.add_post('/rooms/leave', leave_room)
+    return app
+
+
+def create_host(static_root, *, setup_certificate=None, **options):
     host = Host(static_root, **options)
     app = web.Application(middlewares=[guard], client_max_size=MAX_MESSAGE)
     app[HOST_KEY] = host
@@ -214,6 +319,7 @@ def create_host(static_root, **options):
         return web.json_response({'version': UNIFIED_VERSION, 'ready': index.is_file(),
                                   'build': hashlib.sha256(index.read_bytes()).hexdigest()[:16] if index.is_file() else None,
                                   'url': host.public_url, 'setup_url': host.setup_url,
+                                  'entry_url': host.entry_url, 'entry_qr': entry_qr(host.entry_url),
                                   'lan_warning': host.lan_warning})
 
     async def create(request):
@@ -236,41 +342,30 @@ def create_host(static_root, **options):
             room.task = asyncio.create_task(room.run())
         elif room.request_id != request_id or room.host_token is None:
             return web.json_response({'error': 'room_in_use'}, status=409)
-        base = host.public_url or f'{request.scheme}://{request.host}/'
+        base = host.play_url or host.public_url or f'{request.scheme}://{request.host}/'
+        invite_url = f'{base}?room={room.code}'
+        if host.play_url:
+            invite_url += '&direct=1'
+        if host.app_port and app_join_address(urlsplit(base).hostname):
+            invite_url += f'&app_port={host.app_port}'
         return web.json_response({'room_id': room.id, 'code': room.code, 'host_token': room.host_token,
-                                  'invite_url': f'{base}?room={room.code}'})
+                                  'invite_url': invite_url})
 
-    async def leave(request):
-        if host.limited(request.remote):
-            return web.json_response({'error': 'rate_limit'}, status=429)
-        try:
-            body = await request.json()
-        except (ValueError, UnicodeError):
-            return web.json_response({'error': 'invalid_json'}, status=400)
-        if not isinstance(body, dict) or not all(valid_id(body.get(k)) for k in ('token', 'request_id', 'room_id')):
-            return web.json_response({'error': 'invalid_request'}, status=400)
-        key = (body['room_id'], body['token'], body['request_id'])
-        if key in host.receipts:
-            return web.json_response({'left': True})
-        room = host.room
-        peer = next((p for p in room.players if secrets.compare_digest(p.token, body['token'])), None) if room and room.id == body['room_id'] else None
-        if peer is None:
-            return web.json_response({'error': 'invalid_reconnect_token'}, status=403)
-        host.receipts[key] = host.clock()
-        await host.remove(room, peer)
-        if peer.ws is not None:
-            await peer.ws.close()
-        return web.json_response({'left': True})
-
-    async def join(request):
-        if host.limited(request.remote):
-            return web.json_response({'error': 'rate_limit'}, status=429)
-        return await websocket(request)
+    async def browser_page(request):
+        if host.setup_url and not request.secure:
+            if request.path == '/':
+                game_port = None if host.lan_warning else urlsplit(host.public_url).port
+                page = render_setup_page(game_port, launcher=True, has_certificate=setup_certificate is not None)
+                return web.Response(text=page, content_type='text/html',
+                                    headers={'Content-Security-Policy': "frame-ancestors 'none'"})
+            if request.path == '/rootCA.cer' and setup_certificate is not None and not host.lan_warning:
+                return web.Response(body=setup_certificate, content_type='application/x-x509-ca-cert')
+        return await static_file(request)
 
     app.cleanup_ctx.append(lifecycle)
     app.router.add_get('/health', health)
     app.router.add_post('/rooms', create)
-    app.router.add_post('/rooms/leave', leave)
-    app.router.add_get('/ws', join)
-    app.router.add_get('/{path:.*}', static_file)
+    app.router.add_post('/rooms/leave', leave_room)
+    app.router.add_get('/ws', join_room)
+    app.router.add_get('/{path:.*}', browser_page)
     return app

@@ -11,15 +11,16 @@ import socket
 import ssl
 import subprocess
 import sys
-import threading
 import re
+from contextlib import nullcontext
 from functools import partial
-from http.server import BaseHTTPRequestHandler, SimpleHTTPRequestHandler, ThreadingHTTPServer
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
 
-from .build import MAIN_BUILD, WEB_SOURCE, build_web
+from .build import MAIN_BUILD, build_web
+from .lan_entry import setup_listener
 
 TLS_DIR = MAIN_BUILD.work_dir / 'tls'
 GAME_PORT = 8001
@@ -89,46 +90,20 @@ class OfflineHandler(SimpleHTTPRequestHandler):
         return super().guess_type(path)
 
 
-class SetupHandler(BaseHTTPRequestHandler):
-    def __init__(self, *args, page, certificate):
-        self.routes = {
-            '/': ('text/html; charset=utf-8', page),
-            '/rootCA.cer': ('application/x-x509-ca-cert', certificate),
-        }
-        super().__init__(*args)
-
-    def do_HEAD(self):
-        response = self.routes.get(self.path)
-        if response is None:
-            self.send_error(404)
-            return None
-        content_type, payload = response
-        self.send_response(200)
-        self.send_header('Content-Type', content_type)
-        self.send_header('Content-Length', str(len(payload)))
-        self.send_header('Cache-Control', 'no-store')
-        self.end_headers()
-        return payload
-
-    def do_GET(self):
-        payload = self.do_HEAD()
-        if payload is not None:
-            self.wfile.write(payload)
+def certificate_info(cert):
+    if cert is not None:
+        try:
+            return ssl._ssl._test_decode_cert(os.fspath(cert))
+        except (OSError, ValueError):
+            pass
+    return {}
 
 
 def certificate_addresses(cert):
-    if cert is not None:
-        # CPython 的证书解析可读取已签发的 IP，避免主机名解析只返回虚拟网卡。
-        try:
-            names = ssl._ssl._test_decode_cert(os.fspath(cert)).get('subjectAltName', ())
-        except (OSError, ValueError):
-            names = ()
-        signed_addresses = {
-            address for kind, address in names
-            if kind == 'IP Address' and ':' not in address and not address.startswith('127.')
-        }
-        return signed_addresses
-    return set()
+    return {
+        address for kind, address in certificate_info(cert).get('subjectAltName', ())
+        if kind == 'IP Address' and ':' not in address and not address.startswith('127.')
+    }
 
 
 def windows_lan_addresses():
@@ -253,48 +228,38 @@ def serve(host, port, tls=None, setup_port=8000, setup_certificate=None, cert=No
             if exc.errno != errno.EADDRINUSE or attempt == 20:
                 raise
             time.sleep(0.05)
-    scheme = 'https' if tls else 'http'
-    setup_server = setup_thread = None
     try:
         if tls:
             server.socket = tls.wrap_socket(server.socket, server_side=True, do_handshake_on_connect=False)
-        if tls and setup_certificate is not None:
-            page = (WEB_SOURCE / 'setup.html').read_text(encoding='utf-8')
-            page = page.replace('__GAME_PORT__', str(server.server_port)).encode('utf-8')
-            setup_handler = partial(SetupHandler, page=page, certificate=setup_certificate)
-            setup_server = ThreadingHTTPServer((host, setup_port), setup_handler)
-            setup_thread = threading.Thread(target=setup_server.serve_forever)
-            setup_thread.start()
-            print(f'证书安装入口本机地址：http://127.0.0.1:{setup_server.server_port}/')
-        print(f'浏览器游戏本机地址：{scheme}://127.0.0.1:{server.server_port}/')
-        signed_addresses = certificate_addresses(cert)
-        for address in ([host] if host != '0.0.0.0' else lan_addresses(cert)):
-            if address.startswith('127.'):
-                continue
-            if cert is not None and address not in signed_addresses:
-                print(f'当前局域网 IP：{address}。HTTPS 证书未覆盖该地址，请重新签发证书后重启。')
-                continue
-            if setup_server:
-                print(f'1. 首次安装证书 → http://{address}:{setup_server.server_port}/')
-                print(f'2. 打开游戏 → {scheme}://{address}:{server.server_port}/')
-            else:
-                print(f'打开游戏 → {scheme}://{address}:{server.server_port}/')
-        print('按 Ctrl+C 停止服务。')
-        server.serve_forever()
+        setup = (setup_listener(host, setup_port, server.server_port, setup_certificate)
+                 if tls and setup_certificate is not None else nullcontext())
+        with setup as entry_port:
+            scheme = 'https' if tls and entry_port is None else 'http'
+            port = entry_port or server.server_port
+            print(f'浏览器游戏本机入口：{scheme}://127.0.0.1:{port}/')
+            signed_addresses = certificate_addresses(cert)
+            for address in ([host] if host != '0.0.0.0' else lan_addresses(cert)):
+                if address.startswith('127.'):
+                    continue
+                if cert is not None and address not in signed_addresses:
+                    print(f'当前局域网 IP：{address}。HTTPS 证书未覆盖该地址，请重新签发证书后重启。')
+                    continue
+                print(f'打开游戏 → {scheme}://{address}:{port}/')
+            print('按 Ctrl+C 停止服务。')
+            server.serve_forever()
     except KeyboardInterrupt:
         print('\n网页服务已停止。')
     finally:
         server.server_close()
-        if setup_server:
-            if setup_thread.is_alive():
-                setup_server.shutdown()
-                setup_thread.join()
-            setup_server.server_close()
+
+
+def check_tls_paths(*paths):
+    if any(path.resolve().is_relative_to(WEBROOT.resolve()) for path in paths):
+        raise ValueError('HTTPS 证书和私钥必须放在静态站点目录之外')
 
 
 def load_lan_tls(cert, key, ca=None):
-    if any(path.resolve().is_relative_to(WEBROOT.resolve()) for path in (cert, key)):
-        raise ValueError('HTTPS 证书和私钥必须放在静态站点目录之外')
+    check_tls_paths(cert, key)
     tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     tls.load_cert_chain(cert, key, password=lambda: b'')
     if ca is None and cert.resolve() == (TLS_DIR / 'cert.pem').resolve():
@@ -311,10 +276,24 @@ def load_lan_tls(cert, key, ca=None):
     return tls, setup_certificate
 
 
+def load_default_lan_tls(*, require_ca=False):
+    cert, key = TLS_DIR / 'cert.pem', TLS_DIR / 'key.pem'
+    if sys.platform == 'darwin':
+        from .issue_lan_certificate import certificate_is_current, issue_certificate
+
+        try:
+            issue_certificate(TLS_DIR, lan_addresses(cert), only_if_needed=True)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            message = f'联机证书自动签发失败：{exc}'
+            if not certificate_is_current(cert, key, ()):
+                raise ValueError(message) from exc
+            print(message, file=sys.stderr, flush=True)
+    return load_lan_tls(cert, key, TLS_DIR / 'rootCA.pem' if require_ca else None)
+
+
 def serve_lan_site(host, port, setup_port, tls, setup_certificate, cert):
     from online.server.serve import serve as serve_lan
 
-    setup_server = None
     try:
         addresses = lan_addresses(cert if tls else None) if host == '0.0.0.0' else [host]
         lan_warning = ''
@@ -324,48 +303,42 @@ def serve_lan_site(host, port, setup_port, tls, setup_certificate, cert):
             if covered:
                 addresses = covered
             elif addresses:
-                lan_warning = f'联机证书未覆盖 {addresses[0]}，请重新签发证书后重启'
-        if tls and setup_certificate is not None:
-            page = (WEB_SOURCE / 'setup.html').read_text(encoding='utf-8')
-            page = page.replace('__GAME_PORT__', str(port)).encode('utf-8')
-            handler = partial(SetupHandler, page=page, certificate=setup_certificate)
-            setup_server = ThreadingHTTPServer((host, setup_port), handler)
-            threading.Thread(target=setup_server.serve_forever, daemon=True).start()
+                lan_warning = f'离线下载证书未覆盖 {addresses[0]}，请重新签发证书后重启'
         asyncio.run(serve_lan(host, port, root=WEBROOT, tls=tls, addresses=addresses,
-                              lan_warning=lan_warning,
-                              setup_port=setup_server.server_port if setup_server else None))
+                              lan_warning=lan_warning, setup_port=setup_port,
+                              setup_certificate=setup_certificate))
     except KeyboardInterrupt:
         pass
-    finally:
-        if setup_server is not None:
-            setup_server.shutdown()
-            setup_server.server_close()
 
 
 def main():
     parser = argparse.ArgumentParser(prog='python -m web.run_web',
-                                     description='构建并通过局域网 HTTPS 提供 TTgames 手机网页版本')
+                                     description='构建并提供 TTgames 手机网页入口、局域网游玩与 HTTPS 离线下载')
     parser.add_argument('--host', default='0.0.0.0')
     parser.add_argument('--port', type=int, default=GAME_PORT)
     parser.add_argument('--build-only', action='store_true')
     parser.add_argument('--force', action='store_true', help='强制重新构建网页资源')
-    parser.add_argument('--cert', type=Path, default=TLS_DIR / 'cert.pem', help='HTTPS PEM 证书路径')
-    parser.add_argument('--key', type=Path, default=TLS_DIR / 'key.pem', help='HTTPS PEM 私钥路径')
-    parser.add_argument('--setup-port', type=int, default=SETUP_PORT, help='证书安装入口的 HTTP 端口')
+    parser.add_argument('--cert', type=Path, help='HTTPS PEM 证书路径')
+    parser.add_argument('--key', type=Path, help='HTTPS PEM 私钥路径')
+    parser.add_argument('--setup-port', type=int, default=SETUP_PORT, help='手机入口和直接游玩的 HTTP 端口')
     parser.add_argument('--setup-ca', type=Path, help='供手机安装的根 CA 公共 PEM 证书')
     parser.add_argument('--http', action='store_true', help='使用普通 HTTP 调试，或在 HTTPS 反向代理后运行')
     args = parser.parse_args()
 
+    cert = args.cert or TLS_DIR / 'cert.pem'
     tls = setup_certificate = None
     if not args.build_only and not args.http:
         try:
-            tls, setup_certificate = load_lan_tls(args.cert, args.key, args.setup_ca)
+            if args.cert or args.key or args.setup_ca:
+                tls, setup_certificate = load_lan_tls(cert, args.key or TLS_DIR / 'key.pem', args.setup_ca)
+            else:
+                tls, setup_certificate = load_default_lan_tls()
         except (OSError, ValueError) as exc:
-            parser.error(f'无法加载 HTTPS 证书：{exc}。请按 README.md 的「手机 HTTPS」一节配置证书。')
+            parser.error(f'无法准备 HTTPS 证书：{exc}。请参阅 README.md 的「手机扫码游玩与下载」一节。')
 
     build_web(MAIN_BUILD, force=args.force)
     if not args.build_only:
-        serve_lan_site(args.host, args.port, args.setup_port, tls, setup_certificate, args.cert)
+        serve_lan_site(args.host, args.port, args.setup_port, tls, setup_certificate, cert)
 
 
 if __name__ == '__main__':

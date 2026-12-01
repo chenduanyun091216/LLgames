@@ -3,7 +3,8 @@ from functools import lru_cache
 
 import pygame
 
-from . import config
+from . import config, menu_dialogs
+from .menu_ui import ENTRANCE_SHORTCUTS
 from .modes.run_gun import TITLE, menu as run_gun_menu
 
 
@@ -46,8 +47,10 @@ class ArcadeMenu:
             elif event.type == pygame.MOUSEMOTION and not getattr(event, 'touch', False):
                 game.cursor_pos = config.window_to_game(event.pos)
             elif event.type == pygame.KEYDOWN:
-                if event.key == pygame.K_ESCAPE:
-                    return False
+                action = next((action for _, action, key in self.options if key == event.key), None)
+                if action is not None:
+                    action()
+                    break
                 if event.key in (pygame.K_UP, pygame.K_w):
                     self.index = (self.index - 1) % len(rects)
                 if event.key in (pygame.K_DOWN, pygame.K_s):
@@ -55,7 +58,6 @@ class ArcadeMenu:
                 if event.key in (pygame.K_RETURN, pygame.K_KP_ENTER):
                     self.options[self.index][1]()
                     break
-        return True
 
 
 class RunGunMenu:
@@ -63,10 +65,12 @@ class RunGunMenu:
         self.game = game
         self.lan = getattr(game, 'arcade_lan', None)
         self.closed = False
-        options = [('单人出发', self.solo)]
+        options = [('单人出发', self.solo, None)]
         if self.lan is not None:
-            options.extend([('创建房间', self.create), ('加入房间', self.join)])
-        options.append(('返回首页', self.close))
+            if self.lan.can_create_rooms:
+                options.append(('创建房间', self.create, ENTRANCE_SHORTCUTS['create']))
+            options.append(('加入房间', self.join, ENTRANCE_SHORTCUTS['join']))
+        options.append(('返回首页', self.close, pygame.K_ESCAPE))
         self.menu = self.active = ArcadeMenu(game, TITLE, options)
 
     def solo(self):
@@ -87,20 +91,37 @@ class RunGunMenu:
     def close(self):
         self.closed = True
 
-    def frame(self, events, elapsed, suspended, font, target=None):
+    def _return_to_menu(self):
+        self.active = self.menu
+
+    def _request_exit(self):
+        self.game.request_exit(self._return_to_menu, message='退出后将返回撤离菜单。')
+
+    def frame(self, events, elapsed, suspended, font, target=None, *, touch_active=None):
         self.direct = target is not None
+        game = self.game
+        if game.exit_prompt is not None:
+            game.handle_exit_prompt(events, touch_active, interrupted=suspended)
+            if game.application_exiting:
+                return False
+            events = ()
+            suspended = True
         if self.active is self.menu:
-            return self.menu.frame(events, target) and not self.closed
-        for event in events:
-            if event.type == pygame.MOUSEMOTION and not getattr(event, 'touch', False):
-                self.game.cursor_pos = config.window_to_game(event.pos)
-        if not self.active.frame(events, elapsed, suspended, font, target):
-            self.active = self.menu
-            return self.menu.frame((), target)
-        if self.active.state != 'playing':
+            self.menu.frame(events, target)
+        else:
+            for event in events:
+                if event.type == pygame.MOUSEMOTION and not getattr(event, 'touch', False):
+                    game.cursor_pos = config.window_to_game(event.pos)
+            if not self.active.frame(events, elapsed, suspended, font, target, request_exit=self._request_exit):
+                self._return_to_menu()
+                self.menu.frame((), target)
+            elif self.active.state != 'playing' and game.exit_prompt is None:
+                with run_gun_menu.menu_target(target):
+                    if self.active.state == 'select':
+                        run_gun_menu.draw_picker(game, self.active)
+                    else:
+                        run_gun_menu.draw_overlay(game, self.active, self.active.state)
+        if game.exit_prompt is not None:
             with run_gun_menu.menu_target(target):
-                if self.active.state == 'select':
-                    run_gun_menu.draw_picker(self.game, self.active)
-                else:
-                    run_gun_menu.draw_overlay(self.game, self.active, self.active.state)
+                menu_dialogs.draw_exit_confirmation(game)
         return not self.closed

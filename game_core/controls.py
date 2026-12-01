@@ -28,6 +28,7 @@ KEY_LABELS = {
 }
 DESKTOP_WEAPON_KEYS = dict(zip(_WEAPON_KEYS_ORDERED, (pygame.K_F1, pygame.K_F2, pygame.K_F3, pygame.K_F4)))
 DESKTOP_BATTLE_KEYS = {'shop': pygame.K_b, 'pause': pygame.K_h, 'auto_fire': pygame.K_t}
+DESKTOP_RADIATION_SHORTCUTS = {pygame.K_u: 'p1_laser', pygame.K_i: 'p1_dart'}
 
 
 def key_name(key):

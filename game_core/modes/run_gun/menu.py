@@ -75,9 +75,13 @@ def draw_entry(game, title, options, selected, panel, rows):
     if wide:
         _text(game, '出发方式', pygame.Rect(rows[0].x, y + 12, rows[0].w, 28),
               font=game.font_small, color=MUTED)
-    for index, (rect, (label, _)) in enumerate(zip(rows, options)):
-        _button(game, rect, label, primary=index == selected,
-                hint='Enter' if index == selected else 'Esc' if index == len(rows) - 1 else '')
+    for index, (rect, (label, _, key)) in enumerate(zip(rows, options)):
+        active = index == selected
+        if key is None:
+            hint = 'Enter' if active else ''
+        else:
+            hint = 'Esc' if key == pygame.K_ESCAPE else pygame.key.name(key)
+        _button(game, rect, label, primary=active, hint=hint)
 
 
 def picker_layout():
@@ -147,7 +151,7 @@ def overlay_layout(state):
     return panel, left, right
 
 
-def draw_overlay(game, actor, state, *, online=False, status=''):
+def draw_overlay(game, actor, state, *, online=False, status='', room_code=''):
     if state == 'playing':
         return
     panel, left, right = overlay_layout(state)
@@ -158,6 +162,9 @@ def draw_overlay(game, actor, state, *, online=False, status=''):
     _panel(game, panel, fill=PAPER, edge=DANGER_EDGE if warning else BRASS, radius=13)
     _text(game, title, pygame.Rect(panel.x + 16, panel.y + 13, panel.w - 32, 39),
           font=game.font_med, color=DANGER if warning else GOLD)
+    if state == 'paused' and room_code:
+        _text(game, f'房间码 {room_code}', pygame.Rect(panel.x + 148, panel.y + 13, panel.w - 164, 39),
+              font=game.font_tiny, color=GOLD, align='right')
     if result:
         seconds = actor.total_ticks // 60
         summary = f'撤离积分 {actor.score}    ·    用时 {seconds // 60:02}:{seconds % 60:02}'
@@ -169,6 +176,6 @@ def draw_overlay(game, actor, state, *, online=False, status=''):
         return
     message = '可以独自完成这次撤离。' if state == 'departed' else status or actor.title
     _text(game, message, pygame.Rect(panel.x + 16, panel.y + 64, panel.w - 32, 28), color=MUTED)
-    _button(game, left, '退出本局' if online else '返回撤离菜单', style='danger', hint='Esc')
+    _button(game, left, '退出本局' if online else '返回撤离菜单', style='danger', hint='N')
     _button(game, right, '单人继续' if state == 'departed' else '继续游戏',
             primary=True, hint='Enter' if state == 'departed' else 'H')

@@ -6,13 +6,14 @@ import json
 import os
 import secrets
 import ssl
+import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
 
-from online.shared.protocol import UNIFIED_VERSION
+from online.shared.protocol import COOP_MODES, UNIFIED_VERSION
 
 
 class NativeTransport:
@@ -28,6 +29,8 @@ class NativeTransport:
         self.address = ''
         self.game_url = ''
         self.setup_url = ''
+        self.entry_url = ''
+        self.entry_qr = ''
         self.host = None
         self.host_task = None
         self.origin = ''
@@ -37,6 +40,7 @@ class NativeTransport:
         self.invite = ''
         self.leave_id = None
         self.create_id = None
+        self.last_room = None
 
     @property
     def ready(self):
@@ -48,7 +52,8 @@ class NativeTransport:
         origin = f'https://127.0.0.1:{GAME_PORT}'
         try:
             ca = TLS_DIR / 'rootCA.pem'
-            self.local_tls = ssl.create_default_context(cafile=ca if ca.is_file() else None)
+            trusted_ca = ca if ca.is_file() else None
+            self.local_tls = ssl.create_default_context(cafile=trusted_ca)
             if await self.use_local_host(origin):
                 return
             # A Web host bound to Wi-Fi can already own this machine's rooms.
@@ -60,7 +65,10 @@ class NativeTransport:
             self.host = await asyncio.create_subprocess_exec(
                 *command, cwd=Path(__file__).resolve().parents[2], stdout=asyncio.subprocess.PIPE,
                 env=dict(os.environ, PYGAME_HIDE_SUPPORT_PROMPT='1'))
-            info = json.loads(await asyncio.wait_for(self.host.stdout.readline(), 10))
+            # The first start may need to generate a CA and sign the certificate.
+            info = json.loads(await asyncio.wait_for(self.host.stdout.readline(), 60))
+            if trusted_ca is None and ca.is_file():
+                self.local_tls = ssl.create_default_context(cafile=ca)
             if error := info.get('error'):
                 if not await self.use_local_host(origin):
                     self.address = error
@@ -86,6 +94,8 @@ class NativeTransport:
         self.origin = origin
         self.game_url = info['url']
         self.setup_url = info.get('setup_url', '')
+        self.entry_url = info.get('entry_url', self.setup_url or self.game_url)
+        self.entry_qr = info.get('entry_qr', '')
         self.address = info.get('lan_warning') or self.game_url
         return True
 
@@ -93,6 +103,18 @@ class NativeTransport:
         import webbrowser
 
         webbrowser.open(url)
+
+    def copy_invite(self):
+        if sys.platform in ('darwin', 'win32'):
+            command = '/usr/bin/pbcopy' if sys.platform == 'darwin' else 'clip.exe'
+            subprocess.run([command], input=self.invite, text=True, timeout=2, check=True,
+                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        else:
+            from pygame import SCRAP_TEXT, scrap
+            if not scrap.get_init():
+                scrap.init()
+            scrap.put(SCRAP_TEXT, self.invite.encode('utf-8'))
+        return True
 
     def http(self):
         if self.session is None:
@@ -114,7 +136,8 @@ class NativeTransport:
     async def connect(self, mode, value):
         try:
             room_code = len(value) == 4 and value.isascii() and value.isdigit()
-            if mode == 'create' or room_code:
+            known_host = self.last_room[0] if room_code and self.last_room and self.last_room[1] == value else ''
+            if mode == 'create' or (room_code and not known_host):
                 if not self.origin and self.host_task:
                     self.error = '正在准备本机联机服务…'
                     await asyncio.shield(self.host_task)
@@ -128,7 +151,7 @@ class NativeTransport:
                 result = await self.request('/rooms', {'request_id': self.create_id})
                 self.code, self.host_token, self.invite = result['code'], result['host_token'], result['invite_url']
             elif room_code:
-                self.target, self.code, self.host_token = self.origin, value, None
+                self.target, self.code, self.host_token = known_host or self.origin, value, None
             else:
                 url = urlsplit(value if '://' in value else 'http://' + value)
                 self.target = f'{url.scheme}://{url.netloc}'
@@ -136,14 +159,24 @@ class NativeTransport:
                 self.host_token = None
                 if url.scheme not in ('http', 'https') or not url.hostname or url.username or url.password or not self.code.isascii() or len(self.code) != 4 or not self.code.isdigit():
                     raise ValueError('请输入四位房间号或有效邀请链接')
-            self.token = None
+            self.token = (self.last_room[2] if mode == 'join' and self.last_room
+                          and self.last_room[:2] == (self.target, self.code) else None)
             self.room_id = None
             while True:
+                rejection = None
                 try:
-                    await self.receive()
+                    rejection = await self.receive()
                 except (aiohttp.ClientError, OSError, TimeoutError):
                     if self.token is None:
                         raise
+                if rejection == 'invalid_reconnect_token' and self.token:
+                    self.token = None
+                    self.last_room = self.target, self.code, None
+                    if mode == 'join' and not self.slot:
+                        continue  # An explicit join can fall back to a fresh seat once.
+                if rejection and (rejection != 'already_connected' or not self.token):
+                    self.ended = bool(self.slot)
+                    raise ValueError(rejection)
                 if self.token is None:
                     raise ValueError('连接已关闭')
                 self.error = '连接中断，正在重连'
@@ -158,12 +191,14 @@ class NativeTransport:
                                           max_msg_size=16 * 1024 * 1024) as ws:
             self.socket = ws
             self.seq = 0
-            hello = {'type': 'hello', 'version': UNIFIED_VERSION, 'code': self.code}
+            hello = {'type': 'hello', 'version': UNIFIED_VERSION, 'code': self.code,
+                     'extra_modes': dict.fromkeys(COOP_MODES, 1)}
             if self.token:
                 hello['token'] = self.token
             elif self.host_token:
                 hello['host_token'] = self.host_token
             await ws.send_json(hello)
+            welcomed = False
             try:
                 async for packet in ws:
                     if packet.type != aiohttp.WSMsgType.TEXT:
@@ -171,14 +206,17 @@ class NativeTransport:
                     msg = packet.json()
                     if msg['type'] == 'welcome':
                         self.slot, self.token, self.room_id = msg['slot'], msg['token'], msg['room_id']
+                        self.last_room = self.target, self.code, self.token
+                        self.host_token = None
+                        welcomed = True
                         self.error = ''
                         await ws.send_json({'type': 'orientation', 'orientation': self.orientation})
                     elif msg['type'] == 'state':
                         self.state = msg
                     elif msg['type'] == 'error':
                         self.error = msg['error']
-                        if self.slot == 0 or msg['error'] in ('invalid_reconnect_token', 'wrong_room_code', 'update_required'):
-                            raise ValueError(self.error)
+                        if not welcomed:
+                            return self.error
                 if ws.close_code == 1001:
                     self.ended = True
                     raise ValueError('房间已关闭')
@@ -210,6 +248,7 @@ class NativeTransport:
             self.error = str(exc)
             return False
         self.create_id = self.leave_id = None
+        self.last_room = self.target, self.code, None
         self.reset()
         return True
 

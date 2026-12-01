@@ -3,6 +3,7 @@ import asyncio
 from functools import lru_cache
 import json
 import math
+from pathlib import Path
 import platform
 from time import perf_counter, sleep
 
@@ -223,7 +224,7 @@ def _browser_surfaces(viewport, quality, set_scene_size, display=None, *, home_s
     return display, frame
 
 
-async def main(transport=None, *, open_desktop_presenter=None, submit_preload=None):
+async def main(transport=None, *, open_desktop_presenter=None, submit_preload=None, start_fullscreen=False):
     pygame.init()
     try:
         pygame.mixer.init(frequency=22050, size=-16, channels=1)
@@ -247,6 +248,10 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     else:
         asset_loader.web_hd_assets = False
         quality = 2
+        icon_name = 'app-macos.png' if platform.system() == 'Darwin' else 'app.png'
+        icon_path = Path(asset_loader.ASSET_DIR).parent / 'icons' / icon_name
+        icon = pygame.image.load(str(icon_path))
+        pygame.display.set_icon(pygame.transform.smoothscale(icon, (128, 128)))
         flags = pygame.RESIZABLE | (pygame.HIDDEN if hide_startup else 0)
         if open_desktop_presenter is not None:
             presenter = open_desktop_presenter(flags)
@@ -265,13 +270,21 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             native_window.opacity = 0
             native_window.show()
         native_window.maximize()
+        if start_fullscreen:
+            if pygame.display.get_driver() == 'cocoa':
+                pygame.display.toggle_fullscreen()
+            else:
+                native_window.set_fullscreen(desktop=True)
+            fullscreen = True
         pygame.event.pump()
         pygame.key.stop_text_input()
+        display = window = pygame.display.get_surface()
         pixels = native_window.size if presenter is not None else window.get_size()
         config.update_mobile_view(pixels, pixels)
         native_view = config.VIEW_SIZE
 
     from .game import BACKGROUND_SCROLL_TICKS, Game, GameState
+    from .menu_dialogs import draw_exit_confirmation
     from .bosses import whale_scene
     from .animation import clear_sprite_cache
     from .asset_loader import image_asset
@@ -283,6 +296,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     mobile_web = browser_window is not None and bool(browser_window.matchMedia('(pointer: coarse)').matches)
     game = Game(desktop_controls=browser_window is None, scroll_campaign_backgrounds=True,
                 web=browser_window is not None, mobile_web=mobile_web, campaign_ending=True)
+    game.fit_battlefield()
     lan = None
     web_transport = getattr(browser_window, 'ttgamesLAN', None)
     if transport is not None or web_transport is not None:
@@ -330,6 +344,9 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     advancing_states = (GameState.PLAYING, GameState.BOSS_FIGHT,
                         GameState.LEVEL_TRANSITION, GameState.VICTORY)
     cutscene_states = (GameState.OPENING, GameState.ENDING)
+    live_run_states = (GameState.PLAYING, GameState.BOSS_FIGHT, GameState.LEVEL_TRANSITION,
+                       GameState.PAUSED, GameState.SHOP, GameState.OPENING, GameState.INFINITE_CONTINUE,
+                       GameState.PAID_REVIVE, GameState.INFINITE_COUNTDOWN)
 
     def present_frame(*, layers_drawn=False):
         nonlocal hide_startup
@@ -393,6 +410,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                     resized = True
             events = [event for event in events if not (event.type == pygame.KEYDOWN and event.key == pygame.K_F11)]
         if browser_window is not None:
+            layout_changed = hd_changed = False
             new_quality = getattr(browser_window, 'ttgamesRenderDensity', 1.75)
             new_viewport = _browser_viewport(browser_window)
             new_home_size = None
@@ -415,9 +433,6 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 if layout_changed:
                     if show_resolutions:
                         show_resolutions(*(value for q in BROWSER_QUALITIES for value in _browser_size(viewport, q)))
-                    game.resize_view(previous_area)
-                elif hd_changed:
-                    game.bg = game._load_bg()
                 resized = True
             new_safe_area = getattr(browser_window, 'ttgamesSafeArea', None) or '0,0,0,0'
             if resized or new_safe_area != safe_area:
@@ -425,12 +440,21 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 left, top, right, bottom = map(int, str(safe_area).split(','))
                 x_scale = config.SCREEN_WIDTH / viewport[0]
                 y_scale = config.SCREEN_HEIGHT / viewport[1]
-                config.WEB_SAFE_INSETS = (math.ceil(left * x_scale), math.ceil(top * y_scale),
-                                          math.ceil(right * x_scale), math.ceil(bottom * y_scale))
+                safe_insets = (math.ceil(left * x_scale), math.ceil(top * y_scale),
+                               math.ceil(right * x_scale), math.ceil(bottom * y_scale))
+                layout_changed |= safe_insets != config.WEB_SAFE_INSETS
+                config.WEB_SAFE_INSETS = safe_insets
+                game.fit_battlefield()
+            if layout_changed:
+                game.resize_view(previous_area)
+                resized = True
+            elif hd_changed:
+                game.bg = game._load_bg()
         elif resized or any(event.type in resize_events for event in events):
             display = pygame.display.get_surface()
             pixels = native_window.size if presenter is not None else display.get_size()
             config.update_mobile_view(pixels, pixels)
+            game.fit_battlefield()
             native_view = config.VIEW_SIZE
             resized = True
         if native_window is not None:
@@ -476,11 +500,25 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 images.extend(_new_enemy_action_art(view, prepared_enemy_actions))
                 if images:
                     combat_preload = submit_preload(asset_loader.prepare_images, images, variant)
+        side_game = getattr(game, 'side_game', None)
+        if native_window is not None and any(event.type == pygame.QUIT for event in events):
+            exit_message = getattr(lan, 'application_exit_message', '')
+            active_run = game.difficulty is not None and game.state in live_run_states
+            side_run = side_game is not None and getattr(side_game.active, 'state', '') in ('playing', 'paused')
+            if game.confirming_application_exit:
+                events = [event for event in events if event.type != pygame.QUIT]
+            elif exit_message or active_run or side_run:
+                game.request_application_exit(exit_message or '关闭游戏会丢失本局进度。')
+                events = ()
+        if resized:
+            game.check_exit_hold(interrupted=True)
         if lan is not None and lan.page != 'single':
             if browser_window is not None:
                 lan.browser_viewport = viewport if draw_ui else None
                 lan.render_density = quality
             running = lan.frame(game, events, window, hidden, touch_active)
+            if not running:
+                break
             if not lan.drawn_to_window:
                 scaled = _draw_scaled(window, scaled)
             previous_background = None
@@ -489,7 +527,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 lan.record_rendered_frame(perf_counter(), reset=hidden or resized)
             if draw_ui:
                 lan_ui = (lan.ui_labels, config.SCREEN_WIDTH, config.SCREEN_HEIGHT,
-                          *lan.ui_state, '', lan.page == 'home')
+                          *lan.ui_state, '', lan.page == 'home' and game.exit_prompt is None)
                 if lan.ui_state[1]:
                     lan_ui += tuple(game._web_pause_quality_rect())
                 if previous_ui != lan_ui:
@@ -502,19 +540,20 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             limit_frame_rate(frame_time)
             await asyncio.sleep(0)
             continue
-        side_game = getattr(game, 'side_game', None)
         if side_game is not None:
             if any(event.type == pygame.QUIT for event in events):
                 break
             if not side_game.frame(events, elapsed, hidden or resized, game.font_small,
-                                   window.subsurface((config.VIEW_OFFSET, config.VIEW_SIZE))):
+                                   window.subsurface((config.VIEW_OFFSET, config.VIEW_SIZE)), touch_active=touch_active):
+                if game.application_exiting:
+                    break
                 game.side_game = None
                 accumulator = 0.0
                 game.mobile_controls.reset()
                 if lan is not None and lan.page == 'single':
                     lan.home()
             if draw_ui:
-                in_battle = getattr(side_game.active, 'state', 'select') != 'select'
+                in_battle = game.exit_prompt is None and getattr(side_game.active, 'state', 'select') != 'select'
                 arcade_ui = ([], config.SCREEN_WIDTH, config.SCREEN_HEIGHT, in_battle, False, "", False)
                 if previous_ui != arcade_ui:
                     draw_ui("[]",*arcade_ui[1:])
@@ -526,12 +565,19 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             await asyncio.sleep(0)
             continue
         was_advancing = game.state in advancing_states
-        running = game.handle_events(events)
+        if game.exit_prompt is not None and not any(event.type == pygame.QUIT for event in events):
+            game.handle_exit_prompt(events, touch_active, interrupted=hidden or resized)
+            running = not game.application_exiting
+        else:
+            running = game.handle_events(events)
         if not running:
             break
         if touch_active is not None:
             game.mobile_controls.release_inactive_touches(touch_active)
-        if game.state in cutscene_states:
+        game.check_exit_hold(touch_active, interrupted=hidden or resized)
+        if game.exit_prompt is not None:
+            accumulator = 0.0
+        elif game.state in cutscene_states:
             accumulator = 0.0
             game.update()
         elif game.web_level_intro_active():
@@ -545,8 +591,6 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             if config.campaign_time_ms is None and game.difficulty is not None:
                 campaign_seconds = pygame.time.get_ticks() / 1000
                 config.campaign_time_ms = round(campaign_seconds * 1000)
-            accumulator = 0.0
-        elif game.exit_confirmation:
             accumulator = 0.0
         elif game.difficulty is None:
             config.campaign_time_ms = None
@@ -566,9 +610,10 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                     game.update()
             else:
                 accumulator = 0.0
-                if not hidden and game.state == GameState.INFINITE_COUNTDOWN:
+                if not hidden and game.state in (GameState.INFINITE_CONTINUE, GameState.INFINITE_COUNTDOWN,
+                                                  GameState.PAID_REVIVE):
                     game.update()
-        if game.state == GameState.MENU:
+        if game.state == GameState.MENU and game.exit_prompt is None:
             if lan is not None:
                 game.on_return_home()
                 continue
@@ -579,6 +624,14 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             else:
                 game.draw_ending(window)
             if game.state in cutscene_states:
+                if game.exit_prompt is not None:
+                    scene = config.SCR
+                    config.SCR = RenderSurface(window, scene.get_size(), config.VIEW_SIZE, config.VIEW_OFFSET,
+                                               desktop_ui=browser_window is None)
+                    try:
+                        draw_exit_confirmation(game)
+                    finally:
+                        config.SCR = scene
                 previous_background = None
                 present_frame()
                 cutscene = 'opening' if game.state == GameState.OPENING else 'ending'
@@ -612,7 +665,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 background = game.scrolling_background(config.VIEW_SIZE)
                 if background is None:
                     background = background_art(level, config.VIEW_SIZE)
-                defer_fade = not game.exit_confirmation
+                defer_fade = game.exit_prompt is None
                 fade = game.level_fade_alpha() if defer_fade else 0
                 intro_shade = (100 if presenter is not None and background is not None
                                and game.campaign_boss_intro_active() else 0)
@@ -672,7 +725,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             submit_started = perf_counter()
         present_frame(layers_drawn=layers_drawn)
         if draw_ui:
-            in_battle = (game.state in (GameState.PLAYING, GameState.BOSS_FIGHT)
+            in_battle = (game.exit_prompt is None and game.state in (GameState.PLAYING, GameState.BOSS_FIGHT)
                          and not game.web_level_intro_active())
             if in_battle and not hidden:
                 submitted_at = perf_counter()
@@ -712,7 +765,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 displayed_fps = None
                 update_seconds = draw_seconds = compose_seconds = submit_seconds = 0.0
                 timing_label = ''
-            paused = game.state == GameState.PAUSED and not game.exit_confirmation
+            paused = game.state == GameState.PAUSED and game.exit_prompt is None
             home = lan is None and game.state == GameState.MENU
             frame = (labels, config.SCREEN_WIDTH, config.SCREEN_HEIGHT, in_battle, paused, '', home)
             if paused:
@@ -742,4 +795,12 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
         if record_frame:
             record_frame('single' if game.state in advancing_states else 'idle', resized)
         await asyncio.sleep(0)
+
+    if browser_window is not None and game.application_exiting:
+        show_exited = getattr(browser_window, 'ttgamesShowExited', None)
+        if show_exited is not None:
+            if pygame.mixer.get_init():
+                pygame.mixer.stop()
+                pygame.mixer.music.stop()
+            show_exited()
 

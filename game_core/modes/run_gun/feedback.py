@@ -4,12 +4,12 @@ import math
 from ...entities import SkillProjectile, add_defeat_effect, add_hit_effect
 from ...render import Draw
 from ...sounds import play_sound
-from ...visuals import draw_electric_arc
-from .skills import FIELDS, FLIGHT
+from .skills import FLIGHT, GRENADE_GRAVITY, ICE_WALL_RADIUS, ICE_WALL_TICKS, ice_wall_blades
 
 
 FEEDBACK_TICKS = 26
-RING_EVENTS = {'evac_blast': (85, 27), 'evac_rocket': (46, 17), 'evac_warning': (39, 22),
+RING_EVENTS = {'evac_blast': (85, 27), 'evac_grenade_blast': (85, 29), 'evac_fire_block': (47, 18),
+               'evac_rocket': (46, 17), 'evac_warning': (39, 22),
                'evac_boss_phase': (95, 32), 'evac_cargo': (46, 26), 'evac_wave': (48, 24),
                'evac_objective': (58, 28), 'evac_alarm': (44, 27), 'evac_boss_down': (137, 48)}
 
@@ -53,12 +53,17 @@ class CombatFeedback:
                     add_defeat_effect(explosions, particles, x + 37, y - 12)
                     sound = 'evac_boss_down'
                     color = (255, 183, 107)
+            elif kind == 'evac_grenade_blast':
+                add_defeat_effect(explosions, particles, x, y, heavy=True)
+                add_hit_effect(explosions, particles, x, y - 9, (255, 213, 133), True, element='fire')
+                sound = 'evac_blast'
             elif color is not None:
                 add_hit_effect(explosions, particles, x, y, color, heavy, element=element)
-            if kind == 'cover':
+            if kind in ('cover', 'evac_fire_block'):
                 sound = 'evac_ricochet'
-            if sound in RING_EVENTS:
-                self.rings.append((at, x, y, color, *RING_EVENTS[sound]))
+            ring = RING_EVENTS.get(kind) or RING_EVENTS.get(sound)
+            if ring:
+                self.rings.append((at, x, y, color, *ring))
             self.age(explosions, age)
             self.age(particles, age)
             self.explosions.extend(explosions)
@@ -84,10 +89,13 @@ class CombatFeedback:
                           (x + dx * expand * 1.13, y + dy * expand * 1.13), 2)
 
 
-ROUND_TRAILS = {'pistol': (14, 3), 'rifle': (27, 3), 'shotgun': (11, 4), 'sniper': (40, 5)}
+ROUND_TRAILS = {'pistol': (18, 5), 'rifle': (33, 5), 'shotgun': (15, 6), 'sniper': (47, 7)}
 
 
 def draw_round(target, bullet):
+    if getattr(bullet, 'sniper_missile', False) or getattr(bullet, 'sniper_submissile', False):
+        bullet.draw(target)
+        return
     length, width = ROUND_TRAILS[bullet.weapon_name]
     direction = math.radians(bullet.angle)
     head = bullet.x, bullet.y
@@ -104,48 +112,22 @@ def draw_skill(target, effect, camera, tick):
     kind, x, y, dx, dy, start = effect
     x -= camera
     age = max(0, tick - start)
-    if not -155 < x < 1115 and kind != 'lightning_link':
+    if kind == 'ice_floor':
+        draw_ice_wall(target, effect, camera, age)
+        return
+    if not -155 < x < 1115:
         return
     if kind in FLIGHT:
-        tint = (99, 191, 248) if kind == 'ice_ball' else (244, 125, 69)
-        Draw.line(target, tint, (x - dx * 3, y - dy * 3), (x, y), 4)
+        if kind == 'grenade':
+            # Reconstruct recent positions along the arc from the current velocity.
+            for past in range(min(12, age), 0, -3):
+                trail = (x - dx * past, y - dy * past + GRENADE_GRAVITY * past * (past + 1) / 2)
+                Draw.circle(target, (232, 173, 96), trail, 4 - past / 5)
+            Draw.circle(target, (253, 194, 106), (x, y), 13, 1)
+        else:
+            tint = (99, 191, 248) if kind == 'ice_ball' else (244, 125, 69)
+            Draw.line(target, tint, (x - dx * 3, y - dy * 3), (x, y), 4)
         SkillProjectile(x, y, math.degrees(math.atan2(dx, -dy)), 0, kind).draw(target)
-    elif kind == 'fire_wall':
-        radius = FIELDS[kind][0]
-        Draw.ellipse(target, (142, 71, 47), (x - radius, y + 12, radius * 2, 20))
-        for i in range(11):
-            px = x - radius + 8 + i * (radius * 2 - 16) / 10
-            lift = 26 + 20 * math.sin(tick * .18 + i * 1.7) ** 2
-            Draw.polygon(target, (211, 88, 39), ((px - 12, y + 23), (px - 4, y - lift), (px + 11, y + 23)))
-            Draw.polygon(target, (255, 169, 70), ((px - 6, y + 21), (px - 2, y - lift * .66), (px + 6, y + 21)))
-            spark_y = y + 18 - (tick * 2.4 + i * 11) % 67
-            Draw.circle(target, (249, 196, 99), (px + i % 3 * 3, spark_y), 2)
-    elif kind == 'ice_floor':
-        radius = FIELDS[kind][0]
-        for i in range(8):
-            px = x - radius + 8 + i * 17
-            height = 29 + i % 3 * 7
-            crystal = ((px - 8, y + 21), (px - 6, y - 7), (px + 4, y - height), (px + 10, y + 18))
-            Draw.polygon(target, (58, 144, 203), crystal)
-            Draw.line(target, (188, 236, 254), crystal[2], crystal[0], 2)
-            Draw.line(target, (116, 207, 241), crystal[2], crystal[3], 1)
-        Draw.line(target, (186, 241, 253), (x - radius, y + 24), (x + radius, y + 24), 2)
-    elif kind == 'magnetic_storm':
-        radius = FIELDS[kind][0]
-        spread = min(1, .36 + age / 15)
-        for i in range(3):
-            width, height = spread * (radius * 2 - 29 * i), spread * (94 + 9 * i)
-            box = (x - width / 2, y - height / 2, width, height)
-            angle = age * .09 + i * math.tau / 3
-            Draw.arc(target, (153 + i * 29, 104 + i * 14, 231), box, angle, angle + 4.7, 2)
-            orbit = x + width / 2 * math.cos(angle), y - height / 2 * math.sin(angle)
-            Draw.circle(target, (229, 215, 253), orbit, 4 - i)
-        draw_electric_arc(target, (x - radius * .69, y), (x + radius * .69, y + 8),
-                          (176, 125, 255), 240, tick * 16, thickness=2)
-    elif kind == 'lightning_link':
-        draw_electric_arc(target, (x, y), (dx - camera, dy), (168, 118, 250), 250, tick * 16, seed=round(x))
-    elif kind == 'lightning':
-        Draw.circle(target, (201, 175, 249), (x, y), 7 + age * 1.5, 2)
     elif kind in ('water_heal', 'water_boost'):
         tint = (111, 240, 207) if kind == 'water_heal' else (94, 206, 248)
         radius = 16 + age * 1.12
@@ -156,3 +138,37 @@ def draw_skill(target, effect, camera, tick):
         if kind == 'water_heal':
             Draw.line(target, tint, (x - 6, y - 17 - age * .6), (x + 6, y - 17 - age * .6), 2)
             Draw.line(target, tint, (x, y - 23 - age * .6), (x, y - 11 - age * .6), 2)
+
+
+def draw_ice_wall(target, effect, camera, age):
+    radius = ICE_WALL_RADIUS * max(.25, min(1, (ICE_WALL_TICKS - age) / 7))
+    for world_x, y, dx, dy in ice_wall_blades(effect, age):
+        x = world_x - camera
+        if not -55 < x < 1015:
+            continue
+        fx, fy = dx * radius, dy * radius
+        sx, sy = -fy, fx
+        crest = (x + fx * .72 - sx * .58, y + fy * .72 - sy * .58)
+        lower = (x + sx, y + sy)
+        back = (x - fx * .7 + sx * .49, y - fy * .7 + sy * .49)
+        tip = (x - sx, y - sy)
+        facet = (x + fx * .18 - sx * .15, y + fy * .18 - sy * .15)
+        Draw.line(target, (64, 147, 196), (x - fx * 1.9, y - fy * 1.9), facet, 3)
+        Draw.polygon(target, (40, 106, 159), (crest, lower, back, tip))
+        Draw.polygon(target, (123, 219, 249), (crest, lower, facet))
+        Draw.polygon(target, (198, 242, 255), (crest, lower, back, tip), 2)
+        Draw.line(target, (218, 249, 255), crest, facet, 2)
+
+
+def draw_fire_shield(target, x, y, tick, low):
+    y -= 20 if low else 32
+    height = 27 if low else 38
+    outline = (x - 38, y - height, 76, height * 2)
+    Draw.ellipse(target, (171, 65, 32), outline, 2)
+    for i in range(3):
+        angle = (tick * .16 + i * math.tau / 3) % math.tau
+        Draw.arc(target, (241, 110, 47), outline, angle, angle + 1.56, 5)
+        Draw.arc(target, (255, 199, 103), outline, angle + .24, angle + 1.56, 2)
+        end = angle + 1.56
+        spark = (x + 43 * math.cos(end - .13), y - (height + 5) * math.sin(end - .13))
+        Draw.circle(target, (255, 216, 140), spark, 3)

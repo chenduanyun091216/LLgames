@@ -47,6 +47,7 @@ class Room:
         self.code = code or f"{secrets.randbelow(10_000):04d}"
         self.factory = factory
         self.players = []
+        self.owner_slot = 1
         self.game = None
         self.match_id = secrets.token_hex(16)
         self.task = None
@@ -169,7 +170,7 @@ class Room:
             self.clear_input()
             return None
         if kind == 'room_orientation':
-            if peer.slot != 1:
+            if peer.slot != self.owner_slot:
                 return 'host_only'
             if self.game and self.game.phase == 'playing':
                 return 'match_in_progress'
@@ -185,7 +186,7 @@ class Room:
             peer.ready = msg['ready']
             return None
         if kind == 'start':
-            if peer.slot != 1:
+            if peer.slot != self.owner_slot:
                 return 'host_only'
             if self.game and self.game.phase == 'playing':
                 return 'match_in_progress'
@@ -209,7 +210,7 @@ class Room:
         if self.game is None:
             return 'not_started'
         if kind == 'action' and msg['action'] == 'restart':
-            if peer.slot != 1:
+            if peer.slot != self.owner_slot:
                 return 'host_only'
             if not self.players_ready():
                 return 'players_not_ready'
@@ -311,7 +312,7 @@ async def websocket(request):
                 raise ProtocolError('room_full')
             peer = Peer(len(room.players) + 1)
             room.players.append(peer)
-        peer.ws, peer.seq, peer.suspended = ws, -1, False
+        peer.ws, peer.seq, peer.input_seq, peer.suspended = ws, -1, -1, False
         peer.orientation = None
         peer.dropped_at = None
         peer.last_input = 0
@@ -322,7 +323,8 @@ async def websocket(request):
         room.broadcast()
         credit, last = 120., time.monotonic()
         async for incoming in ws:
-            if incoming.type != WSMsgType.TEXT:
+            if incoming.type != WSMsgType.TEXT or (host is not None and
+                                                   (host.room is not room or peer not in room.players)):
                 break
             now = time.monotonic()
             credit = min(120, credit + (now-last)*90) - 1
@@ -330,7 +332,7 @@ async def websocket(request):
             if credit < 0:
                 raise ProtocolError('rate_limit')
             msg = decode(incoming.data, version)
-            if host is not None and msg['type'] == 'orientation' and peer.slot == 1:
+            if host is not None and msg['type'] == 'orientation' and peer.slot == room.owner_slot:
                 room.host_token = None
             try:
                 problem = room.handle(peer, msg)
@@ -351,8 +353,9 @@ async def websocket(request):
                 sender.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await sender
-            room.clear_input()
-            room.broadcast()
+            if host is None or (host.room is room and peer in room.players):
+                room.clear_input()
+                room.broadcast()
         await ws.close()
     return ws
 
@@ -364,6 +367,9 @@ async def static_file(request):
     if not target.is_relative_to(root.resolve()) or not target.is_file():
         raise web.HTTPNotFound()
     headers = {}
+    if host is not None and request.secure and request.method == 'HEAD' and request.path == '/':
+        # The HTTP entry checks that the browser can reach the HTTPS game page.
+        headers['Access-Control-Allow-Origin'] = '*'
     if VERSIONED_ASSET.fullmatch(rel):
         headers['Cache-Control'] = 'public, max-age=31536000, immutable'
     return web.FileResponse(target, headers=headers)

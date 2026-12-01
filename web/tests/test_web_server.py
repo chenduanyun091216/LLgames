@@ -17,7 +17,8 @@ from unittest.mock import patch
 from online.tools.build_web import PREVIEW_BUILD
 from web import build, run_web
 from web.build import MAIN_BUILD, prepare_image
-from web.run_web import OfflineHandler, SetupHandler
+from web.lan_entry import setup_listener
+from web.run_web import OfflineHandler
 
 
 class WebServerTests(unittest.TestCase):
@@ -29,10 +30,10 @@ class WebServerTests(unittest.TestCase):
             root = Path(directory)
             source = root / 'source'
             source.mkdir()
-            (source / 'index.html').write_text('<html><head></head><body>'
+            (source / 'index.html').write_text('<html><head>'
+                                                '<link rel="icon" href="favicon.png" sizes="16x16"></head><body>'
                                                 '<div id="infobox">Loading, please wait ...</div>'
                                                 'ttgames.tar.gz</body></html>')
-            Image.new('RGB', (1, 1)).save(source / 'favicon.png')
             output = root / 'web'
             target = replace(MAIN_BUILD, webroot=output, manifest=root / 'manifest.json')
             with patch.object(build, 'package_runtime'), patch.object(build.time, 'time', return_value=instant.timestamp()):
@@ -46,8 +47,16 @@ class WebServerTests(unittest.TestCase):
                     self.assertEqual((output / 'play.html').read_text(encoding='utf-8'), html)
                     self.assertEqual((output / 'latest.html').read_text(encoding='utf-8'), html)
                     worker = (output / 'sw.js').read_text(encoding='utf-8')
+                    self.assertEqual(html.count('rel="icon"'), 1)
+                    for icon_pattern, size in (('favicon-*.png', 96), ('apple-touch-icon-*.png', 180)):
+                        icon_path, = output.glob(icon_pattern)
+                        self.assertIn(f'href="{icon_path.name}"', html)
+                        self.assertIn(f'"{icon_path.name}"', worker)
+                        with Image.open(icon_path) as icon:
+                            self.assertEqual(icon.size, (size, size))
                     startup = sorted(path.name for path in output.glob('startup-*.jpg'))
-                    self.assertEqual(len(startup), 2)
+                    self.assertEqual(len(startup), 3)
+                    self.assertIn('media="(min-aspect-ratio: 2/1)"', html)
                     self.assertTrue(all(name in html and name in worker for name in startup))
                     cache_names.append(next(line for line in worker.splitlines() if line.startswith('const version =')))
                 self.assertNotEqual(*cache_names)
@@ -68,6 +77,24 @@ class WebServerTests(unittest.TestCase):
             with patch.object(run_web, 'WEBROOT', published):
                 with self.assertRaisesRegex(ValueError, '静态'):
                     run_web.load_lan_tls(root / 'server.pem', key)
+
+    def test_web_startup_signs_only_with_the_default_https_configuration(self):
+        configurations = [
+            ([], 'default'),
+            (['--cert', 'custom.pem'], 'custom'),
+            (['--key', 'custom.key'], 'custom'),
+            (['--setup-ca', 'custom-ca.pem'], 'custom'),
+            (['--http'], None),
+            (['--build-only'], None),
+        ]
+        for arguments, loader in configurations:
+            with self.subTest(arguments=arguments), patch('sys.argv', ['run_web', *arguments]), \
+                    patch.object(run_web, 'load_default_lan_tls', return_value=(None, None)) as default, \
+                    patch.object(run_web, 'load_lan_tls', return_value=(None, None)) as custom, \
+                    patch.object(run_web, 'build_web'), patch.object(run_web, 'serve_lan_site'):
+                run_web.main()
+                self.assertEqual(default.called, loader == 'default')
+                self.assertEqual(custom.called, loader == 'custom')
 
     def test_lan_addresses_use_current_network_instead_of_stale_certificate_ip(self):
         certificate = {'subjectAltName': (('IP Address', '172.20.10.3'),)}
@@ -125,25 +152,18 @@ class WebServerTests(unittest.TestCase):
                 handler.handle()
 
     def test_setup_serves_only_guide_and_public_certificate(self):
-        handler = partial(SetupHandler, page=b'guide', certificate=b'public certificate')
-        with ThreadingHTTPServer(('127.0.0.1', 0), handler) as server:
-            worker = threading.Thread(target=server.serve_forever)
-            worker.start()
-            try:
-                base = f'http://127.0.0.1:{server.server_port}'
-                with urllib.request.urlopen(base + '/') as response:
-                    self.assertEqual(response.read(), b'guide')
-                    self.assertEqual(response.headers['Cache-Control'], 'no-store')
-                with urllib.request.urlopen(base + '/rootCA.cer') as response:
-                    self.assertEqual(response.headers.get_content_type(), 'application/x-x509-ca-cert')
-                    self.assertEqual(response.read(), b'public certificate')
-                for path in ('/key.pem', '/rootCA-key.pem', '/index.html', '/sw.js'):
-                    with self.assertRaises(urllib.error.HTTPError) as missing:
-                        urllib.request.urlopen(base + path)
-                    self.assertEqual(missing.exception.code, 404)
-            finally:
-                server.shutdown()
-                worker.join()
+        with setup_listener('127.0.0.1', 0, 8129, b'public certificate') as port:
+            base = f'http://127.0.0.1:{port}'
+            with urllib.request.urlopen(base + '/?room=0123') as response:
+                self.assertIn(b"const gamePort = '8129'", response.read())
+                self.assertEqual(response.headers['Cache-Control'], 'no-store')
+            with urllib.request.urlopen(base + '/rootCA.cer') as response:
+                self.assertEqual(response.headers.get_content_type(), 'application/x-x509-ca-cert')
+                self.assertEqual(response.read(), b'public certificate')
+            for path in ('/key.pem', '/rootCA-key.pem', '/index.html', '/sw.js'):
+                with self.assertRaises(urllib.error.HTTPError) as missing:
+                    urllib.request.urlopen(base + path)
+                self.assertEqual(missing.exception.code, 404)
 
     def test_web_images_downsample_sprite_frames_and_bound_background_size(self):
         from PIL import Image

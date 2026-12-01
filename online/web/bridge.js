@@ -4,6 +4,7 @@
 class Bridge {
   constructor(options = {}) {
     this.version = options.version || 1;
+    this.extraModes = options.extraModes;
     this.WebSocket = options.WebSocket || root.WebSocket;
     this.location = options.location || root.location;
     this.storage = options.storage || root.sessionStorage;
@@ -31,13 +32,15 @@ class Bridge {
       let token = null;
       try { token = this.storage.getItem('llonline:' + this.code); } catch (_) {}
       ws.send(JSON.stringify({type:'hello', version:this.version, code:this.code,
-        ...(token ? {token} : this.hostToken ? {host_token:this.hostToken} : {})}));
+        ...(this.hostToken ? {host_token:this.hostToken} : token ? {token} : {}),
+        ...(this.extraModes ? {extra_modes:this.extraModes} : {})}));
     };
     ws.onmessage = e => {
       if (generation !== this.generation) return;
       let data; try { data = JSON.parse(e.data); } catch (_) { return; }
       if (data.type === 'welcome') {
         this.roomId = data.room_id; this.token = data.token;
+        this.hostToken = null;
         this.slot = data.slot; this.match = data.match_id; this.welcomed = true; this.retryCount = 0; this.lastError = '';
         try { this.storage.setItem('llonline:' + this.code, data.token); } catch (_) {}
         this.reportOrientation();
@@ -48,7 +51,10 @@ class Bridge {
       } else if (data.type === 'error') {
         const reason = data.code || data.error || '';
         this.lastError = reason;
-        const terminal = ['room_full','invalid_token','invalid_room','protocol_version','bad_hello','room_code','wrong_room_code','invalid_reconnect_token','hello_required','unsupported_version','invalid_code','update_required'].includes(reason);
+        const terminal = ['room_full','invalid_token','invalid_room','protocol_version','bad_hello','room_code',
+          'wrong_room_code','invalid_reconnect_token','invalid_host_token','hello_required','unsupported_version',
+          'invalid_code','update_required','unsupported_mode','match_ended'].includes(reason)
+          || (!this.welcomed && reason === 'server_error');
         if (terminal) { this.stopped = true; this.welcomed = false; }
         this.onStatus(terminal ? 'stopped' : 'error', data.message || reason || '请求失败');
       }

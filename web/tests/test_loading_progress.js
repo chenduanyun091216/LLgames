@@ -161,6 +161,12 @@ assert.strictEqual(cacheRegistrations, 1);
 assert.strictEqual(context.window.ttgamesLAN, undefined);
 delete context.window.Capacitor;
 
+// Direct play skips the offline cache even on a trustworthy localhost origin.
+context.window.location = {search: '?room=1234&direct=1'};
+box.textContent = 'Ready to start ! Please click/touch page';
+vm.runInNewContext(fs.readFileSync('web/shell.js', 'utf8'), context);
+assert.strictEqual(cacheRegistrations, 1);
+
 // The meter samples submitted frames using their timestamps.
 let frameTime = 0;
 const frameStats = {style: {}};

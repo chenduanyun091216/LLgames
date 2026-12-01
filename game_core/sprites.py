@@ -79,6 +79,7 @@ def blit_lit_sprite(target, image, position, color, strength=140, source=None, *
 
 
 SPRITE_VISUAL_SCALE = 1.12
+MAX_PLAYER_SPRITE_SIZE = 96
 
 
 # ── 绘图辅助 ─────────────────────────────────────────────────────────────────
@@ -543,7 +544,7 @@ def make_radiation_player_surface():
 
 def make_water_player_surface():
     """水人——水流护甲和潮汐法杖。"""
-    img = image_asset('players/player_water.png', _scaled_size((96, 96)))
+    img = image_asset('players/player_water.png', _scaled_size((MAX_PLAYER_SPRITE_SIZE, MAX_PLAYER_SPRITE_SIZE)))
     if img:
         return img
     def draw(surf):

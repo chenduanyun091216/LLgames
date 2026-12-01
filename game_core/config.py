@@ -23,6 +23,7 @@ MOBILE_LANDSCAPE_BOSS_SCALE = 0.48
 MOBILE_PORTRAIT_ENTITY_SCALE = 0.8
 ACTOR_BASE_SCALE = 1.25
 PLAYER_BOTTOM_MARGIN = 10
+EXIT_HOLD_MS = 1000
 
 # 游戏入口以固定步长推进战斗时钟；单独运行游戏对象时使用实时时钟。
 campaign_time_ms = None
@@ -64,6 +65,15 @@ VIEW_SIZE = (SCREEN_WIDTH, SCREEN_HEIGHT)
 WEB_SAFE_INSETS = (0, 0, 0, 0)
 
 
+def default_battle_bounds(width, landscape):
+    left = width * 3 // 16 if landscape else 0
+    return left, width - left
+
+
+def battle_center_x():
+    return (GAME_AREA_LEFT + GAME_AREA_RIGHT) // 2
+
+
 def update_mobile_view(window_size, layout_size=None, *, render_size=None):
     global SCREEN_WIDTH, SCREEN_HEIGHT, GAME_AREA_BOTTOM, GAME_AREA_LEFT, GAME_AREA_RIGHT, SCR
     global VIEW_SCALE, VIEW_OFFSET, VIEW_SIZE, MOBILE_LANDSCAPE_VIEW
@@ -80,12 +90,7 @@ def update_mobile_view(window_size, layout_size=None, *, render_size=None):
     VIEW_OFFSET = (0, (wh - view_height) // 2)
     control_space = min(150, max(80, int(SCREEN_HEIGHT * 0.18)))
     GAME_AREA_BOTTOM = SCREEN_HEIGHT - control_space
-    if MOBILE_LANDSCAPE_VIEW:
-        GAME_AREA_LEFT = SCREEN_WIDTH * 3 // 16
-        GAME_AREA_RIGHT = SCREEN_WIDTH - GAME_AREA_LEFT
-    else:
-        GAME_AREA_LEFT = 0
-        GAME_AREA_RIGHT = SCREEN_WIDTH
+    GAME_AREA_LEFT, GAME_AREA_RIGHT = default_battle_bounds(SCREEN_WIDTH, MOBILE_LANDSCAPE_VIEW)
     # The composed scene is opaque, even when the native window has an alpha channel.
     SCR = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT), depth=32)
 

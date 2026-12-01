@@ -48,7 +48,9 @@
             gameCanvas.toggleAttribute('data-scene-crop', width !== outputWidth || height !== outputHeight);
         };
     }
-    const showPerformance = /(?:\?|&)perf=1(?:&|$)/.test(window.location?.search || '');
+    const query = window.location?.search || '';
+    const showPerformance = /(?:\?|&)perf=1(?:&|$)/.test(query);
+    const directPlay = /(?:\?|&)direct=1(?:&|$)/.test(query);
     if (showPerformance) {
         const stats = document.createElement('output');
         stats.id = 'ttgames-frame-stats';
@@ -185,6 +187,22 @@
     document.addEventListener('fullscreenchange', update);
     document.addEventListener('webkitfullscreenchange', update);
 
+    window.ttgamesShowExited = () => {
+        const dialog = document.createElement('dialog');
+        dialog.id = 'ttgames-exited';
+        dialog.setAttribute('aria-label', '游戏已退出');
+        const status = document.createElement('p');
+        status.textContent = '游戏已退出';
+        const restart = document.createElement('button');
+        restart.type = 'button';
+        restart.textContent = '重新打开';
+        restart.addEventListener('click', () => window.location.reload());
+        dialog.addEventListener('cancel', event => event.preventDefault());
+        dialog.append(status, restart);
+        document.body.append(dialog);
+        dialog.showModal();
+    };
+
     const quality = document.getElementById('ttgames-quality');
     const qualityChoices = [...quality.querySelectorAll('input')];
     const resolutions = quality.querySelectorAll('label span');
@@ -220,7 +238,7 @@
     let caching = false;
     const prepareCache = async () => {
         // The installed app ships these files, and performance samples skip the download.
-        if (caching || showPerformance || window.Capacitor?.isNativePlatform?.()) return;
+        if (caching || directPlay || showPerformance || window.Capacitor?.isNativePlatform?.()) return;
         caching = true;
         const status = document.getElementById('ttgames-offline');
         const serviceWorker = navigator.serviceWorker;

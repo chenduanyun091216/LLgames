@@ -129,6 +129,7 @@ class BrowserLoopTests(unittest.IsolatedAsyncioTestCase):
             screen = pygame.display.get_surface()
             width, height = config.VIEW_SIZE
             if index == 0:
+                samples['initial_edges'] = config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT
                 browser.ttgamesSafeArea = '20,0,10,15'
                 screen.fill('magenta', (width, 0, 1, height + 1))
                 screen.fill('magenta', (0, height, width + 1, 1))
@@ -137,6 +138,9 @@ class BrowserLoopTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(screen.get_at((width, height // 2)), screen.get_at((width - 1, height // 2)))
                 self.assertEqual(screen.get_at((width, height)), screen.get_at((width - 1, height - 1)))
             if index in (1, 31, 61, 91):
+                left, right = samples['initial_edges']
+                self.assertEqual((config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT),
+                                 (left + 48, right - 24) if index != 91 else (0, 480))
                 output = pygame.display.get_surface().get_size()
                 center = config.window_to_game((config.VIEW_SIZE[0] // 2, config.VIEW_SIZE[1] // 2))
                 samples[browser.innerWidth, browser.ttgamesRenderDensity] = (

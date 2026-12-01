@@ -35,8 +35,9 @@ def fixed_world(orientation='landscape'):
 
 class SharedPlayer(Player):
     def __init__(self, wallet):
-        self._wallet = wallet
+        self._wallet = {}
         super().__init__()
+        self._wallet = wallet
 
     @property
     def gold(self):
@@ -99,7 +100,7 @@ class OnlineGame(Game):
         with self._capture_sounds():
             super().__init__(desktop_controls=False, scroll_campaign_backgrounds=True)
         wallet = {'gold': 0}
-        for slot in player_slots:
+        for slot in sorted(player_slots):
             player = SharedPlayer(wallet)
             player.slot = slot
             self.players_by_slot[slot] = player
@@ -114,27 +115,28 @@ class OnlineGame(Game):
             self.lives = 5
         self.mobile_controls.auto_fire = False
         self._inputs = dict.fromkeys(self.players_by_slot, (0., 0., False))
-        weapons, characters = self.player.owned_weapons, self.player.owned_characters
-        weapon_upgrades = self.player.weapon_upgrades
-        character_upgrades = self.player.character_upgrades
-        hp = self.max_player_hp if self.infinite_mode else (6, 5, 4)[self._campaign_tier()]
+        self._starting_hp = self.max_player_hp if self.infinite_mode else (6, 5, 4)[self._campaign_tier()]
         count = len(self.players_by_slot)
         spacing = min(180, (config.GAME_AREA_RIGHT - config.GAME_AREA_LEFT) / count)
         for index, player in enumerate(self.all_players):
-            player.hp = player.max_hp = hp
-            player.alive = True
-            player.invincible_until = 0
-            player.temp_hp_until = 0
-            player.shop_open = False
-            player.last_switch_at = -9999
-            player.campaign = not self.infinite_mode
-            player.hazard_slow = (0.85, 0.80, 0.75)[self._campaign_tier()]
-            player.owned_weapons, player.owned_characters = weapons, characters
-            player.weapon_upgrades = weapon_upgrades
-            player.character_upgrades = character_upgrades
-            player.x = self.world_size[0] / 2 + (index - (count - 1) / 2) * spacing
-            player.y = config.GAME_AREA_BOTTOM - 14
+            self._prepare_player(player)
+            player.x += (index - (count - 1) / 2) * spacing
         self._legacy_sync()
+
+    def _prepare_player(self, player):
+        player.hp = player.max_hp = self._starting_hp
+        player.alive = True
+        player.invincible_until = 0
+        player.temp_hp_until = 0
+        player.shop_open = self._shop_opener is not None
+        player.last_switch_at = -9999
+        player.campaign = not self.infinite_mode
+        player.hazard_slow = (0.85, 0.80, 0.75)[self._campaign_tier()]
+        player.owned_weapons = self.player.owned_weapons
+        player.owned_characters = self.player.owned_characters
+        player.weapon_upgrades = self.player.weapon_upgrades
+        player.character_upgrades = self.player.character_upgrades
+        player.x, player.y = self.world_size[0] / 2, config.GAME_AREA_BOTTOM - 14
 
     @contextmanager
     def _capture_sounds(self):
@@ -161,27 +163,71 @@ class OnlineGame(Game):
             return (self.player,)
         return tuple(p for p in self.players_by_slot.values() if getattr(p, 'alive', True) and p.slot not in self.departed)
 
+    def add_player(self, slot):
+        fixed_world(self.orientation)
+        previous = self.players_by_slot.get(slot)
+        player = SharedPlayer(self.player._wallet)
+        player.slot = slot
+        self._prepare_player(player)
+        teammate = next((p for p in self.players if p.slot != slot), None)
+        if teammate is not None:
+            player.x = teammate.x + (52 if teammate.x < self.world_size[0] / 2 else -52)
+            player.y = teammate.y
+        player.move(0, 0, visual_scale=self._player_visual_scale(player))
+        player.invincible_until = round(self.tick * 1000 / 60) + core_game.REVIVE_INVINCIBILITY_MS
+
+        if previous is not None and slot not in self.departed:
+            self.remove_player(slot)
+        player.shop_open = self._shop_opener is not None
+        self.players_by_slot[slot] = player
+        self.players_by_slot = dict(sorted(self.players_by_slot.items()))
+        self.departed.discard(slot)
+        self._inputs[slot] = (0., 0., False)
+        if self.player is previous:
+            self.player = player
+        self._update_party_difficulty()
+        self._legacy_sync()
+
+    def _update_party_difficulty(self):
+        count = len(self.players_by_slot) - len(self.departed)
+        self.enemy_hp_mult = config.coop_enemy_hp_multiplier(max(1, count))
+
     def remove_player(self, slot):
         self.departed.add(slot)
         self.continuing.pop(slot, None)
+        self.defeat_reasons.pop(slot, None)
         if slot == self._shop_opener:
             self._close_shared_shop()
         player = self.players_by_slot[slot]
         player.alive = player.shop_open = False
+        if self._damage_target is player:
+            self._damage_target = None
+        self._contact_hits = {key: hit for key, hit in self._contact_hits.items() if key[1] != slot}
+        self._area_hits = {key: hit for key, hit in self._area_hits.items() if key[1] != slot}
+        self._signature_hits.pop(slot, None)
+        for projectile in self.boss_projectiles:
+            if isinstance(projectile, SharedReturningAxe):
+                projectile._player_hits.pop(slot, None)
+        if self.ice_field_slot == slot:
+            self.ice_field_slot = 0
         self.set_input(slot, 0, 0, False)
+        self._update_party_difficulty()
 
     def _advance_continues(self):
         for slot, remaining in tuple(self.continuing.items()):
             if remaining > 1:
                 self.continuing[slot] = remaining - 1
-                continue
-            del self.continuing[slot]
-            player = self.players_by_slot[slot]
-            player.alive = True
-            player.hp = player.max_hp
-            player.temp_hp_until = 0
-            self._place_revived_player(player)
-            player.invincible_until = round((self.tick + 1) * 1000 / 60) + core_game.REVIVE_INVINCIBILITY_MS
+            else:
+                self._revive_player(self.players_by_slot[slot])
+
+    def _revive_player(self, player):
+        self.continuing.pop(player.slot, None)
+        player.alive = True
+        player.hp = player.max_hp
+        player.temp_hp_until = 0
+        self._place_revived_player(player)
+        player.invincible_until = round((self.tick + 1) * 1000 / 60) + core_game.REVIVE_INVINCIBILITY_MS
+        self._legacy_sync()
 
     @property
     def gold(self):
@@ -623,9 +669,10 @@ class OnlineGame(Game):
         if slot in self.departed:
             return '玩家已退出'
         if action == 'continue':
-            if not self.infinite_mode or p.alive:
+            if not self.infinite_mode:
                 return '当前玩家无需继续'
-            self.continuing.setdefault(slot, 180)
+            if not p.alive:
+                self._revive_player(p)
             return None
         if self._whale_transition_active():
             return '等待鲸腹转场结束'

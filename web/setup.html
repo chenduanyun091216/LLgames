@@ -2,46 +2,218 @@
 <html lang="zh-CN">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>首次使用 · 海洋生物入侵</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#051a1f">
+    <title>海洋生物入侵</title>
+    <link rel="icon" href="/favicon.png">
     <style>
-        :root { color-scheme: dark; font: 16px/1.65 system-ui, sans-serif; }
-        body { margin: 0; background: #071b2b; color: #e6f7ff; }
-        main { max-width: 32rem; margin: 0 auto; padding: clamp(24px, 6vw, 48px) 20px; }
-        header p { margin: 0; color: #91d9df; }
-        h1 { margin: 0 0 20px; font-size: clamp(28px, 7vw, 36px); }
-        section { padding: 18px; margin-bottom: 12px; border: 1px solid #376779; border-radius: 12px; background: #102739; }
-        h2 { margin: 0; font-size: 18px; }
-        p { margin: 8px 0 12px; overflow-wrap: anywhere; }
-        .note { color: #b6cedc; font-size: 14px; }
-        .action { display: block; padding: 10px 14px; border-radius: 8px; background: #a3eee3; color: #102739; text-align: center; font-weight: 700; text-decoration: none; }
-        .action:focus-visible { outline: 2px solid white; outline-offset: 4px; }
-        .secondary { background: #1c4559; color: #e6f7ff; }
+        :root {
+            color-scheme: dark;
+            font: 16px/1.6 system-ui, sans-serif;
+            --sea: #051a1f;
+            --panel: #09282b;
+            --brass: #92794d;
+            --gold: #f9dda5;
+            --ink: #ebf3e9;
+            --muted: #b9ceca;
+            --signal: #a0dace;
+        }
+        *, *::before, *::after { box-sizing: border-box; }
+        [hidden] { display: none !important; }
+        body {
+            display: grid;
+            place-items: center;
+            min-height: 100vh;
+            min-height: 100dvh;
+            margin: 0;
+            padding: max(20px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+                max(20px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
+            background: radial-gradient(ellipse at top, #133536, var(--sea) 72%);
+            color: var(--ink);
+        }
+        main { display: grid; gap: 16px; width: min(100%, 740px); }
+        .banner {
+            display: flex;
+            flex-direction: column;
+            justify-content: end;
+            min-height: clamp(160px, 34vw, 268px);
+            padding: clamp(18px, 4vw, 32px);
+            border: 1px solid var(--brass);
+            border-radius: 16px;
+            background: linear-gradient(0deg, #051a1f 0%, #051a1f8c 32%, transparent 75%),
+                url('/launcher-art.jpg') center 46% / cover no-repeat, #10363a;
+        }
+        .download-view .banner { min-height: clamp(112px, 26vw, 184px); }
+        h1, h2, h3, p { margin: 0; }
+        h1 { color: var(--gold); font-size: clamp(28px, 6vw, 43px); line-height: 1.18; letter-spacing: .05em; }
+        h2 { color: var(--gold); font-size: 22px; line-height: 1.3; }
+        h3 { font-size: 17px; }
+        .choices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-rows: 1fr; gap: 12px; }
+        .choice {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) auto;
+            align-items: center;
+            gap: 14px;
+            min-height: 116px;
+            padding: 17px 20px;
+            border: 1px solid var(--brass);
+            border-radius: 12px;
+            background: var(--panel);
+            color: var(--gold);
+            text-decoration: none;
+        }
+        .choice strong { display: block; font-size: 21px; line-height: 1.25; }
+        .choice span span { display: block; margin-top: 6px; color: var(--muted); font-size: 14px; }
+        .choice::after {
+            width: 10px;
+            height: 10px;
+            margin-right: 4px;
+            border-block-start: 2px solid;
+            border-inline-end: 2px solid;
+            transform: rotate(45deg);
+            content: '';
+        }
+        .choice-primary { background: #17403d; border-color: #c6a16b; }
+        .choice[href]:hover { background: #20504a; border-color: var(--gold); }
+        .choice[aria-disabled="true"] { border-color: #4c6461; color: var(--muted); }
+        .choice[aria-disabled="true"]::after { visibility: hidden; }
+        .download-panel {
+            display: grid;
+            gap: 12px;
+            padding: clamp(16px, 4vw, 24px);
+            border: 1px solid var(--brass);
+            border-radius: 12px;
+            background: var(--panel);
+        }
+        .back { justify-self: start; color: var(--signal); font-size: 14px; text-underline-offset: 3px; }
+        .note { color: var(--muted); font-size: 14px; }
+        .status { padding: 10px 12px; border-radius: 8px; background: var(--sea); color: var(--signal); }
+        .guide { display: grid; gap: 12px; }
+        .platforms { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+        .platforms div { padding: 11px 12px; border: 1px solid #45615b; border-radius: 8px; }
+        .platforms p { margin-top: 3px; font-size: 14px; }
+        .action {
+            display: block;
+            width: 100%;
+            min-height: 44px;
+            padding: 9px 14px;
+            border: 1px solid #c6a16b;
+            border-radius: 8px;
+            background: #c99c59;
+            color: var(--sea);
+            text-align: center;
+            font: inherit;
+            font-weight: 700;
+            text-decoration: none;
+            cursor: pointer;
+        }
+        .action:hover { background: var(--gold); }
+        .action-secondary { background: #143836; color: var(--gold); }
+        .action-secondary:hover { background: #20504a; }
+        .action:disabled { opacity: .65; cursor: wait; }
+        :is(a, button):focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+        @media (max-width: 540px) {
+            .choices, .platforms { grid-template-columns: 1fr; }
+            .choice { min-height: 93px; }
+        }
     </style>
 </head>
-<body>
+<body data-launcher="__LAUNCHER__" data-certificate="__HAS_CERTIFICATE__">
     <main>
-        <header><p>首次使用</p><h1>海洋生物入侵</h1></header>
-        <section>
-            <h2>1. 下载并信任证书</h2>
-            <p class="note">只在你信任的局域网使用这个入口，并向游戏分享者确认地址。</p>
-            <a class="action secondary" href="/rootCA.cer">下载证书</a>
-            <p><strong>iPhone：</strong>用 Safari 下载。在设置中打开「已下载描述文件」并安装，再到「通用 → 关于本机 → 证书信任设置」开启完全信任。</p>
-            <p><strong>Android：</strong>在系统设置中搜索「安装 CA 证书」，选择下载的 <code>rootCA.cer</code>。</p>
+        <header class="banner"><h1>海洋生物入侵</h1></header>
+        <nav class="choices" id="choices" aria-label="游玩方式">
+            <a class="choice choice-primary" href="/play.html?direct=1">
+                <span><strong>直接游玩</strong><span>可玩单机或联机。<br>每次打开都需连着房主电脑。</span></span>
+            </a>
+            <a class="choice" id="download-game" href="/?download=1">
+                <span><strong>下载游戏</strong><span id="download-note">保存游戏到浏览器。<br>完成后可断网玩单机。</span></span>
+            </a>
+        </nav>
+        <section class="download-panel" id="download-panel" hidden aria-labelledby="download-title">
+            <a class="back" id="back" href="/">返回游玩方式</a>
+            <h2 id="download-title">下载游戏</h2>
+            <p class="note">看到「离线资源已保存」后收藏游戏页。以后从同一浏览器的收藏打开，断网也能玩单机。</p>
+            <p class="status" id="connection-status" role="status">正在检查下载连接…</p>
+            <section class="guide" id="certificate-guide" hidden aria-labelledby="certificate-heading">
+                <h3 id="certificate-heading">安装并信任房主证书</h3>
+                <p class="note">请在信任房主和当前 Wi-Fi 时继续。证书只需安装并信任一次。</p>
+                <a class="action" id="download-certificate" href="/rootCA.cer">下载证书</a>
+                <div class="platforms">
+                    <div><strong>iPhone / iPad</strong><p>用 Safari 下载。在「设置 → 已下载描述文件」安装，再到「通用 → 关于本机 → 证书信任设置」开启完全信任。</p></div>
+                    <div><strong>Android</strong><p>在系统设置中搜索「安装 CA 证书」，选择下载的 <code>rootCA.cer</code>。</p></div>
+                </div>
+            </section>
+            <button class="action action-secondary" id="retry" type="button" hidden>已信任，继续下载</button>
         </section>
-        <section>
-            <h2>2. 进入游戏</h2>
-            <p>证书只需安装一次。打开游戏后，等页面显示「离线资源已保存」，以后就能用同一浏览器断网打开游戏地址。</p>
-            <a class="action" id="open-game" href="#">进入 HTTPS 游戏</a>
-        </section>
+        <noscript><p class="note">请启用 JavaScript 以游玩或下载游戏。</p></noscript>
     </main>
     <script>
-        const game = new URL(location.href);
-        game.protocol = 'https:';
-        game.port = '__GAME_PORT__';
-        game.pathname = '/';
-        game.search = game.hash = '';
-        document.getElementById('open-game').href = game.href;
+        (() => {
+            const launcher = document.body.dataset.launcher === 'true';
+            const hasCertificate = document.body.dataset.certificate === 'true';
+            const game = new URL(location.href);
+            const wantsDownload = !launcher || game.searchParams.get('download') === '1';
+            const gamePort = '__GAME_PORT__';
+            game.protocol = 'https:';
+            game.port = gamePort;
+            game.pathname = '/';
+            if (launcher) game.search = '';
+            game.hash = '';
+
+            const status = document.getElementById('connection-status');
+            const guide = document.getElementById('certificate-guide');
+            const retry = document.getElementById('retry');
+            const unavailable = '房主需要先配置可用的 HTTPS 证书。';
+            if (wantsDownload) {
+                document.body.classList.add('download-view');
+                document.getElementById('choices').hidden = true;
+                document.getElementById('download-panel').hidden = false;
+                document.getElementById('back').hidden = !launcher;
+            }
+            if (!gamePort) {
+                const download = document.getElementById('download-game');
+                download.removeAttribute('href');
+                download.setAttribute('aria-disabled', 'true');
+                document.getElementById('download-note').textContent = unavailable;
+                status.textContent = unavailable;
+                return;
+            }
+            if (!wantsDownload) return;
+
+            const probe = new URL('/', game);
+            let checking = false;
+            async function checkConnection() {
+                if (checking) return;
+                checking = retry.disabled = true;
+                status.textContent = '正在检查下载连接…';
+                const controller = new AbortController();
+                const timeout = setTimeout(() => controller.abort(), 5000);
+                try {
+                    const response = await fetch(probe, {
+                        method: 'HEAD', credentials: 'omit', redirect: 'error', cache: 'no-store', signal: controller.signal,
+                    });
+                    if (response.ok) {
+                        location.replace(game.href);
+                        return;
+                    }
+                } catch {
+                    // An untrusted certificate is reported as a failed browser request.
+                } finally {
+                    clearTimeout(timeout);
+                }
+                checking = retry.disabled = false;
+                status.textContent = hasCertificate ? '首次下载，请先信任房主证书。' : '无法连接下载页面，请让房主检查 HTTPS 后重试。';
+                guide.hidden = !hasCertificate;
+                retry.textContent = hasCertificate ? '已信任，继续下载' : '重新检查';
+                retry.hidden = false;
+            }
+
+            retry.addEventListener('click', checkConnection);
+            document.addEventListener('visibilitychange', () => {
+                if (!document.hidden && !retry.hidden) checkConnection();
+            });
+            checkConnection();
+        })();
     </script>
 </body>
 </html>

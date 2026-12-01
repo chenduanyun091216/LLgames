@@ -6,15 +6,54 @@ import pygame
 
 from game_core.entities import Player
 from game_core import config
+from game_core.controls import DEFAULT_CONTROLS
+from game_core.modes.run_gun.controls import SHOOT
 from game_core.modes.run_gun.feedback import CombatFeedback
 from game_core.modes.run_gun.game import RunGun
 from game_core.modes.run_gun.mission import WAVE_TIMES, WINCH_TICKS
 from game_core.modes.run_gun.room import RunGunRoom
+from game_core.modes.run_gun.skills import ice_wall_blades
 from game_core.modes.run_gun.stage import CARGO_FLOOR, CARGO_X
 from game_core.modes.run_gun.view import SideView
 
 
 class SideViewTests(unittest.TestCase):
+    def test_escape_pauses_and_exit_hold_returns_to_the_side_mode_menu(self):
+        from game_core.arcade import RunGunMenu
+        from game_core.game import Game
+
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        window = pygame.display.set_mode((960, 540))
+        config.update_mobile_view(window.get_size())
+        app = Game(desktop_controls=True)
+        menu = RunGunMenu(app)
+        menu.solo()
+        actor = menu.active
+        actor.start_stage(0)
+
+        def frame(*events):
+            self.assertTrue(menu.frame(events, 1 / 60, False, app.font_small, window))
+
+        escape = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)
+        press = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_n)
+        frame(escape)
+        self.assertEqual(actor.state, 'paused')
+        frame(press)
+        self.assertIsNotNone(app.exit_prompt)
+        frame(escape)
+        self.assertEqual(actor.state, 'paused')
+        self.assertIsNone(app.exit_prompt)
+        frame(press)
+        with patch.object(pygame.time, 'get_ticks', return_value=1000) as ticks:
+            frame(press)
+            ticks.return_value += config.EXIT_HOLD_MS - 1
+            frame()
+            self.assertIs(menu.active, actor)
+            ticks.return_value += 1
+            frame()
+        self.assertIs(menu.active, menu.menu)
+
     def test_reaching_the_end_ramp_from_the_low_deck_lands_on_the_evacuation_platform(self):
         for stage in range(3):
             with self.subTest(stage=stage):
@@ -84,17 +123,139 @@ class SideViewTests(unittest.TestCase):
         ice.player.character, water.player.character = 'ice', 'water'
         ice.x, ice.y, ice.hp = 371, 400, 2
         ice.command('skill1')
+        wall = ice.effects[0]
+        blades = list(ice_wall_blades(wall, 12))
+        self.assertTrue(all(blade[0] > ice.x for blade in blades))
+        self.assertLess(blades[0][1], wall[2])
+        self.assertGreater(blades[-1][1], wall[2])
         shot = [441, 370, -2, 0, 80, 0]
         world.shots.append(shot)
-        room.step()
-        self.assertGreater(world.units[0]['frozen_until'], world.clock)
+        for _ in range(15):
+            room.step()
+        turret = world.units[0]
+        self.assertGreater(turret['frozen_until'], world.clock)
+        self.assertAlmostEqual(turret['hp'], turret['max_hp'] - .8)
         self.assertNotIn(shot, world.shots)
         self.assertIn('ice_cast', [row[2] for row in world.events])
+
+        ice.manual_aim = (1, -1)
+        ice.command('skill2')
+        ice_rounds = [effect for effect in ice.effects if effect[0] == 'ice_ball']
+        self.assertEqual(len(ice_rounds), 8)
+        self.assertTrue(all(dx - dy > 0 for _, _, _, dx, dy, _ in ice_rounds))
+        self.assertLess(ice_rounds[0][3] + ice_rounds[0][4], 0)
+        self.assertGreater(ice_rounds[-1][3] + ice_rounds[-1][4], 0)
+
         water.command('skill1')
         water.command('skill2')
         self.assertEqual(ice.hp, 3)
-        players = room.snapshot()['players']
-        self.assertEqual([p['boost'] for p in players], [6016, 6016])
+        self.assertEqual([p['boost'] for p in room.snapshot()['players']], [world.clock * 1000 // 60 + 6000] * 2)
+
+    def test_throw_lifts_and_falls_before_one_grenade_blast(self):
+        game = RunGun()
+        world = game.encounter
+        world.units.clear()
+        game.crabs.clear()
+        target = world.add('turret', 569, 450, 2)
+        game.command('skill1')
+        start_y = game.effects[0][2]
+        trajectory = []
+        for _ in range(84):
+            game.step()
+            if not game.effects:
+                break
+            trajectory.append(game.effects[0][2])
+        self.assertLess(min(trajectory), start_y - 70)
+        self.assertGreater(trajectory[-1], start_y + 30)
+        self.assertEqual(target['hp'], 0)
+        blasts = [event for event in world.events if event[2] == 'evac_grenade_blast']
+        self.assertEqual(len(blasts), 1)
+        feedback = CombatFeedback()
+        feedback.sync(blasts, world.clock, 0, 960, audible=False)
+        self.assertTrue(feedback.rings and feedback.explosions and feedback.particles)
+
+    def test_fire_shield_blocks_two_hits_and_fireball_keeps_its_fan(self):
+        room = RunGunRoom()
+        fire = room.actors[0]
+        world = fire.encounter
+        world.units.clear()
+        fire.player.character = 'fire'
+        fire.command('skill1')
+        self.assertEqual(room.snapshot()['players'][0]['shield'], (3000, 2))
+        for hp, shields in ((3, 1), (3, 0), (2, 0)):
+            world.shots.append([fire.x, fire.y - 26, 0, 0, world.clock + 10, 0])
+            room.step()
+            self.assertEqual((fire.hp, fire.player.fire_shield_hits), (hp, shields))
+            self.assertEqual(world.events[-1][2], 'evac_fire_block' if hp == 3 else 'player_hit')
+            for _ in range(24):
+                room.step()
+        fire.command('skill2')
+        self.assertEqual([effect[0] for effect in fire.effects],
+                         ['fireball', 'fire_rocket', 'fireball', 'fire_rocket', 'fireball'])
+        slopes = [dy / dx for _, _, _, dx, dy, _ in fire.effects]
+        self.assertEqual(slopes, sorted(slopes))
+        self.assertAlmostEqual(slopes[0], -slopes[-1])
+
+    def test_water_boost_increases_fire_rate_running_speed_and_jump_height(self):
+        normal, boosted = RunGun(), RunGun()
+        boosted.player.character = 'water'
+        boosted.command('skill2')
+        travel = []
+        for game in (normal, boosted):
+            game.player.last_shot_time = 0
+            game.keys = {pygame.K_d, pygame.K_k}
+            game.command('jump')
+            ys = [game.y]
+            for _ in range(31):
+                game.step()
+                ys.append(game.y)
+            travel.append((game.vx, ys[0] - min(ys)))
+        self.assertAlmostEqual(travel[1][0] / travel[0][0], 1.25)
+        self.assertAlmostEqual(travel[1][1] / travel[0][1], 1.20, delta=.02)
+        self.assertFalse(normal.player.can_shoot(350))
+        self.assertTrue(boosted.player.can_shoot(350))
+
+    def test_radiation_slot_arms_directional_laser_until_bullets_return(self):
+        room = RunGunRoom()
+        engineer = room.actors[0]
+        world = engineer.encounter
+        engineer.player.character = 'radiation'
+        engineer.safe_until = 400
+        world.cover.append(pygame.Rect(250, 320, 35, 75))
+        target, turret = world.add('turret', 190, 374, 3), world.units[0]
+        room.mode_input(1, dict(type='mode_action', action='skill1'))
+        for _ in range(12):
+            room.step()
+        player = room.snapshot()['players'][0]
+        self.assertEqual(player['laser_until'], 4000)
+        self.assertIsNone(player['radiation'][0])
+        self.assertEqual(target['hp'], target['max_hp'])
+
+        room.mode_input(1, dict(type='mode_input', x=0, y=0, held=SHOOT))
+        room.step()
+        start, end = room.snapshot()['players'][0]['radiation'][0][5]
+        self.assertEqual((end[0], end[1]), (250, int(start[1])))
+        self.assertLess(target['hp'], target['max_hp'])
+        self.assertEqual(turret['hp'], turret['max_hp'])
+        self.assertFalse(engineer.bullets)
+
+        room.mode_input(1, dict(type='mode_input', x=0, y=-1, held=SHOOT))
+        room.step()
+        start, end = engineer.radiation.beam
+        self.assertEqual(start[0], end[0])
+        self.assertLess(end[1], start[1])
+        room.mode_input(1, dict(type='mode_input', x=0, y=0, held=0))
+        room.mode_input(1, dict(type='mode_action', action='skill2'))
+        room.step()
+        beam, darts = room.snapshot()['players'][0]['radiation']
+        self.assertIsNone(beam)
+        self.assertIsNotNone(darts)
+        while world.clock * 1000 // 60 < player['laser_until']:
+            room.step()
+        room.mode_input(1, dict(type='mode_input', x=0, y=0, held=SHOOT))
+        room.step()
+        self.assertIsNone(engineer.radiation.beam)
+        self.assertTrue(engineer.bullets)
 
     def test_room_interpolates_both_players_between_snapshots(self):
         room = RunGunRoom()
@@ -196,6 +357,46 @@ class SideViewTests(unittest.TestCase):
                 self.assertTrue(all(len(row) == 6 for row in world['bullets']))
                 self.assertEqual([(shot.radius, shot.color) for shot in SideView.snapshot_bullets(world)], expected)
 
+    def test_fourth_sniper_shot_guides_and_splits_in_coop(self):
+        room = RunGunRoom()
+        actor = room.actors[0]
+        encounter = actor.encounter
+        encounter.units.clear()
+        encounter.cover.clear()
+        encounter.canisters.clear()
+        actor.crabs.clear()
+        room.mode_input(1, dict(type='mode_action', action='weapon', key='sniper'))
+        room.mode_input(1, dict(type='mode_input', x=0, y=0, held=SHOOT))
+
+        fired = []
+        for _ in range(360):
+            previous = actor.player.last_shot_time
+            room.step()
+            if actor.player.last_shot_time != previous:
+                fired.append(getattr(actor.bullets[-1], 'sniper_missile', False))
+                if len(fired) == 4:
+                    break
+        self.assertEqual(fired, [False, False, False, True])
+        missile = actor.bullets[-1]
+        actor.bullets[:] = [missile]
+        room.mode_input(1, dict(type='mode_input', x=0, y=0, held=0))
+        rendered, = SideView.snapshot_bullets(room.snapshot()['world'])
+        self.assertTrue(rendered.sniper_missile)
+        target = encounter.add('turret', missile.x + 135, missile.y - 58, 20)
+
+        room.step()
+        self.assertLess(missile.angle, 90)
+        for _ in range(45):
+            room.step()
+            if missile not in actor.bullets:
+                break
+        self.assertLess(target['hp'], target['max_hp'])
+        self.assertTrue(any(event[2] == 'evac_blast' for event in encounter.events))
+        self.assertEqual(len(actor.bullets), 3)
+        children = list(SideView.snapshot_bullets(room.snapshot()['world']))
+        self.assertTrue(all(child.sniper_submissile for child in children))
+        self.assertEqual(len({child.angle for child in children}), 3)
+
     def test_lower_core_accepts_standing_horizontal_fire(self):
         game=RunGun(2)
         game.encounter.boss['hp']=0
@@ -290,8 +491,8 @@ class SideViewTests(unittest.TestCase):
         feedback.sync((), world['clock'] + 26, 0, 960)
         self.assertFalse(feedback.explosions or feedback.particles)
 
-    def test_space_jumps_and_campaign_skill_bindings_are_inherited(self):
-        game = RunGun(controls={'p1_skill1': pygame.K_v})
+    def test_desktop_keys_move_shoot_jump_and_cast_in_side_view(self):
+        game = RunGun(controls=DEFAULT_CONTROLS.copy())
         game.player.character = 'ice'
 
         def press(key, modifiers=0):
@@ -299,11 +500,26 @@ class SideViewTests(unittest.TestCase):
                         pygame.event.Event(pygame.KEYUP, key=key)], 0, False, None)
 
         with patch.object(config, 'SCR', game.surface), patch('game_core.modes.run_gun.game.draw_scene'):
-            press(pygame.K_k)
+            for key, direction in ((pygame.K_w, (0, -1)), (pygame.K_s, (0, 1)),
+                                   (pygame.K_a, (-1, 0)), (pygame.K_d, (1, 0))):
+                game.frame([pygame.event.Event(pygame.KEYDOWN, key=key)], 0, False, None)
+                self.assertEqual(game.movement(), direction)
+                game.frame([pygame.event.Event(pygame.KEYUP, key=key)], 0, False, None)
+
+            game.frame([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_j)], 1/60, False, None)
+            self.assertTrue(game.bullets)
+            game.frame([pygame.event.Event(pygame.KEYUP, key=pygame.K_j)], 0, False, None)
+            press(pygame.K_l)
+            press(pygame.K_SPACE)
             self.assertFalse(game.cast_ready)
             self.assertEqual(game.jump_buffer, 0)
-            press(pygame.K_v)
-            press(pygame.K_l)
+
+            game.frame([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_k)], 1/60, False, None)
+            self.assertLess(game.vy, -500)
+            self.assertFalse(game.cast_ready)
+            game.frame([pygame.event.Event(pygame.KEYUP, key=pygame.K_k)], 0, False, None)
+            press(pygame.K_u)
+            press(pygame.K_i)
             self.assertEqual(set(game.cast_ready), {'ice_floor', 'ice_balls'})
             self.assertEqual(game.jump_buffer, 0)
             self.assertFalse(game.pressed('lock'))
@@ -311,8 +527,27 @@ class SideViewTests(unittest.TestCase):
             self.assertEqual(game.player.character, 'radiation')
             press(pygame.K_r)
             press(pygame.K_SPACE, pygame.KMOD_LSHIFT)
+            self.assertEqual(set(game.cast_ready), {'ice_floor', 'ice_balls'})
+            press(pygame.K_u)
+            press(pygame.K_i)
+            self.assertEqual(set(game.cast_ready) - {'ice_floor', 'ice_balls'}, {'radiation_laser', 'dart_shield'})
             self.assertIsNotNone(game.radiation.darts)
-            self.assertIsNotNone(game.radiation.laser)
+            self.assertGreater(game.radiation.laser_until, 0)
             self.assertEqual(game.jump_buffer, 0)
-            press(pygame.K_SPACE)
-            self.assertEqual(game.jump_buffer, 6)
+
+    def test_side_view_retains_compatible_custom_bindings(self):
+        game = RunGun(controls=DEFAULT_CONTROLS | {'p1_skill1': pygame.K_v, 'p1_shoot': pygame.K_k,
+                                                  'p1_weapon_next': pygame.K_i})
+        self.assertEqual(game.bindings['skill1'], pygame.K_v)
+        self.assertEqual(game.bindings['shoot'], pygame.K_j)
+        self.assertEqual(game.bindings['weapon_next'], pygame.K_e)
+
+    def test_keyboard_jump_holds_through_the_room_input(self):
+        client = RunGun()
+        client.keys.add(pygame.K_k)
+        dx, dy, held, _ = client.room_input()
+        room = RunGunRoom()
+        room.mode_input(1, {'type': 'mode_action', 'action': 'jump'})
+        room.mode_input(1, {'type': 'mode_input', 'x': dx, 'y': dy, 'held': held})
+        room.step()
+        self.assertLess(room.actors[0].vy, -500)

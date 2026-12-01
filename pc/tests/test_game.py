@@ -8,15 +8,15 @@ os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 
 import pygame
 
-from game_core import config
+from game_core import config, menu_dialogs
 from game_core.entities import BossProjectile, Bullet, Enemy
 from game_core.game import Game, GameState
-from game_core.render import RenderSurface
+from game_core.render import Draw, RenderSurface
 from run import main
 
 
 class DesktopGameTests(unittest.TestCase):
-    def test_death_position_is_preserved_until_countdown_finishes(self):
+    def test_infinite_death_automatically_revives_after_five_seconds(self):
         pygame.init()
         self.addCleanup(pygame.quit)
         pygame.display.set_mode((960, 720))
@@ -24,13 +24,57 @@ class DesktopGameTests(unittest.TestCase):
         game = Game(desktop_controls=True)
         game._begin_infinite_run()
         game.player.x, game.player.y = 123, 234
-        game._player_defeated('test')
-        game._continue_infinite()
-        self.assertEqual((game.player.x, game.player.y), (123, 234))
-        with patch('pygame.time.get_ticks', return_value=game.infinite_countdown_end):
+        game.score = 320
+        with patch('pygame.time.get_ticks', return_value=1000) as ticks:
+            game._player_defeated('test')
+            self.assertEqual(game.state, GameState.INFINITE_CONTINUE)
+            ticks.return_value = 5999
             game.update()
+            self.assertEqual(game.state, GameState.INFINITE_CONTINUE)
+            self.assertEqual((game.player.x, game.player.y, game.score), (123, 234, 320))
+            ticks.return_value = 6000
+            game.update()
+        self.assertEqual(game.state, GameState.PLAYING)
+        self.assertEqual((game.score, game.revive_count, game.player_hp), (0, 1, game.max_player_hp))
         self.assertEqual((game.player.x, game.player.y),
                          (config.SCREEN_WIDTH // 2, config.GAME_AREA_BOTTOM - 14))
+
+    def test_infinite_exit_requires_one_uninterrupted_hold(self):
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        pygame.display.set_mode((960, 720))
+        config.update_mobile_view((960, 720))
+        game = Game(desktop_controls=True)
+        game._begin_infinite_run()
+        _, end = menu_dialogs.results_actions(infinite=True)
+        press = pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=end.center)
+        release = pygame.event.Event(pygame.MOUSEBUTTONUP, button=1, pos=end.center)
+        with patch('pygame.time.get_ticks', return_value=1000) as ticks:
+            game._player_defeated('test')
+            game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE), press, release])
+            ticks.return_value = 3000
+            game.update()
+            self.assertEqual(game.state, GameState.INFINITE_CONTINUE)
+            game.handle_events([press])
+            ticks.return_value = 3800
+            game.handle_events([pygame.event.Event(pygame.MOUSEMOTION, pos=(0, 0))])
+            ticks.return_value = 5000
+            game.update()
+            self.assertEqual(game.state, GameState.INFINITE_CONTINUE)
+
+            ticks.return_value = 5500
+            game.handle_events([press])
+            ticks.return_value += config.EXIT_HOLD_MS * 3 // 4
+            game.update()
+            with patch.object(Draw, 'arc', wraps=Draw.arc) as arc:
+                game._draw_infinite_continue()
+            self.assertEqual(arc.call_args.args[2].center, end.center)
+            ticks.return_value = 5500 + config.EXIT_HOLD_MS - 1
+            game.update()
+            self.assertEqual(game.state, GameState.INFINITE_CONTINUE)
+            ticks.return_value += 1
+            game.update()
+        self.assertEqual(game.state, GameState.MENU)
 
     def test_infinite_shop_doubles_each_weapon_upgrade_price(self):
         pygame.init()
@@ -296,7 +340,7 @@ class DesktopGameTests(unittest.TestCase):
         self.assertEqual(game.player.character, 'ice')
         self.assertEqual(game.player.gold, 1000 - cost)
 
-    def test_escape_exits_home_and_confirms_battle_exit(self):
+    def test_home_exit_requires_a_fresh_key_hold(self):
         pygame.init()
         self.addCleanup(pygame.quit)
         pygame.display.set_mode((960, 720))
@@ -304,22 +348,47 @@ class DesktopGameTests(unittest.TestCase):
         game = Game(desktop_controls=True)
         escape = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, mod=0)
         enter = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, mod=0)
+        press = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_n, mod=0)
+        release = pygame.event.Event(pygame.KEYUP, key=pygame.K_n, mod=0)
 
         self.assertEqual(game.state, GameState.MENU)
-        self.assertFalse(game.handle_events([escape]))
-        self.assertFalse(game.exit_confirmation)
-
-        game = Game(desktop_controls=True)
-        game.state = GameState.BOSS_FIGHT
         self.assertTrue(game.handle_events([escape]))
-        self.assertEqual(game.state, GameState.BOSS_FIGHT)
-        self.assertTrue(game.handle_events([escape]))
-        self.assertEqual(game.state, GameState.BOSS_FIGHT)
-        self.assertTrue(game.handle_events([escape]))
+        self.assertTrue(game.confirming_application_exit)
         self.assertTrue(game.handle_events([enter]))
-        self.assertEqual(game.state, GameState.MENU)
+        self.assertIsNone(game.exit_prompt)
+        self.assertTrue(game.handle_events([escape]))
+        with patch.object(pygame.time, 'get_ticks', return_value=1000) as ticks:
+            self.assertTrue(game.handle_events([press, release]))
+            ticks.return_value = 3000
+            repeat = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_n, mod=0, repeat=True)
+            self.assertTrue(game.handle_events([repeat]))
+            ticks.return_value = 5000
+            self.assertTrue(game.handle_events([press]))
+            ticks.return_value = 7000
+            self.assertTrue(game.handle_events([pygame.event.Event(pygame.WINDOWFOCUSLOST)]))
+            self.assertTrue(game.handle_events([press]))
+            ticks.return_value = 7000 + config.EXIT_HOLD_MS - 1
+            self.assertTrue(game.handle_events([]))
+            ticks.return_value += 1
+            self.assertFalse(game.handle_events([]))
+        self.assertTrue(game.application_exiting)
 
-        self.assertFalse(Game().handle_events([escape]))
+    def test_battle_escape_pauses_and_resumes_on_both_platforms(self):
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        pygame.display.set_mode((960, 540))
+        config.update_mobile_view((960, 540))
+        escape = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, mod=0)
+        repeat = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, mod=0, repeat=True)
+        for desktop in (True, False):
+            with self.subTest(desktop=desktop):
+                game = Game(desktop_controls=desktop, web=not desktop)
+                game.state = GameState.BOSS_FIGHT
+                game.handle_events([escape, repeat])
+                self.assertEqual(game.state, GameState.PAUSED)
+                self.assertIsNone(game.exit_prompt)
+                game.handle_events([escape])
+                self.assertEqual(game.state, GameState.BOSS_FIGHT)
 
     def test_infinite_background_scrolls_and_restarts_each_round(self):
         pygame.init()
@@ -691,13 +760,14 @@ class DesktopGameTests(unittest.TestCase):
         self.assertEqual(game.state, GameState.PLAYING)
         press(pygame.K_h)
         press(pygame.K_n)
-        self.assertTrue(game.exit_confirmation)
+        self.assertIsNotNone(game.exit_prompt)
         press(pygame.K_ESCAPE)
-        self.assertFalse(game.exit_confirmation)
+        self.assertIsNone(game.exit_prompt)
         self.assertEqual(game.state, GameState.PAUSED)
         press(pygame.K_n)
         press(pygame.K_RETURN)
-        self.assertEqual(game.state, GameState.MENU)
+        self.assertIsNone(game.exit_prompt)
+        self.assertEqual(game.state, GameState.PAUSED)
 
     def test_infinite_fps_is_inside_status_panel_beside_elapsed_time(self):
         pygame.init()
@@ -870,6 +940,30 @@ class DesktopGameTests(unittest.TestCase):
         self.assertTrue(game.magnetic_storms)
         self.assertTrue(game.dart_shields)
 
+    def test_desktop_radiation_accepts_both_keys_for_each_skill(self):
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        pygame.display.set_mode((960, 540))
+        config.update_mobile_view((960, 540))
+        for infinite in (False, True):
+            for laser, dart in ((pygame.K_SPACE, pygame.K_r), (pygame.K_u, pygame.K_i)):
+                with self.subTest(infinite=infinite, laser=laser, dart=dart):
+                    game = Game(desktop_controls=True)
+                    if infinite:
+                        game._begin_infinite_run()
+                    else:
+                        game._start_game('medium')
+                    game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=key, mod=0)
+                                        for key in (laser, dart)])
+                    self.assertFalse(game.radiation_lasers or game.dart_shields)
+
+                    game.player.character = 'radiation'
+                    game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=laser, mod=0)])
+                    self.assertEqual(len(game.radiation_lasers), 1)
+                    self.assertFalse(game.dart_shields)
+                    game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=dart, mod=0)])
+                    self.assertEqual(len(game.dart_shields), 1)
+
     def test_movement_refreshes_direction_between_updates_after_cast(self):
         pygame.init()
         self.addCleanup(pygame.quit)
@@ -911,6 +1005,7 @@ class DesktopGameTests(unittest.TestCase):
 
         selections = []
         played = []
+        exit_frames = []
         homes = []
         draw = Game.draw
         draw_home = LAN.draw_home
@@ -925,20 +1020,30 @@ class DesktopGameTests(unittest.TestCase):
             else:
                 self.assertEqual(game.state, GameState.PLAYING)
                 played.append((game.current_level, game.difficulty.name, len(game.players), game.desktop_controls))
+                exit_frames.append(game.confirming_application_exit)
             self.assertIsInstance(config.SCR, RenderSurface)
             return draw(game, *args, **kwargs)
 
         keys = (pygame.K_RETURN, None, pygame.K_ESCAPE, pygame.K_1, pygame.K_RIGHT, pygame.K_s,
                 pygame.K_2, pygame.K_RETURN)
         events = [[pygame.event.Event(pygame.KEYDOWN, key=key, mod=0)] if key else [] for key in keys]
-        events.append([pygame.event.Event(pygame.QUIT)])
+        times = list(range(0, 20 * len(events), 20))
+        events += [[pygame.event.Event(pygame.QUIT)], [pygame.event.Event(pygame.KEYDOWN, key=pygame.K_n)], [], []]
+        times += [200, 220, 220 + config.EXIT_HOLD_MS - 1, 220 + config.EXIT_HOLD_MS]
+
+        def next_events():
+            ticks.return_value = times.pop(0)
+            return events.pop(0)
+
         with patch.object(config, 'campaign_time_ms', None), \
                 patch.object(NativeTransport, 'start_host'), \
                 patch.object(LAN, 'draw_home', record_home), \
                 patch.object(Game, 'draw', record_frame), \
-                patch('pygame.event.get', side_effect=events):
+                patch.object(pygame.time, 'get_ticks', return_value=0) as ticks, \
+                patch('pygame.event.get', side_effect=next_events):
             main()
 
         self.assertEqual(homes, [GameState.MENU, GameState.MENU])
         self.assertEqual(selections, [1, 2, 5, 5])
-        self.assertEqual(played, [(5, '中等', 1, True)])
+        self.assertEqual(played, [(5, '中等', 1, True)] * 4)
+        self.assertEqual(exit_frames, [False, True, True, True])

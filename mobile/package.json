@@ -2,9 +2,12 @@
   "name": "ttgames-mobile",
   "private": true,
   "scripts": {
-    "sync:ios": "cap sync ios"
+    "sync:ios": "cap sync ios",
+    "sync:android": "cap sync android",
+    "capacitor:copy:after": "node prepare-android-assets.cjs"
   },
   "dependencies": {
+    "@capacitor/android": "8.6.3",
     "@capacitor/core": "8.6.3",
     "@capacitor/ios": "8.6.3"
   },

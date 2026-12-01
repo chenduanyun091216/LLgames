@@ -8,4 +8,4 @@ if __name__ == '__main__':
         from online.server.serve import run_native_host
         run_native_host()
     else:
-        main()
+        main(start_fullscreen='--fullscreen' in sys.argv)

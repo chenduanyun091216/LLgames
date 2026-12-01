@@ -1,39 +1,84 @@
 /* The game owns rendering and input. JavaScript owns browser network/storage APIs. */
 (() => {
-    // The installed app starts directly in single-player and serves its own assets.
-    if (window.Capacitor?.isNativePlatform?.()) return;
-    const params = new URL(location.href).searchParams;
-    const invite = params.get('room') || '';
+    const app = window.ttgamesAppLAN;
+    if (window.Capacitor?.isNativePlatform?.() && !app) return;
+    const page = new URL(location.href);
+    const params = page.searchParams;
+    const invite = app ? '' : params.get('room') || '';
+    const directInvite = params.get('direct') === '1' && /^[0-9]{4}$/.test(invite);
     let resumeCode = '';
-    try { resumeCode = sessionStorage.getItem('ttgames-lan-active') || ''; } catch (_) {}
+    if (!app) {
+        try { resumeCode = sessionStorage.getItem('ttgames-lan-active') || ''; } catch (_) {}
+    }
     if (invite && invite !== resumeCode) resumeCode = '';
     const transport = window.ttgamesLAN = {
-        address: location.origin, gameUrl: location.origin + '/', setupUrl: '',
-        invite, resumeCode, requestedMode: !invite && !resumeCode && params.get('mode') === 'run_gun' ? 'run_gun' : '',
+        address: app ? '' : location.origin, entryUrl: app ? '' : location.origin + '/', entryQr: '',
+        joinOnly: Boolean(app),
+        invite, resumeCode: directInvite ? invite : resumeCode,
+        requestedMode: !invite && !resumeCode && params.get('mode') === 'run_gun' ? 'run_gun' : '',
         error: '', leaveResult: false, joinResult: '',
+        get code() { return bridge.code; },
         state: '', stateRevision: 0, slot: 0, ended: false, ready: false, createId: '', leaveId: '',
         lastSnapshotAt: null, maxSnapshotGap: 0,
         perf: new URL(location.href).searchParams.get('perf') === '1',
     };
-    fetch('/health', {signal: AbortSignal.timeout(4000)})
+    if (!app) fetch('/health', {signal: AbortSignal.timeout(4000)})
         .then(response => response.ok ? response.json() : {})
         .then(info => {
-            transport.setupUrl = info.setup_url || '';
+            transport.entryUrl = info.entry_url ?? (info.setup_url || transport.entryUrl);
+            transport.entryQr = info.entry_qr || '';
         })
         .catch(() => {});
-    transport.openHomeLink = url => window.open(url, '_blank', 'noopener');
+    transport.openHomeLink = url => location.assign(url);
+    transport.copyInvite = () => {
+        const showLink = () => window.prompt('复制邀请链接', transport.invite);
+        if (navigator.clipboard) {
+            navigator.clipboard.writeText(transport.invite).then(() => {
+                transport.error = '邀请链接已复制';
+                setTimeout(() => {
+                    if (transport.error === '邀请链接已复制') transport.error = '';
+                }, 3000);
+            }, showLink);
+        } else showLink();
+    };
+    let endpoint, lastInvite = '', canRetryByCode = false;
     const bridge = new LLBridge({
         version: 2,
+        extraModes: {run_gun: 1},
+        WebSocket: app?.WebSocket,
+        storage: app ? {
+            getItem: key => sessionStorage.getItem(endpoint.origin + ':' + key),
+            setItem: (key, value) => sessionStorage.setItem(endpoint.origin + ':' + key, value),
+            removeItem: key => sessionStorage.removeItem(endpoint.origin + ':' + key),
+        } : undefined,
         onStatus(kind, detail) {
+            if (kind === 'stopped' && canRetryByCode && bridge.lastError === 'invalid_reconnect_token') {
+                canRetryByCode = false;
+                if (bridge.resetRejectedToken(bridge.code)) return;
+            }
             if (kind === 'ended' || kind === 'stopped') {
-                try { sessionStorage.removeItem('ttgames-lan-active'); } catch (_) {}
+                if (!app) {
+                    try { sessionStorage.removeItem('ttgames-lan-active'); } catch (_) {}
+                }
                 if (kind === 'ended' || transport.slot) transport.ended = true;
             }
             if (kind === 'connected') {
-                try { sessionStorage.setItem('ttgames-lan-active', bridge.code); } catch (_) {}
+                canRetryByCode = false;
+                if (!app) {
+                    try {
+                        sessionStorage.setItem('ttgames-lan-active', bridge.code);
+                        if (directInvite && params.has('room') && bridge.code === invite) {
+                            params.delete('room');
+                            params.delete('app_port');
+                            history.replaceState(history.state, '', page.href);
+                        }
+                    } catch (_) {}
+                }
             }
             transport.ready = kind === 'connected' || (kind === 'error' && bridge.welcomed);
-            transport.error = ({connecting: '连接中…', disconnected: '连接中断，正在重连'})[kind] || detail || '';
+            transport.error = app && kind === 'disconnected' && !transport.slot
+                ? '无法连接房主，请检查 Wi-Fi、局域网权限和邀请链接'
+                : ({connecting: '连接中…', disconnected: '连接中断，正在重连'})[kind] || detail || '';
         },
         onState() {
             const now = performance.now();
@@ -64,8 +109,16 @@
     transport.begin = async (mode, value) => {
         transport.reset();
         transport.error = '连接中…';
+        canRetryByCode = mode === 'join';
         try {
-            if (mode === 'create') {
+            if (app) {
+                if (mode !== 'join') throw new Error('请在电脑端建房');
+                const target = endpoint && /^[0-9]{4}$/.test(value) ? {endpoint, code: value} : app.parseInvite(value);
+                endpoint = bridge.location = target.endpoint;
+                lastInvite = value;
+                transport.invite = target.code;
+                bridge.connect(target.code);
+            } else if (mode === 'create') {
                 transport.createId ||= requestId();
                 const result = await request('/rooms', {request_id: transport.createId});
                 bridge.hostToken = result.host_token;
@@ -99,6 +152,8 @@
     };
     transport.reset = () => {
         bridge.disconnect();
+        bridge.hostToken = null;
+        canRetryByCode = false;
         transport.ended = false;
         transport.slot = 0;
         transport.state = '';
@@ -112,10 +167,12 @@
     transport.leave = async () => {
         transport.leaveId ||= requestId();
         try {
-            await request('/rooms/leave', {request_id: transport.leaveId, room_id: bridge.roomId, token: bridge.token});
+            const body = {request_id: transport.leaveId, room_id: bridge.roomId, token: bridge.token};
+            if (app) await app.leave(endpoint, body);
+            else await request('/rooms/leave', body);
             try {
-                sessionStorage.removeItem('llonline:' + bridge.code);
-                sessionStorage.removeItem('ttgames-lan-active');
+                bridge.storage.removeItem('llonline:' + bridge.code);
+                if (!app) sessionStorage.removeItem('ttgames-lan-active');
             } catch (_) {}
             transport.createId = transport.leaveId = '';
             transport.reset();
@@ -136,7 +193,7 @@
     join.innerHTML = '<form method="dialog"><h2 id="ttgames-lan-join-title">加入房间</h2>' +
         '<label for="ttgames-lan-address">房间码或邀请链接</label>' +
         '<input id="ttgames-lan-address" autocomplete="off" autocapitalize="off" spellcheck="false" ' +
-        'placeholder="输入四位房间码" maxlength="300" required>' +
+        `placeholder="${app ? '首次加入请粘贴房主的完整链接' : '输入四位房间码'}" maxlength="300" required>` +
         '<div><button value="cancel" formnovalidate>取消</button><button value="join">加入房间</button></div></form>';
     document.body.append(join);
     const field = join.querySelector('input');
@@ -148,7 +205,7 @@
     transport.promptJoin = () => {
         join.returnValue = '';
         transport.joinResult = '';
-        field.value = invite;
+        field.value = app ? lastInvite : invite;
         join.showModal();
         field.focus();
     };

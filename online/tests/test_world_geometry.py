@@ -1,10 +1,16 @@
 """Both renderer seats use the host-selected logical geometry, never device pixels."""
 import json
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 import pygame
 from game_core import config
+from game_core.entities import Player
+from game_core.game import Game
+from game_core.render import RenderSurface
 from online.adapters.core_adapter import OnlineGame
 from online.adapters.presentation import Presentation
+from online.client.integrated import LAN
 from online.shared.world import WORLD_SIZES
 
 
@@ -44,6 +50,40 @@ class WorldGeometryTests(unittest.TestCase):
             game.step()
         left, right = (player.rect() for player in game.all_players)
         self.assertEqual((left.left, right.right), (180, 780))
+
+    def test_landscape_client_fits_room_player_art_between_its_own_hud_columns(self):
+        with patch.dict(vars(config)):
+            host = OnlineGame()
+            host.set_input(1, -1, 0, False)
+            host.set_input(2, 1, 0, False)
+            for _ in range(80):
+                host.step()
+            positions = tuple(player.x for player in host.all_players)
+            state = dict(host.snapshot(), match_id='fit-to-hud', mode='campaign')
+            window = pygame.display.set_mode((960, 720))
+            config.update_mobile_view(window.get_size())
+            config.WEB_SAFE_INSETS = (66, 0, 100, 0)
+            game = Game(web=True, mobile_web=True)
+            game.fit_battlefield()
+            left, right = config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT
+            client = LAN(SimpleNamespace(slot=1, error='', send=lambda message: None))
+            offsets = []
+            composite = RenderSurface.composite_onto
+
+            def draw(surface, target, *, offset, blit_flags):
+                offsets.append(offset)
+                composite(surface, target, offset=offset, blit_flags=blit_flags)
+
+            with patch.object(RenderSurface, 'composite_onto', draw):
+                client.battle(game, state, [], False, None, window)
+
+            offset, = offsets
+            drawn = [client.world_target.point((x, 0))[0] + offset[0] for x in positions]
+            radius = Player.sprite_half_width(config.ACTOR_BASE_SCALE)
+            self.assertGreaterEqual(drawn[0] - radius, left)
+            self.assertLessEqual(drawn[1] + radius, right)
+            self.assertEqual(tuple(player.x for player in client.presentation.view.all_players), positions)
+            self.assertEqual(tuple(player.x for player in host.all_players), positions)
 
     def test_orientation_changes_geometry_not_damage_speed_or_hp(self):
         landscape = OnlineGame('hard', orientation='landscape')

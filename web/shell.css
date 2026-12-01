@@ -90,6 +90,26 @@ html, body {
 #infobox[data-ready]:hover { background: var(--menu-surface); }
 #infobox[data-ready]:active { border-color: white; }
 #infobox:focus-visible { outline: 2px solid var(--menu-gold); outline-offset: 4px; }
+#ttgames-exited {
+    padding: 24px 36px;
+    border: 1px solid var(--menu-edge);
+    border-radius: 14px;
+    background: var(--menu-paper);
+    color: var(--menu-gold);
+    text-align: center;
+}
+#ttgames-exited::backdrop { background: #051a1fed; }
+#ttgames-exited p { margin: 0 0 18px; }
+#ttgames-exited button {
+    min-height: 44px;
+    padding: 0 20px;
+    font: inherit;
+    color: var(--menu-ink);
+    border: 1px solid var(--menu-edge);
+    border-radius: 8px;
+    background: var(--menu-surface);
+    cursor: pointer;
+}
 #transfer {
     position: fixed;
     top: calc(50% + 78px);
@@ -196,7 +216,15 @@ html, body {
 #ttgames-fullscreen:active { background: var(--menu-surface); border-color: var(--menu-gold); }
 #ttgames-fullscreen:focus-visible { outline: 2px solid white; outline-offset: 3px; }
 @media (orientation: landscape) {
-    #ttgames-fullscreen { top: calc(var(--safe-top) + 8px); left: calc(var(--game-left) + var(--game-width) * .23); right: auto; transform: translateX(-50%); width: 32px; height: 32px; }
+    #ttgames-fullscreen { width: 32px; height: 32px; }
+    #ttgames-fullscreen:not([data-menu]) {
+        --fullscreen-size: min(32px, calc(var(--game-width) / 30));
+        top: calc(var(--safe-top) + var(--game-width) / 45);
+        right: calc(100vw - var(--safe-right) + var(--game-width) / 200);
+        width: var(--fullscreen-size);
+        height: var(--fullscreen-size);
+        font-size: min(23px, calc(var(--fullscreen-size) * .72));
+    }
 }
 
 #ttgames-fullscreen[data-menu] {

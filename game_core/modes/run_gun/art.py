@@ -12,7 +12,7 @@ from ...visuals import draw_muzzle_flash
 from . import BACKDROPS
 from .controls import portrait_controls
 from .encounter import BOSSES, WARNINGS, zone_bounds
-from .feedback import draw_round, draw_skill
+from .feedback import draw_fire_shield, draw_round, draw_skill
 from .hud import AMBER, DANGER, MINT, draw_hud, panel, text
 from .pose import GUN_ART, armed_pose, gun_offset, hand_position, muzzle_position
 from .radiation import draw_radiation
@@ -254,9 +254,10 @@ def draw_enemies(surface, actor, camera):
     for bx, by, dx, dy, _, strong in world.shots:
         x = bx - camera
         if -28 < x < 988:
-            Draw.line(surface, (220, 86, 66), (x - dx * 3.5, by - dy * 3.5), (x, by), 6 if strong else 4)
-            Draw.circle(surface, (255, 191, 104), (x, by), 6 if strong else 4)
-            Draw.circle(surface, (255, 249, 209), (x, by), 2)
+            radius = 7 if strong else 5
+            Draw.line(surface, (220, 86, 66), (x - dx * 4, by - dy * 4), (x, by), radius)
+            Draw.circle(surface, (255, 191, 104), (x, by), radius)
+            Draw.circle(surface, (255, 249, 209), (x, by), 3)
 
 
 def draw_hero(surface, x, y, tick, character, facing, low, moving, grounded, weapon, cast, shot, aim, boost, alive):
@@ -332,12 +333,17 @@ def draw_scene(actor, target, *, teammates=()):
     draw_enemies(surface, actor, camera)
 
     player = actor.player
+    now = tick * 1000 // 60
     alive = getattr(actor, 'view_alive', actor.state != 'lost')
+    crouching = getattr(actor, 'crouching', False)
     if tick >= actor.safe_until or tick % 8 < 6 or not alive:
         draw_hero(surface, actor.x - camera, actor.y, tick, player.character, actor.facing,
-                  getattr(actor, 'crouching', False), abs(actor.vx) > 5, actor.grounded, player.current_weapon,
-                  player.animation_skill_at, player.last_shot_time, getattr(actor, 'aim', None),
+                  crouching, abs(actor.vx) > 5, actor.grounded, player.current_weapon,
+                  player.animation_skill_at, -1000 if now < actor.radiation.laser_until else player.last_shot_time,
+                  getattr(actor, 'aim', None),
                   player.water_boost_until, alive)
+    if alive and now < player.fire_shield_until and player.fire_shield_hits:
+        draw_fire_shield(surface, actor.x - camera, actor.y, tick, crouching)
     if not alive and getattr(actor, 'view_party', False):
         draw_rescue(surface, actor.x - camera, actor.y, getattr(actor, 'rescue_progress', 0), '待救援')
 
@@ -345,10 +351,14 @@ def draw_scene(actor, target, *, teammates=()):
         x, y = mate['x'] - camera, mate['y']
         if not -70 < x < 1030:
             continue
+        shot = -1000 if now < mate.get('laser_until', 0) else mate.get('shot', -1000)
         draw_hero(surface, x, y, tick, mate.get('character'), mate['facing'], mate['crouching'], mate.get('moving'),
-                  mate.get('grounded', True), mate.get('weapon', 'pistol'), mate.get('cast'), mate.get('shot', -1000),
-                  mate.get('aim'), mate.get('boost', 0), mate['alive'])
+                  mate.get('grounded', True), mate.get('weapon', 'pistol'), mate.get('cast'), shot, mate.get('aim'),
+                  mate.get('boost', 0), mate['alive'])
         if mate['alive']:
+            deadline, hits = mate.get('shield', (0, 0))
+            if now < deadline and hits:
+                draw_fire_shield(surface, x, y, tick, mate['crouching'])
             world_label(surface, x, y - 87, f"P{mate['slot']}", MINT, 37)
         else:
             draw_rescue(surface, x, y, mate.get('rescue', 0), '操作救援' if actor.touch else '按 F 救援')

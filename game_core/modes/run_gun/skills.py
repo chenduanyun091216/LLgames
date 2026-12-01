@@ -1,4 +1,4 @@
-"""Side-view skill casts, collisions and their shared presentation rows."""
+"""Skill slots, projectile physics and hit rules for the evacuation mode."""
 import math
 
 import pygame
@@ -7,34 +7,61 @@ from ... import config
 
 
 CAST_POSE_MS = 165
-CAST_SOUNDS = {'fisher_grenade': 'grenade', 'fire_wall': 'fire_cast', 'fireball': 'fire_cast',
+GRENADE_GRAVITY, GRENADE_FUSE = .22, 84
+ICE_WALL_SPEED, ICE_WALL_RADIUS, ICE_WALL_TICKS = 4.6, 25, 54
+ICE_WALL_ANGLES = tuple(math.radians(angle) for angle in (-34, -17, 0, 17, 34))
+FIRE_SHIELD_DURATION, FIRE_SHIELD_HITS = 3000, 2
+WATER_BOOST_DURATION, WATER_MOVE_MULTIPLIER = 6000, 1.25
+WATER_JUMP_MULTIPLIER = math.sqrt(1.20)
+
+SKILL_VARIANTS = {
+    None: (config.SkillDef('渔夫手雷', 4000, 'U', 'fisher_grenade'),),
+    'fire': (config.SkillDef('火盾', config.CHARACTER_DEFS['fire'].skills[0].cooldown_ms, 'U', 'fire_shield'),
+             config.CHARACTER_DEFS['fire'].skills[1]),
+    'radiation': (config.SkillDef('激光模式', 18000, 'U', 'radiation_laser'),
+                  config.SkillDef('飞镖护盾', 14000, 'I', 'dart_shield')),
+}
+CAST_SOUNDS = {'fisher_grenade': 'grenade', 'fire_shield': 'fire_cast', 'fireball': 'fire_cast',
                'ice_floor': 'ice_cast', 'ice_balls': 'ice_cast', 'water_heal': 'water_cast',
-               'water_boost': 'water_cast', 'lightning': 'lightning', 'magnetic_storm': 'storm'}
-ELEMENT = {'grenade': None, 'fireball': 'fire', 'fire_rocket': 'fire', 'fire_wall': 'fire',
-           'ice_floor': 'ice', 'ice_ball': 'ice', 'magnetic_storm': 'radiation', 'lightning': 'radiation'}
-FLIGHT = {'grenade': 6.2, 'fireball': 8.5, 'fire_rocket': 8, 'ice_ball': 7.2}
-FIELDS = {'fire_wall': (84, 150, 25), 'ice_floor': (69, 112, 21), 'magnetic_storm': (124, 144, 29)}
-LIFETIME = {'water_heal': 42, 'water_boost': 42, 'lightning': 16, 'lightning_link': 16}
+               'water_boost': 'water_cast', 'radiation_laser': 'laser', 'dart_shield': 'dart_cast'}
+ELEMENT = {'grenade': None, 'fireball': 'fire', 'fire_rocket': 'fire', 'ice_floor': 'ice', 'ice_ball': 'ice'}
+FLIGHT = {'grenade': 7.4, 'fireball': 8.5, 'fire_rocket': 8, 'ice_ball': 7.2}
+FANS = {
+    'fireball': (('fireball', -31), ('fire_rocket', -15), ('fireball', 0),
+                 ('fire_rocket', 15), ('fireball', 31)),
+    'ice_balls': tuple(('ice_ball', angle) for angle in (-49, -35, -21, -7, 7, 21, 35, 49)),
+}
+
+
+def skills_for(character):
+    if character in SKILL_VARIANTS:
+        return SKILL_VARIANTS[character]
+    return config.CHARACTER_DEFS[character].skills
 
 
 def cast_skill(actor, action):
-    character = config.CHARACTER_DEFS.get(actor.player.character)
-    if character is not None:
-        skill = character.skills[0 if action == 'skill1' else 1]
-        kind, cooldown = skill.skill_type, skill.cooldown_ms
-    elif action == 'skill1':
-        kind, cooldown = 'fisher_grenade', 4000
-    else:
+    skills = skills_for(actor.player.character)
+    slot = 0 if action == 'skill1' else 1
+    if slot >= len(skills):
         return
-    tick = actor.encounter.clock
+    skill = skills[slot]
+    kind, tick = skill.skill_type, actor.encounter.clock
     if tick < actor.cast_ready.get(kind, 0):
         return
 
-    actor.cast_ready[kind] = tick + math.ceil(cooldown * .06)
+    now = tick * 1000 // 60
+    actor.cast_ready[kind] = tick + math.ceil(skill.cooldown_ms * .06)
     actor.player.animation_skill = kind
-    actor.player.animation_skill_at = tick * 1000 // 60
+    actor.player.animation_skill_at = now
     x, y = actor.x, actor.y - 29
     actor.encounter.effect(CAST_SOUNDS[kind], (x, y))
+    if kind in ('radiation_laser', 'dart_shield'):
+        actor.radiation.cast(kind, now)
+        return
+    if kind == 'fire_shield':
+        actor.player.fire_shield_until = now + FIRE_SHIELD_DURATION
+        actor.player.fire_shield_hits = FIRE_SHIELD_HITS
+        return
     if kind in ('water_heal', 'water_boost'):
         for ally in actor.party:
             if ally.state != 'playing':
@@ -42,44 +69,35 @@ def cast_skill(actor, action):
             if kind == 'water_heal':
                 ally.hp = min(3, ally.hp + 1)
             else:
-                ally.player.apply_fire_speed_buff('water_boost_until', tick * 1000 // 60, 6000)
+                ally.player.apply_fire_speed_buff('water_boost_until', now, WATER_BOOST_DURATION)
             actor.effects.append([kind, ally.x, ally.y - 28, 0, 0, tick])
-    elif kind == 'lightning':
-        cast_lightning(actor, x, y, tick)
-    elif kind in FIELDS:
-        if kind == 'ice_floor':
-            actor.effects.append([kind, x + actor.facing * 30, y, actor.facing * 3.1, 0, tick])
-        else:
-            shift = 88 if kind == 'fire_wall' else 110
-            actor.effects.append([kind, x + actor.facing * shift, y, 0, 0, tick])
+        return
+
+    ax, ay = actor.aim_direction()
+    if kind == 'fisher_grenade':
+        facing = ax or actor.facing
+        dx = FLIGHT['grenade'] * (.75 if ay else 1) * facing
+        dy = -5.9 + ay * 2.0
+        actor.effects.append(['grenade', x + 17 * facing, y, dx, dy, tick])
+    elif kind == 'ice_floor':
+        actor.ice_wall_hits.clear()
+        actor.effects.append([kind, x, y, ax, ay, tick])
     else:
-        patterns = {'fisher_grenade': (('grenade', 0),),
-                    'fireball': (('fireball', -31), ('fire_rocket', -15), ('fireball', 0),
-                                 ('fire_rocket', 15), ('fireball', 31)),
-                    'ice_balls': tuple(('ice_ball', angle) for angle in (-49, -35, -21, -7, 7, 21, 35, 49))}
-        ax, ay = actor.aim_direction()
         bearing = math.atan2(ay, ax)
-        for projectile, angle in patterns[kind]:
+        for projectile, angle in FANS[kind]:
             direction = bearing + math.radians(angle)
             dx = FLIGHT[projectile] * math.cos(direction)
-            dy = FLIGHT[projectile] * math.sin(direction) - (2.5 if projectile == 'grenade' else 0)
+            dy = FLIGHT[projectile] * math.sin(direction)
             actor.effects.append([projectile, x + 2 * dx, y, dx, dy, tick])
 
 
-def cast_lightning(actor, x, y, tick):
-    origin = (x, y)
-    targets = [(kind, enemy, box) for kind, enemy, box in actor.enemy_targets(x, 288)
-               if math.dist(origin, box.center) <= 278]
-    actor.effects.append(['lightning', x, y, 0, 0, tick])
-    for _ in range(min(5, len(targets))):
-        closest = min(targets, key=lambda entry: math.dist(origin, entry[2].center))
-        targets.remove(closest)
-        kind, enemy, box = closest
-        if math.dist(origin, box.center) > 278:
-            break
-        actor.effects.append(['lightning_link', *origin, *box.center, tick])
-        apply_hit(actor, kind, enemy, box.center, 'lightning')
-        origin = box.center
+def ice_wall_blades(effect, age):
+    _, x, y, ax, ay, _ = effect
+    bearing = math.atan2(ay, ax)
+    distance = 22 + age * ICE_WALL_SPEED
+    for angle in ICE_WALL_ANGLES:
+        dx, dy = math.cos(bearing + angle), math.sin(bearing + angle)
+        yield x + distance * dx, y + distance * dy, dx, dy
 
 
 def apply_hit(actor, kind, enemy, point, skill):
@@ -94,9 +112,7 @@ def apply_hit(actor, kind, enemy, point, skill):
             x = enemy[0]
             at, until = world.frozen_crabs.get(x, (world.clock, 0))
             world.frozen_crabs[x] = at, max(until, world.clock + duration)
-    damage = config.SKILL_DAMAGE.get(skill, .8 if skill == 'ice_floor' else 1.25)
-    if skill == 'magnetic_storm':
-        damage = 1.6
+    damage = .8 if skill == 'ice_floor' else config.SKILL_DAMAGE[skill]
     strike = world.damage if kind == 'unit' else actor.damage_crab
     strike(enemy, damage, point, color, element)
 
@@ -110,10 +126,29 @@ def damage_area(actor, skill, point, radius):
         contact = near_point(box, point)
         if math.dist(point, contact) <= radius:
             apply_hit(actor, kind, enemy, contact, skill)
-    if skill in ('grenade', 'fire_rocket', 'fire_wall'):
-        for canister in actor.encounter.canisters:
-            if canister[2] > 0 and math.dist(point, actor.encounter.canister_box(canister).center) <= radius:
-                actor.encounter.damage_canister(canister, 2)
+    for canister in actor.encounter.canisters:
+        if canister[2] > 0 and math.dist(point, actor.encounter.canister_box(canister).center) <= radius:
+            actor.encounter.damage_canister(canister, 2)
+
+
+def advance_ice_wall(actor, effect, age):
+    world = actor.encounter
+    centers = [(x, y) for x, y, _, _ in ice_wall_blades(effect, age)]
+    reach = 22 + age * ICE_WALL_SPEED + ICE_WALL_RADIUS + 88
+    for kind, enemy, box in actor.enemy_targets(effect[1], reach):
+        if id(enemy) in actor.ice_wall_hits:
+            continue
+        for center in centers:
+            contact = near_point(box, center)
+            if math.dist(center, contact) <= ICE_WALL_RADIUS:
+                actor.ice_wall_hits.add(id(enemy))
+                apply_hit(actor, kind, enemy, contact, 'ice_floor')
+                break
+    for shot in world.shots[:]:
+        point = shot[:2]
+        if any(math.dist(point, center) <= ICE_WALL_RADIUS for center in centers):
+            world.shots.remove(shot)
+            world.effect('cover', point, (150, 226, 255), element='ice')
 
 
 def advance_projectile(actor, effect, age):
@@ -121,7 +156,7 @@ def advance_projectile(actor, effect, age):
     origin, end = (x, y), (x + dx, y + dy)
     effect[1:3] = end
     if skill == 'grenade':
-        effect[4] += .15
+        effect[4] += GRENADE_GRAVITY
     targets = []
     for kind, enemy, box in actor.enemy_targets(end[0], 115):
         segment = box.inflate(16, 16).clipline(origin, end)
@@ -133,46 +168,40 @@ def advance_projectile(actor, effect, age):
             targets.append((segment[0], 'cover', None))
     if dy > 0:
         for platform in (*actor.platforms, actor.cargo()):
-            if y <= platform.top <= end[1] and platform.left <= end[0] < platform.right:
-                targets.append(((end[0], platform.top), 'cover', None))
+            if y <= platform.top <= end[1]:
+                hit_x = x + dx * (platform.top - y) / dy
+                if platform.left <= hit_x < platform.right:
+                    targets.append(((hit_x, platform.top), 'cover', None))
 
-    expired = age >= (62 if skill == 'grenade' else 130)
-    if targets or (expired and skill == 'grenade'):
-        point, kind, enemy = min(targets, key=lambda hit: math.dist(origin, hit[0])) if targets else (end, 'cover', None)
+    grenade_finished = skill == 'grenade' and (age >= GRENADE_FUSE or not 0 <= end[0] <= actor.length or
+                                               end[1] > actor.HEIGHT + 22)
+    if targets or grenade_finished:
+        point, kind, enemy = min(targets, key=lambda hit: math.dist(origin, hit[0]), default=(end, 'cover', None))
         if skill in ('grenade', 'fire_rocket'):
             radius = 85 if skill == 'grenade' else 46
-            actor.encounter.effect('evac_blast' if skill == 'grenade' else 'evac_rocket', point,
-                                   (255, 158, 68), heavy=skill == 'grenade', element=ELEMENT[skill])
+            actor.encounter.effect('evac_grenade_blast' if skill == 'grenade' else 'evac_rocket',
+                                   point, (255, 158, 68), heavy=skill == 'grenade', element=ELEMENT[skill])
             damage_area(actor, skill, point, radius)
         elif kind != 'cover':
             apply_hit(actor, kind, enemy, point, skill)
         else:
             actor.encounter.effect('cover', point, (145, 219, 255) if skill == 'ice_ball' else (248, 167, 91))
         return True
-    return expired or not (0 <= end[0] <= actor.length and -48 <= end[1] <= actor.HEIGHT + 38)
+    return skill != 'grenade' and (age >= 130 or not (0 <= end[0] <= actor.length and
+                                                      -48 <= end[1] <= actor.HEIGHT + 38))
 
 
 def advance_effects(actor):
-    world = actor.encounter
     for effect in actor.effects[:]:
-        kind, x, y, dx, _, start = effect
-        age = world.clock - start
+        kind, _, _, _, _, start = effect
+        age = actor.encounter.clock - start
         if kind in FLIGHT:
             expired = advance_projectile(actor, effect, age)
-        elif kind in FIELDS:
-            radius, duration, interval = FIELDS[kind]
-            expired = age >= duration
+        elif kind == 'ice_floor':
+            expired = age >= ICE_WALL_TICKS
             if not expired:
-                effect[1] = x = max(20, min(actor.length - 20, x + dx))
-                if (age - 1) % interval == 0:
-                    damage_area(actor, kind, (x, y), radius)
-                if kind == 'ice_floor':
-                    shield = pygame.Rect(x - radius, y - 36, radius * 2, 62)
-                    for shot in world.shots[:]:
-                        if shield.collidepoint(shot[0], shot[1]):
-                            world.shots.remove(shot)
-                            world.effect('cover', shot[:2], (150, 226, 255), element='ice')
+                advance_ice_wall(actor, effect, age)
         else:
-            expired = age >= LIFETIME[kind]
+            expired = age >= 42
         if expired:
             actor.effects.remove(effect)

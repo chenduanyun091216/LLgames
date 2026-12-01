@@ -7,7 +7,6 @@ from game_core.bosses import whale_scene
 from game_core.background import make_background
 from game_core.sounds import play_sound, start_music, advance_music
 from game_core.game import Game, GameState
-from game_core.menu_dialogs import results_actions
 from game_core.render import RenderSurface
 from game_core.asset_loader import scale_surface_cached
 from game_core.bosses.skills import BossSignature
@@ -83,7 +82,7 @@ class _IntegratedView(_View):
                                 self.hud_fps_rect, align='right')
 
     def draw_local_overlay(self, player):
-        if self.exit_confirmation or self.state in (GameState.PAUSED, GameState.PAID_REVIVE):
+        if self.state in (GameState.PAUSED, GameState.PAID_REVIVE):
             self._draw_pause_overlay(shade=82 if self.state == GameState.PAUSED else 145)
         elif self.state == GameState.SHOP:
             self._draw_shop_overlay()
@@ -127,8 +126,21 @@ class _IntegratedView(_View):
     def _paid_revive(self):
         self.lan.send('revive')
 
+    def _show_infinite_continue(self):
+        super()._show_infinite_continue()
+        self._infinite_continue_sent_at = None
+
     def _continue_infinite(self):
-        self.lan.send('continue')
+        now = pygame.time.get_ticks()
+        # Retry an interrupted request while waiting for the host to show us alive.
+        if self._infinite_continue_sent_at is None or now - self._infinite_continue_sent_at >= 500:
+            self._exit_hold = None
+            self.infinite_continue_end = now
+            self._infinite_continue_sent_at = now
+            self.lan.send('continue')
+
+    def _end_infinite_game(self):
+        self.lan.leave()
 
     def _upgrade_weapon(self, key):
         self.shop_category, self.shop_weapon = 'weapon', key
@@ -154,6 +166,19 @@ class _IntegratedView(_View):
         elif action == 'shop':
             self._open_shop()
 
+    def _leave_from_result(self):
+        if self.match_active:
+            self.lan.request_leave(self.menu_game)
+        else:
+            self.lan.leave()
+
+    def _restart_from_result(self):
+        if self.match_active:
+            self.menu_game.request_exit(lambda: self.lan.send('restart'), title='重新挑战？',
+                                        message='重开会重置全队当前进度。', label='确认重开')
+        else:
+            self.lan.send('restart')
+
     def _handle_click(self, pos):
         if self.state == GameState.PAUSED:
             resume, leave = self._choice_rects()
@@ -161,27 +186,27 @@ class _IntegratedView(_View):
                 self.lan.send('unpause')
                 return
             if leave.collidepoint(pos):
-                self.lan.exit_confirmation = True
+                self.lan.request_leave(self.menu_game)
                 return
-        if self.state in (GameState.INFINITE_CONTINUE, GameState.GAME_OVER, GameState.PAID_REVIVE):
-            if self.state == GameState.INFINITE_CONTINUE:
-                quit_rect = results_actions()[1]
-            elif self.state == GameState.PAID_REVIVE:
-                quit_rect = self._choice_rects()[1]
-            else:
-                retry, quit_rect = self._game_over_choice_rects()
-                if retry.collidepoint(pos):
-                    self.lan.send('restart')
-                    return
+        if self.state == GameState.GAME_OVER:
+            retry, quit_rect = self._game_over_choice_rects()
+            if retry.collidepoint(pos):
+                self._restart_from_result()
+                return
             if quit_rect.collidepoint(pos):
-                self.lan.leave()
+                self._leave_from_result()
                 return
         super()._handle_click(pos)
 
     def handle_local_events(self, events):
         from game_core.game import DESKTOP_HUD_KEYS, DESKTOP_BATTLE_KEYS, DESKTOP_WEAPON_KEYS
+        if self.state == GameState.INFINITE_CONTINUE:
+            self.handle_events(events)
+            return
         active = self.state in (GameState.PLAYING, GameState.BOSS_FIGHT)
         for event in events:
+            if self.menu_game.exit_prompt is not None:
+                break
             pos = None
             if event.type == pygame.FINGERDOWN:
                 pos = self.mobile_controls.event_position(event)
@@ -189,21 +214,19 @@ class _IntegratedView(_View):
                 pos = config.window_to_game(event.pos)
             clicked = event.type == pygame.FINGERDOWN or event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
             key = event.key if event.type == pygame.KEYDOWN else None
-            self.exit_confirmation = self.lan.exit_confirmation
-            if self.exit_confirmation:
-                cancel, confirm = self._choice_rects()
-                if key == pygame.K_RETURN or clicked and pos is not None and confirm.collidepoint(pos):
-                    self.lan.leave()
-                elif key == pygame.K_ESCAPE or clicked and pos is not None and cancel.collidepoint(pos):
-                    self.lan.exit_confirmation = False
-                continue
             if self._handle_gold_shortcut(event):
                 continue
             if key == pygame.K_ESCAPE:
+                if getattr(event, 'repeat', False):
+                    continue
                 if self.state == GameState.SHOP:
                     self._close_shop()
-                else:
-                    self.lan.exit_confirmation = True
+                elif active or self.state == GameState.PAUSED:
+                    self.lan.send('unpause' if self.state == GameState.PAUSED else 'pause')
+                elif self.state == GameState.GAME_OVER:
+                    self._leave_from_result()
+                elif self.state == GameState.VICTORY:
+                    self.lan.leave()
                 continue
             if active:
                 if key in (DESKTOP_HUD_KEYS[0], DESKTOP_HUD_KEYS[-1]):
@@ -223,6 +246,7 @@ class _IntegratedView(_View):
                 elif event.type in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP, pygame.MOUSEMOTION) and not getattr(event, 'touch', False):
                     action = self.mobile_controls.handle_mouse(event, self)
                 else:
+                    key = self._battle_input_key(key)
                     action = next((name for name, binding in DESKTOP_BATTLE_KEYS.items() if key == binding), None)
                     if action is None:
                         for name in ('skill1', 'skill2', 'laser', 'dart'):
@@ -250,14 +274,18 @@ class _IntegratedView(_View):
             elif key is not None:
                 if self.state == GameState.SHOP and key == pygame.K_0:
                     self._buy_or_equip_shop_item('character', 'fisher')
-                elif self.state == GameState.PAUSED and key in (pygame.K_RETURN, DESKTOP_BATTLE_KEYS['pause']):
-                    self.lan.send('unpause')
-                elif self.state in (GameState.GAME_OVER, GameState.INFINITE_CONTINUE, GameState.PAID_REVIVE) and key == pygame.K_n:
-                    self.lan.leave()
+                elif self.state == GameState.PAUSED and not getattr(event, 'repeat', False):
+                    if key in (pygame.K_RETURN, pygame.K_KP_ENTER, DESKTOP_BATTLE_KEYS['pause']):
+                        self.lan.send('unpause')
+                    elif key == pygame.K_n:
+                        self.lan.request_leave(self.menu_game)
+                elif self.state == GameState.GAME_OVER and key == pygame.K_n and not getattr(event, 'repeat', False):
+                    self._leave_from_result()
                 elif self.state == GameState.VICTORY and key in (pygame.K_RETURN, pygame.K_n):
                     self.lan.leave()
                 elif self.state == GameState.GAME_OVER and key in (pygame.K_RETURN, pygame.K_SPACE):
-                    self.lan.send('restart')
+                    if not getattr(event, 'repeat', False):
+                        self._restart_from_result()
                 else:
                     self._handle_keydown(event)
 
@@ -463,11 +491,11 @@ class Presentation:
             previous_background = self.view.bg_transition_prev
             self.view.bg_transition_prev = None
             local_state = self.view.state
-            exit_confirmation = self.view.exit_confirmation
+            exit_prompt = self.view.exit_prompt
             was_desktop = self.view.desktop_controls
             try:
                 self.view.state = self.scene_state
-                self.view.exit_confirmation = False
+                self.view.exit_prompt = None
                 self.view.desktop_controls = False
                 if clear:
                     (target.surface if target is not None else self.surface).fill((0, 0, 0, 0))
@@ -476,7 +504,7 @@ class Presentation:
                 controls.draw = draw
                 self.view.world_scrims = None
                 self.view.state = local_state
-                self.view.exit_confirmation = exit_confirmation
+                self.view.exit_prompt = exit_prompt
                 if self.time_ms < self.view.bg_transition_until:
                     self.view.bg_transition_prev = previous_background
                 self.view.desktop_controls = was_desktop

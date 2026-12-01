@@ -1,6 +1,6 @@
 """Shared title screen, campaign picker and shop presentation for PC and Web."""
 from functools import lru_cache
-from math import cos, tau
+from math import ceil, cos, tau
 from textwrap import wrap
 
 import pygame
@@ -14,7 +14,7 @@ from .render import Draw, RenderSurface, trim_transparent
 
 
 ENTRANCE_SHORTCUTS = {'single': pygame.K_1, 'create': pygame.K_2, 'join': pygame.K_3,
-                      'keys': pygame.K_k, 'modes': pygame.K_4}
+                      'keys': pygame.K_k, 'modes': pygame.K_4, 'quit': pygame.K_ESCAPE}
 
 
 def room_shortcuts(count):
@@ -158,18 +158,26 @@ def home_rects():
     width = (actions.w - gap * (columns - 1)) // columns
     height = (actions.h - gap * (rows - 1)) // rows
     left = actions.centerx - (width * columns + gap * (columns - 1)) // 2
-    return {
+    rects = {
         key: pygame.Rect(left + index % columns * (width + gap),
                          actions.y + index // columns * (height + gap), width, height)
         for index, (key, _, _) in enumerate(HOME_ACTIONS)
     }
+    return _add_home_footer(rects, rects['keys'], gap)
 
 
 _HOME_TITLE = '海洋生物入侵'
 _HOME_GOLD = GOLD
 _HOME_BRASS = BRASS
 _ENTRANCE_LABELS = {'single': '单机游戏', 'create': '创建房间', 'join': '加入房间',
-                    'modes': RUN_GUN_TITLE, 'keys': '按键设置'}
+                    'modes': RUN_GUN_TITLE, 'keys': '按键设置', 'quit': '退出游戏'}
+
+
+def _add_home_footer(rects, row, gap):
+    width = (row.w - gap) // 2
+    rects['keys'] = pygame.Rect(row.x, row.y, width, row.h)
+    rects['quit'] = pygame.Rect(row.x + width + gap, row.y, row.w - width - gap, row.h)
+    return rects
 
 
 def _entrance_frame(size=None):
@@ -182,71 +190,66 @@ def _entrance_frame(size=None):
     return screen
 
 
-def entrance_rects():
+def _home_web_rect(frame, entry_qr):
+    landscape = frame.w >= frame.h
+    right = min(frame.right, config.SCREEN_WIDTH - config.WEB_SAFE_INSETS[2])
+    bottom = config.SCREEN_HEIGHT - config.WEB_SAFE_INSETS[3]
+    width, height = 200, 44
+    if entry_qr:
+        scale = config.VIEW_SIZE[0] / config.SCREEN_WIDTH
+        # Keep at least two rendered pixels per QR module on small windows.
+        code_size = max(60 if landscape else 76, ceil(2 * entry_qr.index('\n') / scale))
+        width, height = code_size + 140, code_size + 12
+    width = min(width, frame.w // 2 if landscape else frame.w - 32)
+    rect = pygame.Rect(0, 0, width, height)
+    rect.bottom = bottom - 10
+    if landscape:
+        # The water below the crew lies between the left ledge and the right crab.
+        rect.right = min(frame.left + frame.w * 77 // 100, right - 12)
+    else:
+        rect.centerx = frame.centerx
+    return rect
+
+
+def entrance_rects(*, can_create=True, show_web=False, entry_qr=''):
     frame = _entrance_frame()
+    web_rect = _home_web_rect(frame, entry_qr) if show_web else None
+    entries = ('single', 'create', 'join', 'modes') if can_create else ('single', 'join', 'modes')
     if frame.w >= frame.h:
         left = frame.x + round(frame.w * .041)
         rects = {key: pygame.Rect(left, frame.y + round(frame.h * y),
                                   round(frame.w * .219), round(frame.h * .083))
-                 for key, y in zip(('single', 'create', 'join', 'modes'), (.296, .410, .521, .631))}
-        rects['keys'] = pygame.Rect(left, frame.y + round(frame.h * .86),
-                                    round(frame.w * .133), round(frame.h * .075))
-        return rects
-    width = (frame.w - 42) // 2
-    height = max(44, round(width * .214))
-    top = max(frame.h * 64 // 100, frame.h - 3 * height - 86)
-    top = min(top, frame.h - 3 * height - 64)
-    rects = {key: pygame.Rect(16 + (i % 2) * (width + 10), top + (i // 2) * (height + 8),
-                              width, height) for i, key in enumerate(('single', 'create', 'join', 'modes'))}
-    rects['keys'] = pygame.Rect(frame.centerx - 72, top + 2 * (height + 8), 144, height)
+                 for key, y in zip(entries, (.296, .410, .521, .631))}
+        height = round(frame.h * .075)
+        top = min(frame.y + round(frame.h * .86), config.SCREEN_HEIGHT - 54 - height)
+        footer = pygame.Rect(left, top, rects['single'].w, height)
+        _add_home_footer(rects, footer, 8)
+    else:
+        width = (frame.w - 42) // 2
+        height = max(44, round(width * .214))
+        top = max(frame.h * 64 // 100, frame.h - 3 * height - 86)
+        top = min(top, frame.h - 3 * height - 64)
+        if web_rect is not None:
+            top = min(top, web_rect.top - 3 * height - 28)
+        rects = {key: pygame.Rect(16 + (i % 2) * (width + 10), top + (i // 2) * (height + 8),
+                                  width, height) for i, key in enumerate(entries)}
+        footer = pygame.Rect(rects['single'].left, top + 2 * (height + 8), width * 2 + 10, height)
+        _add_home_footer(rects, footer, 10)
+    if web_rect is not None:
+        rects['web'] = web_rect
     return rects
-
-
-def home_link_rects(count):
-    w, h = config.SCREEN_WIDTH, config.SCREEN_HEIGHT
-    width = min(252, (w - 32 - (count - 1) * 8) // count)
-    left = (w - count * width - (count - 1) * 8) // 2
-    return [pygame.Rect(left + i * (width + 8), h - 46, width, 20) for i in range(count)]
-
-
-def _ocean_edges(scene, vertical):
-    # These outer bands contain only water and reef, beyond the painted controls.
-    w, h = scene.get_size()
-    if vertical:
-        depth = max(1, round(h * 0.055))
-        bands = ((0, 0, w, depth), (0, h - depth, w, depth))
-    else:
-        depth = max(1, round(w * 0.024))
-        bands = ((0, 0, depth, h), (w - depth, 0, depth, h))
-    return tuple(scene.subsurface(rect) for rect in bands)
-
-
-def _extend_ocean(target, scene, frame, screen):
-    vertical = frame.h < screen.h
-    start, end = _ocean_edges(scene, vertical)
-    if vertical:
-        depth = max(1, round(frame.h * start.get_height() / scene.get_height()))
-        near = pygame.Rect(0, 0, screen.w, frame.top + depth)
-        far = pygame.Rect(0, frame.bottom - depth, screen.w, screen.bottom - frame.bottom + depth)
-    else:
-        depth = max(1, round(frame.w * start.get_width() / scene.get_width()))
-        near = pygame.Rect(0, 0, frame.left + depth, screen.h)
-        far = pygame.Rect(frame.right - depth, 0, screen.right - frame.right + depth, screen.h)
-    target.blit(pygame.transform.smoothscale(start, near.size), near.topleft)
-    target.blit(pygame.transform.smoothscale(end, far.size), far.topleft)
 
 
 @lru_cache(maxsize=1)
 def _entrance_backdrop(scene, size):
-    screen = pygame.Rect((0, 0), size)
-    frame = _entrance_frame(size)
-    art = scene if scene.get_size() == frame.size else pygame.transform.smoothscale(scene, frame.size)
-    if frame == screen:
-        return art
-    canvas = pygame.Surface(size).convert(scene)
-    canvas.blit(art, frame.topleft)
-    _extend_ocean(canvas, scene, frame, screen)
-    return canvas
+    if scene.get_size() == size:
+        return scene
+    width, height = scene.get_size()
+    crop = scene.get_rect()
+    crop.w = min(width, max(1, round(height * size[0] / size[1])))
+    crop.h = min(height, max(1, round(width * size[1] / size[0])))
+    crop.center = scene.get_rect().center
+    return pygame.transform.smoothscale(scene.subsurface(crop), size)
 
 
 @lru_cache(maxsize=4)
@@ -275,7 +278,7 @@ def _draw_entrance_scene(*, title_visible=True):
     target = config.SCR
     rendered = isinstance(target, RenderSurface)
     size = config.VIEW_SIZE if rendered else target.get_size()
-    scene = home_art(size[0] < size[1])
+    scene = home_art(False, wide=True) if size[0] >= 2 * size[1] else home_art(size[0] < size[1])
     if scene is None:
         if rendered:
             target.surface.fill((3, 24, 30), (target.offset, size))
@@ -333,38 +336,80 @@ def _draw_entrance_button(game, key, rect):
     fill = (14, 68, 64) if hover else (7, 41, 43)
     game._draw_panel(*rect, accent=accent, fill=fill, r=min(11, rect.h // 4), alpha=249)
     label = rect.inflate(-18, -4)
-    if key != 'keys':
+    compact = key in ('keys', 'quit')
+    if not compact:
         _draw_entrance_icon(key, pygame.Rect(label.x, label.y, 26, label.h))
         label.x += 34
         label.w -= 34
     if not game.mobile_web:
-        cap = pygame.Rect(label.right - 19, label.y, 19, label.h)
-        hint = pygame.key.name(ENTRANCE_SHORTCUTS[key]).upper()
+        cap_width = 27 if key == 'quit' else 19
+        cap = pygame.Rect(label.right - cap_width, label.y, cap_width, label.h)
+        hint = 'Esc' if key == 'quit' else pygame.key.name(ENTRANCE_SHORTCUTS[key]).upper()
         _text(game, hint, cap, font=game.font_tiny, color=(211, 201, 173), align='center')
-        label.w -= 25
-    font = game.font_small if key == 'keys' else game.font_med
+        label.w -= cap_width + 6
+    font = game.font_small if compact else game.font_med
     _text(game, _ENTRANCE_LABELS[key], label, font=font, color=_HOME_GOLD,
-          align='center' if key == 'keys' else 'left')
+          align='center' if compact else 'left')
 
 
-def _draw_entrances(game, detail, links):
+@lru_cache(maxsize=8)
+def _entry_qr_surface(modules, available):
+    rows = modules.splitlines()
+    # Integer scaling keeps every module and the quiet zone sharp.
+    step = max(1, available // len(rows))
+    image = pygame.Surface((len(rows) * step, len(rows) * step))
+    image.fill('white')
+    for y, row in enumerate(rows):
+        for x, value in enumerate(row):
+            if value == '1':
+                pygame.draw.rect(image, 'black', (x * step, y * step, step, step))
+    return image
+
+
+def _draw_web_entry(game, rect, url, modules):
+    hovered = rect.collidepoint(game.cursor_pos)
+    fill = (14, 68, 64) if hovered else (7, 41, 43)
+    accent = _HOME_GOLD if hovered else _HOME_BRASS
+    game._draw_panel(*rect, accent=accent, fill=fill, r=8, alpha=222 if hovered else 154)
+    text = rect.inflate(-12, -8)
+    if modules:
+        target = config.SCR
+        size = rect.h - 12
+        landscape = config.SCREEN_WIDTH >= config.SCREEN_HEIGHT
+        code_left = text.right - size if landscape else text.left
+        box = pygame.Rect(code_left, rect.top + 6, size, size)
+        if not landscape:
+            text.x += size + 8
+        text.w -= size + 8
+        rendered = isinstance(target, RenderSurface)
+        if rendered:
+            box = pygame.Rect(target.rect(box))
+        code = _entry_qr_surface(modules, box.w)
+        (target.blit_pixels if rendered else target.blit)(code, code.get_rect(center=box.center).topleft)
+    title = pygame.Rect(text.left, text.centery - 17, text.w, 19)
+    align = 'left' if modules else 'center'
+    _text(game, '手机游戏入口', title, font=game.font_tiny, color=_HOME_GOLD, align=align)
+    line = pygame.Rect(title.x, title.bottom + 2, title.w, 15)
+    _text(game, url, line, font=game.font_home_hint, color=INK, align=align)
+
+
+def _draw_entrances(game, detail, entry_url, entry_qr, can_create):
     _draw_entrance_scene()
-    for key, rect in entrance_rects().items():
-        _draw_entrance_button(game, key, rect)
-    link_rects = home_link_rects(len(links)) if links else ()
-    for (label, url), rect in zip(links, link_rects):
-        hovered = rect.collidepoint(game.cursor_pos)
-        fill = (216, 247, 242) if hovered else (191, 226, 224)
-        game._draw_panel(*rect, accent=(221, 248, 245), fill=fill, r=rect.h // 2,
-                         alpha=246 if hovered else 222)
-        _text(game, f'{label}  {url}', rect.inflate(-16, -2), font=game.font_home_hint,
-              color=(18, 57, 66), align='center')
+    rects = entrance_rects(can_create=can_create, show_web=bool(entry_url), entry_qr=entry_qr)
+    for key, rect in rects.items():
+        if key == 'web':
+            _draw_web_entry(game, rect, entry_url, entry_qr)
+        else:
+            _draw_entrance_button(game, key, rect)
     if detail:
         row = pygame.Rect(12, config.SCREEN_HEIGHT - 24, config.SCREEN_WIDTH - 24, 20)
         top = row.top
         width = min(row.w, game.font_home_hint.size(detail)[0] + 22)
         rect = pygame.Rect(0, top, width, 20)
         rect.centerx = row.centerx
+        if 'web' in rects and rect.colliderect(rects['web']):
+            rect.bottom = (rects['single'].top if config.SCREEN_WIDTH < config.SCREEN_HEIGHT
+                           else rects['web'].top) - 6
         game._draw_panel(*rect, accent=(244, 231, 202), fill=(226, 211, 179),
                          r=rect.h // 2, alpha=224)
         _text(game, detail, rect.inflate(-16, -2), font=game.font_home_hint,
@@ -413,9 +458,9 @@ def draw_home_art(game):
         _art(animation.frame(f'{key}_run', step) or animation.frame(f'{key}_back', 0), rect)
 
 
-def draw_home(game, *, entrances=False, detail='', links=()):
+def draw_home(game, *, entrances=False, detail='', entry_url='', entry_qr='', can_create=True):
     if entrances:
-        _draw_entrances(game, detail, links)
+        _draw_entrances(game, detail, entry_url, entry_qr, can_create)
         return
     draw_home_art(game)
     rects = home_rects()
@@ -424,6 +469,7 @@ def draw_home(game, *, entrances=False, detail='', links=()):
         _panel(game, actions, fill=PAPER, radius=12)
     for key, label, shortcut in HOME_ACTIONS:
         _button(game, rects[key], label, primary=key == 'easy', hint=pygame.key.name(shortcut).upper())
+    _button(game, rects['quit'], '退出游戏', hint='Esc')
 
 def _room_panel_rect():
     frame = _entrance_frame()
@@ -457,7 +503,7 @@ def draw_room(game, rows, rects, status, invite):
     game._draw_panel(*panel, accent=rim, fill=(4, 29, 33), r=12, alpha=255)
     heading = pygame.Rect(panel.left + 14, panel.top + 11, panel.w - 28, 37)
     _text(game, '联机房间', heading, font=game.font_med, color=gold)
-    code = invite.rsplit('?room=', 1)[-1]
+    code = invite.rsplit('?room=', 1)[-1].split('&', 1)[0]
     if len(code) == 4 and code.isascii() and code.isdigit():
         _text(game, f'房间码  {code}', heading, font=game.font_tiny, color=gold, align='right')
     Draw.line(config.SCR, rim, heading.bottomleft, heading.bottomright)
@@ -473,13 +519,18 @@ def draw_room(game, rows, rects, status, invite):
     for line in lines:
         _text(game, line, text_row, font=game.font_tiny)
         text_row.y += line_height
+    copy_rect = None
     if show_invite:
-        _text(game, invite, text_row, font=game.font_home_hint, color=gold)
+        copy_rect = pygame.Rect(text_row.right - 53, text_row.y, 53, text_row.h)
+        link_rect = pygame.Rect(text_row.x, text_row.y, text_row.w - 59, text_row.h)
+        _text(game, invite, link_rect, font=game.font_home_hint, color=gold)
+        _button(game, copy_rect, '复制', font=game.font_tiny)
 
     for (label, action), rect, key in zip(rows, rects, room_shortcuts(len(rows))):
         hint = ('Esc' if key == pygame.K_ESCAPE else pygame.key.name(key)) if game.desktop_controls else ''
         _button(game, rect, label, primary=label == '开始对局', style='disabled' if action is None else None,
                 hint=hint, font=game.font_tiny)
+    return copy_rect
 
 
 def campaign_rects(game):

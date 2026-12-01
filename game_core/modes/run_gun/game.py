@@ -4,17 +4,17 @@ import math
 import pygame
 
 from ... import config
-from ...entities import Player
+from ...entities import Bullet, Player
 from .art import draw_scene
-from .controls import (AIM_LOCK, INTERACT, JUMP, KEYPAD_AIM, LOCK, SHOOT, SPACE, USE,
+from .controls import (AIM_LOCK, INTERACT, JUMP, KEYPAD_AIM, LOCK, SHOOT, SKILLS, USE,
                        bindings_for, command_for, portrait_controls)
 from .encounter import Encounter
 from .feedback import CombatFeedback
 from .menu import overlay_layout, picker_layout
 from .mission import Evacuation
 from .pose import GUN_ART, armed_pose, hand_position, muzzle_position
-from .radiation import RADIATION_ACTIONS, RadiationSkills
-from .skills import CAST_POSE_MS, advance_effects, cast_skill
+from .radiation import RadiationSkills
+from .skills import CAST_POSE_MS, WATER_JUMP_MULTIPLIER, WATER_MOVE_MULTIPLIER, advance_effects, cast_skill
 from .stage import CRABS, STAGES as STAGE_SPECS, stage_layout
 
 
@@ -22,6 +22,9 @@ class RunGun:
     WIDTH, HEIGHT = 960, 540
     SHOT_RANGE = {'pistol': WIDTH * 2, 'rifle': 1620, 'shotgun': 610, 'sniper': 2400}
     SHOT_SPEED_SCALE = 1.6
+    MISSILE_COLOR = (113, 197, 255)
+    MISSILE_SPEED = 11.2
+    SUBMISSILE_SPREAD = (-48, 0, 48)
     STAGES = STAGE_SPECS
 
     def __init__(self, stage=0, *, practice=False, player=None, touch=False, controls=None, auto_fire=None):
@@ -34,6 +37,7 @@ class RunGun:
         self.player.last_shot_time = -1000
         self.cast_ready = {}
         self.effects = []
+        self.ice_wall_hits = set()
         self.party=(self,)
         self.stage = stage
         self.practice = practice
@@ -64,7 +68,8 @@ class RunGun:
         self.held_keys = {
             'left': (self.bindings['left'], pygame.K_LEFT), 'right': (self.bindings['right'], pygame.K_RIGHT),
             'up': (self.bindings['up'], pygame.K_UP), 'down': (self.bindings['down'], pygame.K_DOWN),
-            'shoot': (self.bindings['shoot'],), 'jump': (SPACE,), 'use': (INTERACT,), 'lock': AIM_LOCK,
+            'shoot': (self.bindings['shoot'],), 'jump': (self.bindings['jump'],),
+            'use': (INTERACT,), 'lock': AIM_LOCK,
         }
         self.bullets = []
         self.crabs = [[x, 2] for x in CRABS[stage]]
@@ -117,18 +122,13 @@ class RunGun:
         buttons = tall if portrait else landscape
         if self.player.character is None:
             del buttons['skill2']
-        if self.player.character == 'radiation':
-            if portrait:
-                buttons.update(laser=pygame.Rect(18, 885, 153, 74), dart=pygame.Rect(185, 885, 153, 74))
-            else:
-                buttons.update(laser=pygame.Rect(308, 411, 84, 49), dart=pygame.Rect(401, 411, 84, 49))
         return buttons
 
     def start_stage(self, stage, *, practice=False):
         self.__init__(stage, practice=practice, player=self.player, touch=self.touch,
                       controls=self.controls, auto_fire=self.auto_fire)
 
-    def frame(self, events, elapsed, suspended, font, target=None):
+    def frame(self, events, elapsed, suspended, font, target=None, *, request_exit=None):
         canvas = config.SCR
         bounds = self.surface.get_rect().fit(canvas.get_rect())
         bounds.center = canvas.get_rect().center
@@ -139,8 +139,17 @@ class RunGun:
                     self.state = 'paused'
             if event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
-                    return False
-                action, key = command_for(self.bindings, event.key, getattr(event, 'mod', 0))
+                    if getattr(event, 'repeat', False):
+                        continue
+                    if self.state == 'select':
+                        return False
+                    if self.state in ('lost', 'won'):
+                        self.choose_stage()
+                    else:
+                        self.state = 'playing' if self.state == 'paused' else 'paused'
+                        self.reset_input()
+                    continue
+                action, key = command_for(self.bindings, event.key)
                 fresh = not getattr(event, 'repeat', False) and event.key not in self.keys
                 if self.state == 'select':
                     if event.key in (*self.held_keys['up'], *self.held_keys['down']):
@@ -153,6 +162,9 @@ class RunGun:
                     elif fresh and action in ('hero', 'weapon', 'weapon_prev', 'weapon_next'):
                         self.command(action, key)
                     continue
+                if fresh and self.state == 'paused' and event.key == pygame.K_n and request_exit is not None:
+                    request_exit()
+                    break
                 if fresh and (action == 'pause' or event.key in (pygame.K_RETURN, pygame.K_KP_ENTER)):
                     if self.state in ('lost', 'won'):
                         self.choose_stage()
@@ -161,8 +173,7 @@ class RunGun:
                     self.reset_input()
                 elif self.state == 'playing' and fresh and not suspended:
                     self.command(action, key)
-                if event.key != SPACE or action == 'jump':
-                    self.keys.add(event.key)
+                self.keys.add(event.key)
             elif event.type == pygame.KEYUP:
                 self.keys.discard(event.key)
             elif event.type in (pygame.FINGERDOWN, pygame.MOUSEBUTTONDOWN):
@@ -199,7 +210,9 @@ class RunGun:
                             self.choose_stage()
                     elif self.state == 'paused':
                         if left.collidepoint(pos):
-                            return False
+                            if request_exit is not None:
+                                request_exit()
+                            break
                         if right.collidepoint(pos):
                             self.state = 'playing'
                     continue
@@ -297,6 +310,9 @@ class RunGun:
         if not cooperative:
             self.encounter.advance((self,))
         self.tick = self.encounter.clock
+        now = self.tick * 1000 // 60
+        boosted = now < self.player.water_boost_until
+        jump_multiplier = WATER_JUMP_MULTIPLIER if boosted else 1.
         cargo = self.cargo()
         if self.support == len(self.platforms):
             self.x += cargo.x - previous_cargo.x
@@ -306,7 +322,8 @@ class RunGun:
         duck = down and not dx
         if dx:
             self.facing = dx
-        target = dx * (0 if self.pressed('lock') else 245)
+        speed = 245 * WATER_MOVE_MULTIPLIER if boosted else 245
+        target = dx * (0 if self.pressed('lock') else speed)
         self.vx += max(-30, min(30, target-self.vx))
         old_x=self.x
         self.x = max(14, min(self.length-14, self.x+self.vx/60))
@@ -324,13 +341,13 @@ class RunGun:
                     p.top > self.y + 12 and p.left <= self.x < p.right for p in self.platforms):
                 self.ignore_platform = self.support
             else:
-                self.vy = -590
+                self.vy = -590 * jump_multiplier
                 self.ignore_platform = None
             self.jump_buffer = self.coyote = 0
             self.grounded = False
         old_y = self.y
         if not self.pressed('jump'):
-            self.vy = max(-310, self.vy)
+            self.vy = max(-310 * jump_multiplier, self.vy)
         self.vy += 1550/60
         self.y += self.vy/60
         ladder=next(((x,y,h) for kind,x,y,w,h in self.props if kind=='ladder'
@@ -371,54 +388,48 @@ class RunGun:
         self.jump_buffer = max(0, self.jump_buffer-1)
         self.coyote = max(0, self.coyote-1)
         self.crouching = duck and self.grounded
-        now = self.tick * 1000 // 60
         self.aim = aim_x, aim_y = self.aim_direction()
         if aim_x:
             self.facing = aim_x
         cast = self.player.animation_skill_at
         casting = cast is not None and now - cast < CAST_POSE_MS
-        if self.shooting() and not casting and self.player.can_shoot(now):
-            bearing = math.degrees(math.atan2(aim_x, -aim_y))
+        laser_mode = now < self.radiation.laser_until
+        laser_muzzle = None
+        if self.shooting() and not casting and (laser_mode or self.player.can_shoot(now)):
             pose = armed_pose(self.tick, self.crouching, abs(self.vx) > 5, self.grounded)
             feet = self.y - (1 if pose == 'run' else 0)
             hand = hand_position(self.x, feet, self.player.character, pose, self.facing)
             gun = GUN_ART[self.player.current_weapon]
             muzzle = muzzle_position(hand, gun, self.aim, self.facing)
-            self.encounter.effect(f'shoot_{self.player.current_weapon}', muzzle)
-            for shot in self.player.shoot(now):
-                shot.angle += bearing
-                shot.x, shot.y = muzzle
-                shot.speed *= self.SHOT_SPEED_SCALE
-                shot.damage = config.CAMPAIGN_BULLET_DAMAGE[shot.weapon_name]
-                shot.spawn_time = now
-                shot.max_lifetime = math.ceil(self.SHOT_RANGE[shot.weapon_name] * 1000 / (60 * shot.speed))
-                self.bullets.append(shot)
+            if laser_mode:
+                laser_muzzle = muzzle
+            else:
+                bearing = math.degrees(math.atan2(aim_x, -aim_y))
+                self.encounter.effect(f'shoot_{self.player.current_weapon}', muzzle)
+                if self.player.current_weapon == 'sniper':
+                    self.player.sniper_shots = (self.player.sniper_shots + 1) % config.SNIPER_MISSILE_INTERVAL
+                for shot in self.player.shoot(now):
+                    shot.angle += bearing
+                    shot.x, shot.y = muzzle
+                    shot.speed *= self.SHOT_SPEED_SCALE
+                    shot.damage = config.CAMPAIGN_BULLET_DAMAGE[shot.weapon_name]
+                    if shot.weapon_name == 'sniper' and self.player.sniper_shots == 0:
+                        shot.sniper_missile = True
+                        shot.speed, shot.radius, shot.color = self.MISSILE_SPEED, 12, self.MISSILE_COLOR
+                        shot.damage = config.SNIPER_MISSILE_DAMAGE[0]
+                    shot.spawn_time = now
+                    shot.max_lifetime = math.ceil(self.SHOT_RANGE[shot.weapon_name] * 1000 / (60 * shot.speed))
+                    self.bullets.append(shot)
         advance_effects(self)
         self.advance_bullets(now)
-        self.radiation.step()
+        self.radiation.step(now, laser_muzzle)
         height = 26 if self.crouching else 54
         body = pygame.Rect(self.x - 14, self.y - height, 28, height)
         fallen = self.y > 590
         if fallen or (self.tick >= self.safe_until and (self.encounter.strikes(body) or any(
                 hp and origin not in self.encounter.frozen_crabs and abs(origin - self.x) < 80 and
                 self.crab_rect(origin).colliderect(body) for origin, hp in self.crabs))):
-            self.hp -= 1
-            self.encounter.effect('player_hit', body.center, (255, 100, 55))
-            self.safe_until = self.tick+72
-            if fallen:
-                self.x,self.y = self.checkpoint
-                self.vx=self.vy=0
-                self.ignore_platform=None
-            if self.hp <= 0:
-                if cooperative:
-                    self.state = 'down'
-                    self.clear_attacks()
-                elif self.retries:
-                    self.retries -= 1
-                    self.restore_checkpoint()
-                    self.mission.reset_defense(self.encounter)
-                else:
-                    self.state='lost'
+            self.take_hit(body.center, now, fallen=fallen, cooperative=cooperative)
         if self.grounded and self.marker_index<len(self.markers) and self.x>=self.markers[self.marker_index]:
             self.checkpoint = (self.x,self.y)
             self.marker_index += 1
@@ -428,6 +439,29 @@ class RunGun:
             self.mission.advance(self.encounter, (self,))
             if self.mission.ready(self.encounter) and self.in_evacuation_zone():
                 self.stage_cleared()
+
+    def take_hit(self, point, now, *, fallen, cooperative):
+        if not fallen and self.player.block_with_fire_shield(1, now):
+            self.safe_until = self.tick + 24
+            self.encounter.effect('evac_fire_block', point, (255, 167, 73), element='fire')
+            return
+        self.hp -= 1
+        self.encounter.effect('player_hit', point, (255, 100, 55))
+        self.safe_until = self.tick + 72
+        if fallen:
+            self.x, self.y = self.checkpoint
+            self.vx = self.vy = 0
+            self.ignore_platform = None
+        if self.hp <= 0:
+            if cooperative:
+                self.state = 'down'
+                self.clear_attacks()
+            elif self.retries:
+                self.retries -= 1
+                self.restore_checkpoint()
+                self.mission.reset_defense(self.encounter)
+            else:
+                self.state = 'lost'
 
     def in_evacuation_zone(self):
         return self.x >= self.EXIT and self.grounded and abs(self.y - 400) <= 20
@@ -445,7 +479,9 @@ class RunGun:
     def clear_attacks(self):
         self.bullets.clear()
         self.effects.clear()
-        self.radiation.laser = self.radiation.darts = None
+        self.ice_wall_hits.clear()
+        self.player.fire_shield_until = self.player.fire_shield_hits = 0
+        self.radiation.clear()
 
     def restore_checkpoint(self):
         self.x, self.y = self.checkpoint
@@ -458,22 +494,47 @@ class RunGun:
 
     def advance_bullets(self, now):
         for bullet in self.bullets[:]:
+            missile = getattr(bullet, 'sniper_missile', False)
+            if missile or (getattr(bullet, 'sniper_submissile', False) and now >= bullet.guide_at):
+                self.guide_missile(bullet)
             start = bullet.x, bullet.y
             bullet.update()
             end = bullet.x, bullet.y
-            hit = self.bullet_hit(start, end, bullet)
+            impact = self.bullet_hit(start, end, bullet)
             radius = bullet.radius
-            if (hit or now - bullet.spawn_time >= bullet.max_lifetime or
-                    not (-radius < bullet.x < self.length + radius and -radius < bullet.y < self.HEIGHT + radius)):
+            outside = not (-radius < bullet.x < self.length + radius and -radius < bullet.y < self.HEIGHT + radius)
+            if impact is not None or now - bullet.spawn_time >= bullet.max_lifetime or outside:
                 self.bullets.remove(bullet)
+                if missile:
+                    self.split_missile(bullet, now, impact if impact is not None else start if outside else end)
 
-    def bullet_targets(self, x):
+    def guide_missile(self, bullet):
+        targets = (box for _, _, box in self.enemy_targets(bullet.x, 520))
+        target = min(targets, key=lambda box: math.dist(box.center, (bullet.x, bullet.y)), default=None)
+        if target is not None:
+            desired = math.degrees(math.atan2(target.centerx - bullet.x, bullet.y - target.centery))
+            turn = (desired - bullet.angle + 180) % 360 - 180
+            bullet.angle += max(-7, min(7, turn))
+
+    def split_missile(self, missile, now, point):
+        self.encounter.effect('evac_blast', point, self.MISSILE_COLOR, heavy=True)
+        # Fan away from the impact first so the children can clear the target or wall.
+        for offset in self.SUBMISSILE_SPREAD:
+            child = Bullet(*point, config.WEAPON_DEFS['sniper'], 'sniper', missile.character,
+                           angle=missile.angle + 180 + offset)
+            child.sniper_submissile = True
+            child.color, child.radius, child.speed = self.MISSILE_COLOR, 6, self.MISSILE_SPEED
+            child.damage = missile.damage * .5
+            child.spawn_time, child.max_lifetime, child.guide_at = now, 1300, now + 100
+            self.bullets.append(child)
+
+    def bullet_targets(self, x, reach=115):
         for wall in self.encounter.cover:
             yield 'cover', None, wall
         for canister in self.encounter.canisters:
-            if canister[2] > 0 and abs(canister[0] - x) < 70:
+            if canister[2] > 0 and abs(canister[0] - x) < reach:
                 yield 'canister', canister, self.encounter.canister_box(canister)
-        yield from self.enemy_targets(x, 115)
+        yield from self.enemy_targets(x, reach)
         if self.stage == 2:
             for i, health in enumerate(self.objectives):
                 if health < 10:
@@ -492,28 +553,33 @@ class RunGun:
         contacts = ((segment[0], kind, target, box) for kind, target, box in self.bullet_targets(end[0])
                     if id(target) not in bullet.hit_targets and
                     (segment := box.inflate(diameter, diameter).clipline(start, end)))
-        for (x, y), kind, target, box in sorted(contacts, key=lambda contact: math.dist(start, contact[0])):
-            point = (max(box.left, min(box.right - 1, x)), max(box.top, min(box.bottom - 1, y)))
-            if kind == 'unit':
-                self.encounter.damage(target, bullet.damage, point, bullet.color, bullet.character)
-            elif kind == 'crab':
-                self.damage_crab(target, bullet.damage, point, bullet.color, bullet.character)
-            elif kind == 'canister':
-                self.encounter.damage_canister(target, bullet.damage)
-            elif kind == 'core':
-                self.objectives[target] = min(10, self.objectives[target] + bullet.damage)
-                self.encounter.effect('hit', point, bullet.color, element=bullet.character)
-                if self.objectives[target] >= 10:
-                    self.encounter.effect('evac_objective', box.center, (135, 237, 218))
-                    self.encounter.effect('kill', box.center)
-            else:
-                self.encounter.effect('cover', point, (204, 156, 116))
-            if bullet.weapon_name == 'sniper' and not bullet.hit_targets and (
-                    kind == 'crab' or kind == 'unit' and target['kind'] != 'boss'):
+        for point, kind, target, box in sorted(contacts, key=lambda contact: math.dist(start, contact[0])):
+            self.apply_shot_hit(kind, target, box, point, bullet.damage, bullet.color, bullet.character)
+            if (bullet.weapon_name == 'sniper' and not bullet.hit_targets and
+                    not (getattr(bullet, 'sniper_missile', False) or getattr(bullet, 'sniper_submissile', False)) and
+                    (kind == 'crab' or kind == 'unit' and target['kind'] != 'boss')):
                 bullet.hit_targets.add(id(target))
                 continue
-            return True
-        return False
+            return point
+        return None
+
+    def apply_shot_hit(self, kind, target, box, point, damage, color, element):
+        x, y = point
+        point = (max(box.left, min(box.right - 1, x)), max(box.top, min(box.bottom - 1, y)))
+        if kind == 'unit':
+            self.encounter.damage(target, damage, point, color, element)
+        elif kind == 'crab':
+            self.damage_crab(target, damage, point, color, element)
+        elif kind == 'canister':
+            self.encounter.damage_canister(target, damage)
+        elif kind == 'core':
+            self.objectives[target] = min(10, self.objectives[target] + damage)
+            self.encounter.effect('hit', point, color, element=element)
+            if self.objectives[target] >= 10:
+                self.encounter.effect('evac_objective', box.center, (135, 237, 218))
+                self.encounter.effect('kill', box.center)
+        else:
+            self.encounter.effect('cover', point, (204, 156, 116))
 
     def damage_crab(self, crab, amount, point, color, element=None):
         if crab[1] <= 0:
@@ -539,7 +605,5 @@ class RunGun:
             self.jump_buffer = 6
         elif action == 'auto_fire':
             self.auto_fire = not self.auto_fire
-        elif self.state == 'playing' and action in RADIATION_ACTIONS:
-            self.radiation.cast(action)
-        elif self.state == 'playing' and action in ('skill1', 'skill2'):
+        elif self.state == 'playing' and action in SKILLS:
             cast_skill(self, action)

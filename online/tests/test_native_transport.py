@@ -1,8 +1,10 @@
 import asyncio
 import errno
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, call, patch
 
 import aiohttp
 
@@ -41,6 +43,29 @@ class NativeTransportTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args[0] for call in probe.await_args_list],
                          ['https://127.0.0.1:8001', 'https://172.20.10.4:8001'])
         spawn.assert_not_awaited()
+
+    async def test_first_pc_start_trusts_the_ca_created_by_its_lan_service(self):
+        transport = NativeTransport()
+        with TemporaryDirectory() as directory:
+            ca = Path(directory) / 'rootCA.pem'
+
+            async def ready():
+                ca.touch()
+                return b'{"port": 8001}\n'
+
+            process = SimpleNamespace(stdout=SimpleNamespace(readline=ready))
+            with patch('web.run_web.TLS_DIR', ca.parent), \
+                    patch('web.run_web.lan_addresses', return_value=[]), \
+                    patch('online.client.native.ssl.create_default_context',
+                          side_effect=['system', 'local']) as tls, \
+                    patch.object(transport, 'use_local_host', new_callable=AsyncMock,
+                                 side_effect=[False, True]) as probe, \
+                    patch('online.client.native.asyncio.create_subprocess_exec',
+                          new_callable=AsyncMock, return_value=process):
+                await transport.start_host()
+            self.assertEqual(tls.call_args_list, [call(cafile=None), call(cafile=ca)])
+        self.assertEqual(transport.local_tls, 'local')
+        self.assertEqual(probe.await_count, 2)
 
     def connector_error(self, error):
         key = SimpleNamespace(host='127.0.0.1', port=8001, ssl=True)
