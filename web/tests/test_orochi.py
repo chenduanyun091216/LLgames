@@ -195,19 +195,24 @@ class OrochiTests(unittest.TestCase):
                     self.game._trigger_boss()
                 boss = self.game.boss
                 boss.y, boss.entered = 60, True
-                if isinstance(boss, LeviathanBoss):
-                    boss.fight_start_time = config.game_ticks() - boss.SHELL_CLOSED_MS
-                rect = boss.hitboxes()[0]
-                boss.hit_by('pistol', 1, hit_rect=rect)
+                rect = boss.rect() if isinstance(boss, LeviathanBoss) else boss.hitboxes()[0]
+
+                def damage_boss():
+                    if isinstance(boss, LeviathanBoss):
+                        boss.on_minion_defeated(config.game_ticks())
+                    else:
+                        boss.hit_by('pistol', 1, hit_rect=rect)
+
+                damage_boss()
                 sound.assert_called_once_with('boss_hit')
                 self.assertEqual(boss.hit_flashes, [(*rect.center, config.game_ticks())])
                 canvas = pygame.Surface((config.SCREEN_WIDTH, config.SCREEN_HEIGHT))
                 boss._draw_hit_flashes(canvas, config.game_ticks())
                 self.assertNotEqual(canvas.get_at(rect.center)[:3], (0, 0, 0))
-                boss.hit_by('pistol', 1, hit_rect=rect)
+                damage_boss()
                 self.assertEqual(sound.call_count, 1)
                 with patch.object(config, 'campaign_time_ms', 1100):
-                    boss.hit_by('pistol', 1, hit_rect=rect)
+                    damage_boss()
                 self.assertEqual(sound.call_count, 2)
 
     def test_orochi_head_sound_requires_damage_and_shares_body_cooldown(self):
@@ -460,8 +465,8 @@ class OrochiTests(unittest.TestCase):
         self.assertIsInstance(game.boss, LeviathanBoss)
         self.assertEqual(game.boss.bdef['campaign_level'], 12)
         game.boss.gate = len(game.boss.THRESHOLDS)
-        game.boss.fight_start_time = config.game_ticks() - game.boss.SHELL_CLOSED_MS
-        game.boss.hit_by('sniper', game.boss.max_hp)
+        game.boss.hp = 1
+        game.boss.on_minion_defeated(config.game_ticks())
         game.update()
         self.assertEqual(game.chapter, 13)
         self.assertEqual(game.infinite_background_level, 1)

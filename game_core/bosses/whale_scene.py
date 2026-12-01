@@ -10,8 +10,7 @@ from ..visuals import draw_glow
 from . import whale_motion
 
 
-# Each marking has a position on the painting and a reachable position in the arena.
-# Interpolating both together keeps the illuminated target on the passing whale.
+# Each landmark ties the position on the painting to the whale's position in the arena.
 SWIM_MARKS = ((.182, .455, .45, .52), (.50, .52, .57, .52), (.847, .334, .59, .37))
 MOUTH = (.625, .30, .5, .32)
 PANORAMA_SIZE = (2172, 724)
@@ -84,7 +83,7 @@ def _swim_crop(size, arena, image_size, elapsed, wake_age, swallow=0.):
     if swallow:
         turn = whale_motion.ease(swallow / whale_motion.TURN_END)
         u, v, x, y = (a + (b - a) * turn for a, b in zip((u, v, x, y), SWIM_MARKS[0]))
-    # Keep the painted marking under the same reticle as the fin flexes.
+    # Keep the landmark in place as the fin flexes.
     art_w, art_h = PANORAMA_SIZE
     posed_y = whale_motion.landmark_y(u * art_w, v * art_h, whale_motion.cycles(elapsed), wake_age)
     return _crop(size, arena, (u, posed_y / art_h, x, y), image_size)
@@ -227,30 +226,6 @@ def background(phase, size, variant=None, *, elapsed=0, room_size=None, wake_age
         return None
     crop = _swim_crop(size, arena, image_size, elapsed, wake_age, swallow if phase == 'inhaling' else 0.)
     return _swim_frame(panorama, tuple(crop))
-
-
-@lru_cache(maxsize=14)
-def _rift_eye_frame(sheet, blink):
-    w, h = sheet.get_width() // 4, sheet.get_height() // 2
-    return sheet.subsurface((blink % 4 * w, blink // 4 * h, w, h))
-
-
-def draw_rift_eye(surface, rect, openness):
-    blink = 6 if not openness else min(5, round((8 - openness) * 6 / 8))
-    sheet = asset_loader.image_asset('bosses/ancient_whale/whale-rift-eye.png')
-    if sheet is None:
-        if openness:
-            Draw.ellipse(surface, (136, 27, 43), rect)
-            Draw.circle(surface, (29, 8, 20), rect.center, max(1, rect.h // 4))
-        else:
-            Draw.line(surface, (80, 48, 52), rect.midleft, rect.midright, 2)
-        return
-    eye = _rift_eye_frame(sheet, blink)
-    bounds = rect.inflate(0, round(rect.h * .36))
-    if isinstance(surface, RenderSurface):
-        surface.blit(eye, bounds.topleft, static=True, logical_size=bounds.size)
-    else:
-        surface.blit(asset_loader.scale_surface_cached(eye, bounds.size), bounds)
 
 
 def draw_water(surface, whale, now):

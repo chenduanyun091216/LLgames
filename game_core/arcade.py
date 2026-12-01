@@ -91,6 +91,9 @@ class RunGunMenu:
         self.direct = target is not None
         if self.active is self.menu:
             return self.menu.frame(events, target) and not self.closed
+        for event in events:
+            if event.type == pygame.MOUSEMOTION and not getattr(event, 'touch', False):
+                self.game.cursor_pos = config.window_to_game(event.pos)
         if not self.active.frame(events, elapsed, suspended, font, target):
             self.active = self.menu
             return self.menu.frame((), target)

@@ -8,11 +8,94 @@ from game_core.entities import Player
 from game_core import config
 from game_core.modes.run_gun.feedback import CombatFeedback
 from game_core.modes.run_gun.game import RunGun
+from game_core.modes.run_gun.mission import WAVE_TIMES, WINCH_TICKS
 from game_core.modes.run_gun.room import RunGunRoom
+from game_core.modes.run_gun.stage import CARGO_FLOOR, CARGO_X
 from game_core.modes.run_gun.view import SideView
 
 
 class SideViewTests(unittest.TestCase):
+    def test_reaching_the_end_ramp_from_the_low_deck_lands_on_the_evacuation_platform(self):
+        for stage in range(3):
+            with self.subTest(stage=stage):
+                game = RunGun(stage)
+                game.x, game.y = game.length - 1410, 474
+                game.safe_until = 200
+                game.keys = {pygame.K_d}
+                for _ in range(130):
+                    game.step()
+                self.assertGreater(game.x, game.ramps[-1][2] + 95)
+                self.assertEqual(game.y, 400)
+                self.assertTrue(game.grounded)
+
+    def test_harbor_cargo_and_defense_score_only_after_reaching_the_exit(self):
+        game = RunGun(practice=True)
+        world = game.encounter
+        game.safe_until = 2000
+        game.x, game.y = CARGO_X, CARGO_FLOOR
+        game.keys = {pygame.K_f}
+        for _ in range(3):
+            game.step()
+        self.assertTrue(game.mission.cargo)
+        self.assertEqual(sum(unit.get('reinforcement', False) for unit in world.units), 2)
+        self.assertEqual(game.score, 0)
+
+        world.boss['hp'] = 0
+        game.x, game.y = game.mission.winch_x, 400
+        game.step()
+        self.assertEqual(game.mission.winch_at, world.clock)
+        game.keys = {pygame.K_d}
+        for _ in range(WINCH_TICKS - 1):
+            game.step()
+        self.assertEqual(game.state, 'playing')
+        self.assertEqual(sum(unit.get('reinforcement', False) for unit in world.units), 6)
+        game.step()
+        self.assertEqual((game.state, game.score, game.cargo_secured), ('won', 1500, True))
+
+    def test_room_uses_one_winch_and_scales_reinforcements_when_they_spawn(self):
+        room = RunGunRoom(player_slots=(1, 2, 3, 4))
+        lead = room.actors[0]
+        lead.encounter.boss['hp'] = 0
+        for actor in room.actors:
+            actor.x, actor.y = lead.mission.winch_x, 400
+            actor.keys = {pygame.K_f}
+            actor.safe_until = 500
+        room.step()
+        for _ in range(WAVE_TIMES[0]):
+            room.step()
+        world = room.snapshot()['world']
+        self.assertEqual(world['winch'], WAVE_TIMES[0])
+        self.assertEqual(world['winch_at'], 1)
+        reinforcements = [unit for unit in lead.encounter.units if unit.get('reinforcement')]
+        self.assertEqual({unit['kind']: unit['max_hp'] for unit in reinforcements}, {'sentry': 7.5, 'jelly': 5})
+        self.assertEqual(len(reinforcements), 2)
+
+        for actor in room.actors:
+            actor.state, actor.hp = 'down', 0
+        room.step()
+        self.assertIsNone(lead.mission.winch_at)
+        self.assertFalse(any(unit.get('reinforcement') for unit in lead.encounter.units))
+        self.assertTrue(all(actor.state == 'playing' for actor in room.actors))
+
+    def test_ice_wall_freezes_and_blocks_and_water_support_is_visible_in_room(self):
+        room = RunGunRoom()
+        ice, water = room.actors
+        world = ice.encounter
+        ice.player.character, water.player.character = 'ice', 'water'
+        ice.x, ice.y, ice.hp = 371, 400, 2
+        ice.command('skill1')
+        shot = [441, 370, -2, 0, 80, 0]
+        world.shots.append(shot)
+        room.step()
+        self.assertGreater(world.units[0]['frozen_until'], world.clock)
+        self.assertNotIn(shot, world.shots)
+        self.assertIn('ice_cast', [row[2] for row in world.events])
+        water.command('skill1')
+        water.command('skill2')
+        self.assertEqual(ice.hp, 3)
+        players = room.snapshot()['players']
+        self.assertEqual([p['boost'] for p in players], [6016, 6016])
+
     def test_room_interpolates_both_players_between_snapshots(self):
         room = RunGunRoom()
         for slot in (1, 2):

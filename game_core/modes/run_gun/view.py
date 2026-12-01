@@ -5,7 +5,7 @@ import pygame
 
 from game_core import config
 from game_core.entities import Bullet
-from .controls import KEYPAD_AIM, SPACE, command_for
+from .controls import KEYPAD_AIM, SPACE, command_for, portrait_controls
 from .game import RunGun
 from .art import draw_scene
 from .menu import draw_overlay, menu_target, overlay_layout
@@ -27,6 +27,9 @@ class SideView:
         tick = world['clock']
         now = monotonic()
         end = {p['slot']: (p['x'], p['y']) for p in state['players']}
+        for unit in world.get('encounter', {}).get('units', ()):
+            if 'id' in unit:
+                end['unit', unit['id']] = unit['x'], unit['y']
         end['camera'] = (world['camera'], 0)
         if reset or self.motion_tick is None or tick < self.motion_tick or now - self.motion_at > .2:
             self.motion_start = self.motion_end = end
@@ -68,7 +71,7 @@ class SideView:
         context=state['match_id'],world['epoch']
         changed = self.context != context
         if changed:
-            auto_fire = self.actor.auto_fire if self.actor is not None and self.context[0] == context[0] else False
+            auto_fire = self.actor.auto_fire if self.actor is not None and self.context[0] == context[0] else None
             self.actor = RunGun(world['stage'], touch=game.mobile_web, controls=game.controls, auto_fire=auto_fire)
             self.context=context
             self.last_input=None
@@ -82,20 +85,37 @@ class SideView:
         a.radiation_view = me.get('radiation', (None, None))
         a.camera,a.tick=points['camera'][0],world['clock']
         a.bullets, a.crabs = list(self.snapshot_bullets(world)), world['crabs']
-        a.objectives,a.objective_ticks=world['objectives'],world['winch']
+        a.mission.objectives, a.mission.elapsed = world['objectives'], world['winch']
+        a.mission.winch_at = world.get('winch_at')
+        a.mission.cargo = world.get('cargo', False)
+        a.score, a.cargo_secured = world.get('score', 0), world.get('cargo_secured', False)
+        a.total_ticks = world.get('total_ticks', state['tick'])
         a.player.character=me.get('character')
         a.player.current_weapon=me.get('weapon','pistol')
         a.player.animation_skill=me.get('skill')
         a.player.animation_skill_at=me.get('cast')
         a.player.last_shot_time=me.get('shot',-1000)
+        a.player.water_boost_until = me.get('boost', 0)
+        a.safe_until = me.get('guard', 0)
+        a.view_alive = me['alive']
+        a.view_party = len(state['players']) > 1
+        a.marker_index = me.get('marker', 0)
+        a.rescue_progress = me.get('rescue', 0)
         a.vx=245 if me.get('moving') else 0
         a.cast_ready=me.get('cooldowns',{})
         a.aim=me.get('aim')
         a.effects=world.get('effects',[])
         if 'encounter' in world:
-            for key in ('units','boss','shots','zones','clock'):
-                setattr(a.encounter,key,world['encounter'][key])
-            a.combat_feedback.sync(world['encounter'].get('feedback', ()), a.encounter.clock, a.camera, a.WIDTH,
+            encounter = world['encounter']
+            for key in ('boss', 'shots', 'zones', 'clock'):
+                setattr(a.encounter, key, encounter[key])
+            a.encounter.canisters = encounter.get('canisters', [])
+            a.encounter.units = []
+            for unit in encounter['units']:
+                x, y = points.get(('unit', unit.get('id')), (unit['x'], unit['y']))
+                a.encounter.units.append(dict(unit, x=x, y=y))
+            a.encounter.frozen_crabs = {x: (since, until) for x, since, until in encounter.get('frozen_crabs', ())}
+            a.combat_feedback.sync(encounter.get('feedback', ()), a.encounter.clock, a.camera, a.WIDTH,
                                    audible=not away and not state['paused'])
         a.state='playing'
         def action(name, key=None):
@@ -132,15 +152,18 @@ class SideView:
                         command = {'departed': 'continue_solo', 'paused': 'pause'}.get(overlay)
                 else:
                     pt=((pos[0]-bounds.x)*960/bounds.w,(pos[1]-bounds.y)*540/bounds.h)
-                    for name,r in a.buttons().items():
+                    if e.type == pygame.FINGERDOWN:
+                        a.touch = True
+                    if not a.touch:
+                        continue
+                    portrait = portrait_controls(config.SCR.get_height(), bounds.h)
+                    for name,r in a.buttons(portrait).items():
                         if r.collidepoint(pt):
                             a.touches[getattr(e,'finger_id','mouse')]=name
                             if name=='shoot' and e.type==pygame.FINGERDOWN:a.touch_aim[e.finger_id]=(e.x,e.y)
                             if name not in a.held_keys or name == 'jump':
                                 command = name
                             break
-                    if e.type == pygame.FINGERDOWN:
-                        a.touch = True
             elif e.type==pygame.FINGERMOTION and e.finger_id in a.touch_aim:
                 ox,oy=a.touch_aim[e.finger_id]
                 if abs(e.x-ox)+abs(e.y-oy)>.015:a.manual_aim=a.octant((e.x-ox)*bounds.w,(e.y-oy)*bounds.h)
@@ -181,4 +204,5 @@ class SideView:
 
             with menu_target(target):
                 draw_overlay(game, a, overlay, online=True, status=PAUSE_STATUS.get(state['pause_reason'], ''))
+        lan.ui_state = (True, False)
         lan.drawn_to_window=True

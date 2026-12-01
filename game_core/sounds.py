@@ -110,6 +110,24 @@ def _pack(samples):
     return struct.pack(f'<{len(samples)}h', *samples)
 
 
+def _sound_from_pcm(pcm):
+    frequency, sample_format, channels = pygame.mixer.get_init()
+    if (frequency, channels) == (SAMPLE_RATE, 1) or sample_format != -16:
+        return pygame.mixer.Sound(buffer=pcm)
+    # The browser mixer accepts raw buffers. Match its rate and channel layout.
+    count = len(pcm) // 2
+    samples = struct.unpack(f'<{count}h', pcm)
+    scale = SAMPLE_RATE / frequency
+    output = []
+    for i in range(round(count / scale)):
+        position = i * scale
+        start = int(position)
+        end = min(count - 1, start + 1)
+        value = round(samples[start] + (samples[end] - samples[start]) * (position - start))
+        output.extend([value] * channels)
+    return pygame.mixer.Sound(buffer=_pack(output))
+
+
 # ── 武器音效 ─────────────────────────────────────────────────────────────────
 
 def _snd_shoot_pistol():
@@ -339,6 +357,21 @@ def _snd_dart_burst():
 
 
 _SOUND_BUILDERS = {
+    'evac_alarm': lambda: _melody([(458, .12), (612, .16), (458, .15)], 'triangle', .31, decay=4),
+    'evac_wave': lambda: _melody([(338, .14), (253, .19)], 'saw', .2, decay=8),
+    'evac_warning': lambda: _gen_tone(180, 550, .28, 'triangle', .25, attack=.055, decay=3),
+    'evac_boss_phase': lambda: _gen_tone(115, 360, .48, 'soft', .34, attack=.05, decay=3),
+    'evac_enemy_shot': lambda: _gen_tone(300, 103, .095, 'soft', .19, decay=21),
+    'evac_ricochet': lambda: _gen_tone(2380, 940, .075, 'triangle', .15, decay=32),
+    'evac_cargo': _snd_coin,
+    'evac_objective': _snd_level_up,
+    'evac_rocket': lambda: _mix_layers([(_gen_fnoise(.16, .33, lp=.35, decay=18), 0, 1),
+                                       (_gen_tone(174, 64, .18, 'soft', .36, decay=14), 0, 1)]),
+    'evac_blast': lambda: _mix_layers([(_gen_fnoise(.28, .46, lp=.24, decay=12), 0, 1),
+                                      (_gen_tone(125, 37, .31, 'soft', .54, decay=11), 0, 1)]),
+    'evac_boss_down': lambda: _mix_layers([(_gen_fnoise(.57, .55, lp=.27, decay=8), 0, 1),
+                                          (_gen_tone(101, 33, .7, 'soft', .55, decay=6), 0, 1),
+                                          (_gen_tone(72, 38, .32, 'triangle', .36, decay=8), .17, 1)]),
     'courier_flow': lambda: _gen_fnoise(1.8, 0.1, lp=.06, attack=.15, decay=.9),
     'courier_power': lambda: _gen_tone(150, 380, .18, 'soft', .18),
     'courier_leak': lambda: _gen_tone(920, 690, .35, 'soft', .22),
@@ -392,7 +425,7 @@ def make_sound(key):
             buf = _pack(_SOUND_BUILDERS[key]())
         else:
             buf = _pack(_gen_tone(400, 300, 0.1, 'soft', 0.2))
-        snd = pygame.mixer.Sound(buffer=buf)
+        snd = _sound_from_pcm(buf)
     except (pygame.error, AttributeError):
         return None
     _sound_cache[key] = snd

@@ -1376,9 +1376,8 @@ class Game:
         else:
             boss = cls(bdef, self.difficulty)
         now = config.game_ticks()
-        if isinstance(boss, ShieldfishBoss):
-            self.trench_cannon_side = 0
-            self.trench_cannon_at = now + config.TRENCH_CANNON['opening']
+        if isinstance(boss, (LeviathanBoss, ShieldfishBoss)):
+            self._reset_trench_cannons(now)
         boss.intro_until = now + 950
         return boss
 
@@ -2254,6 +2253,8 @@ class Game:
             if whale.phase == 'escaping':
                 if now - whale.phase_at >= 550:
                     whale.emerge(self, now)
+                    self.last_spawn_time = now
+                    self._reset_trench_cannons(now)
                 return
         if in_combat and not self._whale_is_swallowing():
             for player in self.players:
@@ -2338,7 +2339,7 @@ class Game:
 
     def _boss_contact_boxes(self, now):
         boss = self.boss
-        if not boss or isinstance(boss, LeviathanBoss) or (boss.signature and boss.signature.origin is not None):
+        if not boss or (boss.signature and boss.signature.origin is not None):
             return ()
         if isinstance(boss, OrochiBoss) and boss.skill in ('split', 'storm', 'laser'):
             return ()
@@ -3305,9 +3306,6 @@ class Game:
                 self.boss.update(self._nearest_player(self.boss.x, self.boss.y))
             else:
                 self.boss.update()
-        if isinstance(self.boss, LeviathanBoss):
-            target = self._nearest_player(self.boss.x, self.boss.y)
-            self._add_boss_projectiles(self.boss.eye_volley(now, target))
         if not self.infinite_mode and now and getattr(self.boss, 'laser_warning_start', 0) == now:
             zones = self.boss.death_laser_zones()
             warning = self._hazard_warning_ms(list(zones), now)
@@ -3390,11 +3388,7 @@ class Game:
             interval = self._campaign_value(config.CAMPAIGN_REINFORCEMENT_MS)
             cap = self._campaign_value(config.CAMPAIGN_REINFORCEMENT_CAP)
         if self.finale_whale is self.boss and self.finale_whale.phase == 'outside':
-            tier = self._campaign_tier()
-            if now - self.last_spawn_time >= (1150, 950, 800)[tier]:
-                for _ in range(min(2, (10, 12, 14)[tier] - len(self.enemies))):
-                    self.spawn_enemy()
-                self.last_spawn_time = now
+            self._spawn_whale_minions(now)
         elif (interval and not self.finale_whale and (not self.infinite_mode or self.boss.entered) and now - self.last_spawn_time >= interval
                 and not self.warned_boss_shots and not self.boss.laser_warning_start
                 and now >= self.boss.laser_active_until
@@ -3719,6 +3713,8 @@ class Game:
         for e in self.enemies[:]:
             w = self.player.current_weapon
             if w and e.is_killed(w): self._kill_enemy(e)
+        if self.finale_whale is boss and self._settle_boss_if_killed():
+            return
         if factory:
             self._settle_factory_link(now)
         for c in self.coins[:]:
@@ -3914,6 +3910,7 @@ class Game:
         if skill:
             enemy.attack_interval = skill['opening_ms']
         self.enemies.append(enemy)
+        return enemy
 
     def _spawn_temple_worm(self, parent, hp, offset, speed):
         worm = Enemy(TEMPLE_WORM)
@@ -4008,20 +4005,28 @@ class Game:
                         self._spawn_temple_worm(enemy, hp * .3, offset, 2.5)
                     worms += count
 
+    def _reset_trench_cannons(self, now):
+        self.trench_cannon_side = 0
+        self.trench_cannon_at = now + config.TRENCH_CANNON['opening']
+
     def _update_trench_cannons(self, now):
-        if not self.finale_whale and isinstance(self.boss, ShieldfishBoss) and now >= self.trench_cannon_at:
-            self.enemy_projectiles.extend(cannon_shots(self.trench_cannon_side))
-            self.trench_cannon_side ^= 1
-            interval = config.TRENCH_CANNON['interval']
-            if self.infinite_mode:
-                interval = max(3100, interval - 12 * self.infinite_boss_index)
-            self.trench_cannon_at = now + interval
+        whale = self.finale_whale
+        active = whale.phase == 'outside' if whale else isinstance(self.boss, ShieldfishBoss)
+        if not active or now < self.trench_cannon_at:
+            return
+        self.enemy_projectiles.extend(cannon_shots(self.trench_cannon_side, whale=whale is not None))
+        self.trench_cannon_side ^= 1
+        interval = config.TRENCH_CANNON['interval']
+        if self.infinite_mode:
+            interval = max(3100, interval - 12 * self.infinite_boss_index)
+        self.trench_cannon_at = now + interval
 
     def _resolve_enemy_shot(self, shot, player, now):
         if isinstance(shot, TrenchBolt):
             if shot.kind == 'ice' and not self._player_is_invincible(now):
                 player.niu_freeze_until = max(player.niu_freeze_until, now + config.TRENCH_CANNON['freeze'])
-            return self._damage_player(now, shot.damage, '被海沟炮台击败！', hit_feedback=True)
+            arena = '巨鲸海域' if self.finale_whale else '海沟'
+            return self._damage_player(now, shot.damage, f'被{arena}炮台击败！', hit_feedback=True)
         return self._damage_player(now, 1, '被怪物子弹击败！', hit_feedback=True)
 
     def _is_factory_stage(self):
@@ -4165,10 +4170,25 @@ class Game:
         self.enemy_volley_times.append(now)
         return True
 
+    def _spawn_whale_minions(self, now):
+        tier = self._campaign_tier()
+        if now - self.last_spawn_time < (1150, 950, 800)[tier]:
+            return
+        left, right = config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT
+        whale = self.finale_whale
+        spread = (right - left) * .12
+        available = max(0, (10, 12, 14)[tier] - len(self.enemies))
+        for offset in (-spread, spread)[:available]:
+            enemy = self.spawn_enemy()
+            enemy.whale_summoned = True
+            enemy.x = max(left + enemy.w / 2, min(right - enemy.w / 2, whale.x + offset))
+            enemy.y = whale.y + whale.h - enemy.h / 2
+            self.particles.append(Particle(*enemy.rect().center, (127, 224, 229), 10))
+        self.last_spawn_time = now
+
     def spawn_enemy(self):
         if not self.infinite_mode:
-            self._spawn_campaign_enemy()
-            return
+            return self._spawn_campaign_enemy()
         level = self.infinite_background_level
         pool = get_level_enemy_defs(LEVEL_CONFIGS[level - 1]) if level in (9, 10, 11, 12) else self.level_enemy_defs
         large_pool = [e for e in pool if e['is_large']]
@@ -4203,6 +4223,7 @@ class Game:
             e.last_attack_time = config.game_ticks()
             e.attack_interval = skill['opening_ms'] - progression['enemy_special_opening_reduction_ms']
         self.enemies.append(e)
+        return e
 
     def _kill_enemy(self, e, *, linked=False):
         if e not in self.enemies or (e.factory_link_until and not linked): return
@@ -4232,6 +4253,9 @@ class Game:
         cx, cy = e.x, e.y+e.h//2
         for _ in range(e.gold_value): self.coins.append(Coin(cx+random.randint(-10,10), cy+random.randint(-5,5), 1))
         add_defeat_effect(self.explosions, self.particles, cx, cy, heavy=e.is_large, frozen=e.frozen)
+        whale = self.finale_whale
+        if whale and self.boss is whale and e.whale_summoned:
+            whale.on_minion_defeated(config.game_ticks())
         if self._is_zongzong(e):
             for color, count in (
                 ((255, 90, 35), 48),
@@ -4547,8 +4571,11 @@ class Game:
         draw_water_drift(config.SCR, now)
         if self.finale_whale:
             whale_scene.draw_water(config.SCR, self.finale_whale, now)
+            if self.finale_whale.phase == 'outside':
+                draw_cannon_charge(config.SCR, now, self.trench_cannon_at, self.trench_cannon_side,
+                                   visual_scale=self._combat_zoom(), whale=True)
         elif isinstance(self.boss, ShieldfishBoss):
-            draw_cannon_charge(config.SCR, config.game_ticks(), self.trench_cannon_at, self.trench_cannon_side,
+            draw_cannon_charge(config.SCR, now, self.trench_cannon_at, self.trench_cannon_side,
                                visual_scale=self._combat_zoom())
         if self.boss and self.boss.signature:
             self.boss.signature.draw(self._combat_surface((self.boss.x, self.boss.y)), self.boss, config.game_ticks())

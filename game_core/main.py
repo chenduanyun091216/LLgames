@@ -514,7 +514,8 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 if lan is not None and lan.page == 'single':
                     lan.home()
             if draw_ui:
-                arcade_ui = ([], config.SCREEN_WIDTH, config.SCREEN_HEIGHT, False, False, "", False)
+                in_battle = getattr(side_game.active, 'state', 'select') != 'select'
+                arcade_ui = ([], config.SCREEN_WIDTH, config.SCREEN_HEIGHT, in_battle, False, "", False)
                 if previous_ui != arcade_ui:
                     draw_ui("[]",*arcade_ui[1:])
                     previous_ui=arcade_ui

@@ -15,6 +15,8 @@ class RunGunRoom:
         self.phase = 'playing'
         self.player_slots = player_slots
         self.actors = []
+        self.score = 0
+        self.cargo_secured = False
         self.start_stage(0)
 
     def start_stage(self, stage):
@@ -25,13 +27,14 @@ class RunGunRoom:
         self._actors_by_slot = dict(zip(self.player_slots, self.actors))
         lead = self.actors[0]
         hp_mult = config.coop_enemy_hp_multiplier(len(self.player_slots))
+        lead.encounter.hp_scale = hp_mult
         for unit in lead.encounter.units:
             unit['hp'] = unit['max_hp'] = unit['max_hp'] * hp_mult
         for crab in lead.crabs:
             crab[1] *= hp_mult
         for actor in self.actors[1:]:
             actor.crabs = lead.crabs
-            actor.objectives = lead.objectives
+            actor.mission = lead.mission
             actor.encounter = lead.encounter
         self._sync_party()
         if len(self.party) > 2:
@@ -40,6 +43,7 @@ class RunGunRoom:
                 actor.checkpoint = (actor.x, actor.y)
         self.retries = 2
         self.rescue = dict.fromkeys(self.player_slots, 0)
+        self.camera = 0
         self.epoch += 1
 
     def _sync_party(self):
@@ -79,9 +83,7 @@ class RunGunRoom:
 
     def remove_player(self,slot):
         self.departed.add(slot)
-        actor = self._actors_by_slot[slot]
-        actor.bullets.clear()
-        actor.effects.clear()
+        self._actors_by_slot[slot].clear_attacks()
         self._sync_party()
         self.choice = self.phase=='playing'
         self.epoch+=1
@@ -91,7 +93,11 @@ class RunGunRoom:
             return
         self.tick+=1
         actors = self.party
-        self.actors[0].encounter.advance(actors)
+        if not actors:
+            self.phase = 'lost'
+            return
+        world, mission = actors[0].encounter, actors[0].mission
+        world.advance(actors)
         marker=max(a.marker_index for a in actors)
         for a in actors:
             if a.state=='playing':
@@ -103,33 +109,35 @@ class RunGunRoom:
                 return
             self.retries-=1
             self.epoch+=1
+            mission.reset_defense(world)
             for a in actors:
-                a.x,a.y=a.checkpoint
-                a.hp,a.state=3,'playing'
-                a.vx=a.vy=0
-                a.safe_until=a.tick+72
-                a.bullets.clear()
+                a.tick = world.clock
+                a.restore_checkpoint()
                 a.reset_input()
             return
-        winch=max(a.objective_ticks for a in actors)
         leader=max(alive,key=lambda a:a.marker_index)
         for slot, a in self._actors_by_slot.items():
-            a.objective_ticks=winch
             if slot in self.departed or a.state!='down':
                 continue
             near=any(other.pressed('use') and math.hypot(a.x-other.x,a.y-other.y)<75 for other in alive)
             self.rescue[slot] = self.rescue[slot] + 1 if near else 0
             if self.rescue[slot]>=72 or leader.marker_index>marker:
-                a.x,a.y=leader.x,leader.y
-                a.tick=leader.tick
+                if self.rescue[slot] < 72:
+                    a.x, a.y = leader.x, leader.y
+                a.tick = world.clock
                 a.hp,a.state=1,'playing'
                 a.safe_until=a.tick+72
                 self.rescue[slot]=0
+                world.effect('evac_objective', (a.x, a.y - 25), (133, 236, 200))
+                alive.append(a)
         rear = min(a.x for a in alive)
         for actor in alive:
             actor.x = min(actor.x, rear + 720)
         self.camera=max(0,min(leader.length-960,(rear+max(a.x for a in alive))/2-480))
-        if all(getattr(a,'at_exit',False) and a.x>=a.EXIT for a in alive):
+        mission.advance(world, alive)
+        if mission.ready(world) and all(a.in_evacuation_zone() for a in alive):
+            self.cargo_secured = self.cargo_secured or mission.cargo
+            self.score += 1000 + 500 * mission.cargo
             if self.stage==2:
                 self.phase='won'
             else:
@@ -140,6 +148,7 @@ class RunGunRoom:
                       character=a.player.character,weapon=a.player.current_weapon,moving=abs(a.vx)>5,
                       cooldowns=a.cast_ready,aim=getattr(a,"aim",None),skill=a.player.animation_skill,cast=a.player.animation_skill_at,shot=a.player.last_shot_time,
                       facing=a.facing,crouching=getattr(a,'crouching',False),grounded=a.grounded,
+                      boost=a.player.water_boost_until, guard=a.safe_until, rescue=self.rescue[slot], marker=a.marker_index,
                       radiation=a.radiation.snapshot())
                  for slot,a in self._actors_by_slot.items() if slot not in self.departed]
         a=self.actors[0]
@@ -152,7 +161,9 @@ class RunGunRoom:
                            bullet.weapon_name, bullet.damage))
         return dict(tick=self.tick,phase=self.phase,players=players,world=dict(
             kind='run_gun',stage=self.stage,epoch=self.epoch,choice=self.choice,
-            camera=getattr(self,'camera',0),clock=max(p.tick for p in self.actors),
-            encounter=a.encounter.snapshot(getattr(self,'camera',0)),crabs=a.crabs,objectives=a.objectives,winch=a.objective_ticks,
+            camera=self.camera,clock=a.encounter.clock,
+            encounter=a.encounter.snapshot(self.camera),crabs=a.crabs,objectives=a.objectives,winch=a.mission.elapsed,
+            winch_at=a.mission.winch_at,cargo=a.mission.cargo,cargo_secured=self.cargo_secured,score=self.score,
+            total_ticks=self.tick,
             effects=[e for actor in self.actors for e in actor.effects],
             bullets=rounds, bullet_styles=[(bullet.radius, bullet.color) for bullet in bullets]))

@@ -316,6 +316,7 @@ class Enemy:
         self.damage_taken = 0.0
         self.factory_kind = ''
         self.temple_kind = ''
+        self.whale_summoned = False
         self.temple_spawn_at = 0
         self.factory_link_until = 0
         self.burning = False

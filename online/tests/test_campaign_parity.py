@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import patch
 import pygame
 from game_core import config
+from game_core.entities import Bullet
 from game_core.game import Game, GameState
 from online.adapters.core_adapter import OnlineGame, fixed_world
 from online.adapters.presentation import Presentation
@@ -230,8 +231,18 @@ class CampaignParityTests(unittest.TestCase):
             game._trigger_boss()
             game.lives = game.player.gold = 0
             whale = game.boss
-            whale.fight_start_time = config.game_ticks() - whale.SHELL_CLOSED_MS
-            whale.hit_by('sniper', whale.max_hp * 2)
+            whale.hp = whale.max_hp * .76
+            # Advance to the first summon, then defeat it with a teammate's bullet.
+            game.tick = 56
+            game.step()
+            enemy = game.enemies[0]
+            bullet = Bullet(*enemy.rect().center, config.WEAPON_DEFS['sniper'], 'sniper')
+            bullet.source_player = game.all_players[-1]
+            bullet.speed = 0
+            bullet.damage = enemy.max_hp * 2
+            game.bullets.append(bullet)
+            game.step()
+            self.assertEqual((whale.phase, whale.hp), ('inhaling', whale.max_hp * .75))
             for p in game.players:
                 p.current_weapon = 'rifle'
                 p.skill_cooldowns['fire_wall'] = 6000 + p.slot
@@ -261,8 +272,8 @@ class CampaignParityTests(unittest.TestCase):
         game = OnlineGame('easy', start_level=12)
         game._trigger_boss()
         whale = game.boss
-        whale.fight_start_time = config.game_ticks() - whale.SHELL_CLOSED_MS
-        whale.hit_by('sniper', whale.max_hp)
+        whale.hp = whale.max_hp * .76
+        whale.on_minion_defeated(config.game_ticks())
         for _ in range(95):
             game.step()
         self.assertEqual(whale.phase, 'inside')

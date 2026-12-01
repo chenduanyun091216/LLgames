@@ -31,9 +31,12 @@ class SnapshotTests(unittest.TestCase):
         for orientation, size in (('landscape', (1008, 448)), ('portrait', (320, 720))):
             host = OnlineGame(start_level=12, orientation=orientation)
             host._trigger_boss()
+            host.tick = host.trench_cannon_at * config.FPS // 1000 - 1
+            host.step()
             packets = [host.snapshot()]
-            host.boss.fight_start_time = config.game_ticks() - host.boss.SHELL_CLOSED_MS
-            host.boss.hit_by('rifle', host.boss.max_hp)
+            whale = host.boss
+            whale.hp = whale.max_hp * .76
+            whale.on_minion_defeated(config.game_ticks())
             host.step()
             packets.append(host.snapshot())
             for _ in range(96):
@@ -55,6 +58,12 @@ class SnapshotTests(unittest.TestCase):
                         else:
                             preview.apply(state)
                             preview.draw(window)
+                            shots = preview.view.enemy_projectiles
+                            if phase == 'outside':
+                                self.assertEqual({s.kind for s in shots}, {'fire'})
+                                self.assertEqual(len({(s.origin_x, s.origin_y) for s in shots}), 2)
+                            else:
+                                self.assertFalse(shots)
                         for side in (0, 1):
                             points = ([(side * (size[0] - 1), size[1] * i // 20) for i in range(3, 18)]
                                       if orientation == 'landscape' else

@@ -6,31 +6,25 @@ import pygame
 from ... import config
 from ...entities import Player
 from .art import draw_scene
-from .controls import AIM_LOCK, INTERACT, JUMP, KEYPAD_AIM, LOCK, SHOOT, SPACE, USE, bindings_for, command_for
-from .encounter import Encounter, stage_layout
+from .controls import (AIM_LOCK, INTERACT, JUMP, KEYPAD_AIM, LOCK, SHOOT, SPACE, USE,
+                       bindings_for, command_for, portrait_controls)
+from .encounter import Encounter
 from .feedback import CombatFeedback
 from .menu import overlay_layout, picker_layout
+from .mission import Evacuation
 from .pose import GUN_ART, armed_pose, hand_position, muzzle_position
 from .radiation import RADIATION_ACTIONS, RadiationSkills
-
-
-SKILL_ELEMENTS = {
-    'fire_wall': 'fire', 'fireball': 'fire', 'fire_rocket': 'fire',
-    'ice_floor': 'ice', 'ice_ball': 'ice', 'lightning': 'radiation', 'magnetic_storm': 'radiation',
-}
+from .skills import CAST_POSE_MS, advance_effects, cast_skill
+from .stage import CRABS, STAGES as STAGE_SPECS, stage_layout
 
 
 class RunGun:
     WIDTH, HEIGHT = 960, 540
-    SHOT_RANGE = WIDTH * 2
+    SHOT_RANGE = {'pistol': WIDTH * 2, 'rifle': 1620, 'shotgun': 610, 'sniper': 2400}
     SHOT_SPEED_SCALE = 1.6
-    STAGES = (
-        ('港口货轮', 12000, (3000, 7800), (55, 95, 65), (28, 68, 85)),
-        ('钻井平台', 14400, (4000, 9600), (80, 115, 55), (66, 72, 80)),
-        ('海底隧道', 16800, (4800, 11200), (35, 90, 70), (24, 59, 72)),
-    )
+    STAGES = STAGE_SPECS
 
-    def __init__(self, stage=0, *, practice=False, player=None, touch=False, controls=None, auto_fire=False):
+    def __init__(self, stage=0, *, practice=False, player=None, touch=False, controls=None, auto_fire=None):
         self.surface = pygame.Surface((self.WIDTH, self.HEIGHT))
         self.player = Player()
         if player is not None:
@@ -41,24 +35,23 @@ class RunGun:
         self.cast_ready = {}
         self.effects = []
         self.party=(self,)
-        self.frozen = {}
         self.stage = stage
         self.practice = practice
-        self.title, self.length, self.markers, gaps, self.sky = self.STAGES[stage]
+        self.title, self.length, self.markers = self.STAGES[stage]
         self.EXIT = self.length - 110
         self.platforms,self.props=stage_layout(stage,self.length)
-        self.ramps=[(945,452,1175,400),(1510,465,1780,365)]
-        for x in range(2470,self.length-1900,2560):
-            self.ramps.append((x+520,474,x+805,373))
+        self.ramps = [(945, 452, 1175, 400), (1510, 465, 1780, 365),
+                      (self.length - 1375, 474, self.length - 1090, 400)]
         self.on_ramp=False
         self.encounter=Encounter(self)
+        self.mission = Evacuation(stage, self.EXIT)
         self.combat_feedback = CombatFeedback()
         self.radiation = RadiationSkills(self)
         self.manual_aim=None
         self.touch_aim={}
         self.x, self.y = 85., 400.
         self.vx = self.vy = self.camera = self.accumulator = 0.
-        self.tick = self.next_shot = self.safe_until = 0
+        self.tick = self.safe_until = 0
         self.hp, self.facing = 3, 1
         self.grounded = True
         self.support = 0
@@ -74,18 +67,21 @@ class RunGun:
             'shoot': (self.bindings['shoot'],), 'jump': (SPACE,), 'use': (INTERACT,), 'lock': AIM_LOCK,
         }
         self.bullets = []
-        self.crabs = [[x, 2] for x in (330, 1150, 1660, 2160)]
-        self.crabs.extend([x,2] for x in range(2650,self.length-550,770))
+        self.crabs = [[x, 2] for x in CRABS[stage]]
         self.state = 'playing'
         self.checkpoint = (85., 400.)
         self.touch = touch
-        self.auto_fire = auto_fire
+        self.auto_fire = touch if auto_fire is None else auto_fire
         self.ignore_platform = None
         self.retries = 2
         self.marker_index = 0
-        self.objectives = [0,0]
-        self.objective_ticks = 0
         self.total_ticks = 0
+        self.score = 0
+        self.cargo_secured = False
+
+    @property
+    def objectives(self):
+        return self.mission.objectives
 
     def cargo(self):
         if self.stage==1:
@@ -99,12 +95,33 @@ class RunGun:
         self.manual_aim=None
         self.touch_aim.clear()
 
-    def buttons(self):
-        buttons = {name: pygame.Rect(x, 478, 68, 55) for name, x in
-                [('left', 8), ('right', 80), ('down', 152), ('up', 224),
-                 ('skill1',296), ('skill2',368), ('weapon',440), ('hero',512), ('use', 668), ('shoot', 740), ('jump', 812), ('pause', 884)]}
+    def buttons(self, portrait=False):
+        landscape = {
+            'up': pygame.Rect(105, 413, 82, 48), 'left': pygame.Rect(14, 470, 82, 58),
+            'down': pygame.Rect(105, 470, 82, 58), 'right': pygame.Rect(196, 470, 82, 58),
+            'skill1': pygame.Rect(308, 469, 84, 58), 'skill2': pygame.Rect(401, 469, 84, 58),
+            'weapon': pygame.Rect(500, 476, 75, 49), 'hero': pygame.Rect(585, 476, 75, 49),
+            'use': pygame.Rect(824, 401, 112, 55), 'jump': pygame.Rect(709, 468, 102, 60),
+            'shoot': pygame.Rect(824, 466, 112, 62), 'pause': pygame.Rect(253, 14, 46, 36),
+            'auto_fire': pygame.Rect(687, 403, 122, 49),
+        }
+        tall = {
+            'up': pygame.Rect(134, 578, 103, 86), 'left': pygame.Rect(18, 674, 105, 96),
+            'down': pygame.Rect(134, 674, 103, 96), 'right': pygame.Rect(249, 674, 105, 96),
+            'jump': pygame.Rect(578, 674, 158, 96), 'shoot': pygame.Rect(755, 674, 185, 96),
+            'use': pygame.Rect(755, 578, 185, 86), 'auto_fire': pygame.Rect(578, 578, 158, 86),
+            'skill1': pygame.Rect(18, 798, 153, 74), 'skill2': pygame.Rect(185, 798, 153, 74),
+            'weapon': pygame.Rect(621, 798, 151, 74), 'hero': pygame.Rect(787, 798, 153, 74),
+            'pause': pygame.Rect(785, -219, 139, 64),
+        }
+        buttons = tall if portrait else landscape
+        if self.player.character is None:
+            del buttons['skill2']
         if self.player.character == 'radiation':
-            buttons.update(laser=pygame.Rect(296, 419, 68, 55), dart=pygame.Rect(368, 419, 68, 55))
+            if portrait:
+                buttons.update(laser=pygame.Rect(18, 885, 153, 74), dart=pygame.Rect(185, 885, 153, 74))
+            else:
+                buttons.update(laser=pygame.Rect(308, 411, 84, 49), dart=pygame.Rect(401, 411, 84, 49))
         return buttons
 
     def start_stage(self, stage, *, practice=False):
@@ -172,7 +189,7 @@ class RunGun:
                     else:
                         for i, stage in enumerate(stages):
                             if stage.collidepoint(pos):
-                                self.start_stage(i, practice=self.practice)
+                                self.selection = i
                                 break
                     continue
                 if self.state != 'playing':
@@ -187,7 +204,10 @@ class RunGun:
                             self.state = 'playing'
                     continue
                 point = ((pos[0]-bounds.x)*960/bounds.w, (pos[1]-bounds.y)*540/bounds.h)
-                for action, rect in self.buttons().items():
+                if not self.touch:
+                    continue
+                portrait = portrait_controls(canvas.get_height(), bounds.h)
+                for action, rect in self.buttons(portrait).items():
                     if rect.collidepoint(point):
                         self.touches[pointer] = action
                         if action=='shoot' and event.type==pygame.FINGERDOWN:
@@ -235,7 +255,7 @@ class RunGun:
                 int(self.pressed('down')) - int(self.pressed('up')))
 
     def shooting(self):
-        return self.touch or self.auto_fire or self.pressed('shoot')
+        return self.auto_fire or self.pressed('shoot')
 
     def room_input(self):
         dx, dy = self.movement()
@@ -245,9 +265,10 @@ class RunGun:
 
     def crab_rect(self, origin):
         if origin not in self.floor_at:
-            self.floor_at[origin] = next(p.top for p in self.platforms if p.left <= origin < p.right)
+            self.floor_at[origin] = self.encounter.floor(origin).top
         ground = self.floor_at[origin]
-        return pygame.Rect(origin + round(44*math.sin(self.frozen.get(origin, (self.tick, 0))[0]/42+origin))-19, ground-25, 38, 25)
+        tick = self.encounter.frozen_crabs.get(origin, (self.tick, 0))[0]
+        return pygame.Rect(origin + round(44 * math.sin(tick / 42 + origin)) - 19, ground - 25, 38, 25)
 
     @staticmethod
     def octant(x,y):
@@ -272,9 +293,10 @@ class RunGun:
 
     def step(self, *, cooperative=False):
         previous_cargo = self.cargo()
-        self.tick += 1
         self.total_ticks += 1
-        if not cooperative:self.encounter.advance([self])
+        if not cooperative:
+            self.encounter.advance((self,))
+        self.tick = self.encounter.clock
         cargo = self.cargo()
         if self.support == len(self.platforms):
             self.x += cargo.x - previous_cargo.x
@@ -298,7 +320,8 @@ class RunGun:
         if self.grounded:
             self.coyote = 6
         if self.jump_buffer and (self.grounded or self.coyote):
-            if down and self.support in (0, 1, 2, 3):
+            if down and self.support is not None and any(
+                    p.top > self.y + 12 and p.left <= self.x < p.right for p in self.platforms):
                 self.ignore_platform = self.support
             else:
                 self.vy = -590
@@ -315,6 +338,8 @@ class RunGun:
         if ladder and (up or down) and not self.pressed('shoot'):
             _,bottom,height=ladder
             self.vy=0
+            if down and self.support is not None and old_y < bottom - 3:
+                self.ignore_platform = self.support
             self.y=max(bottom-height,min(bottom,old_y+(int(down)-int(up))*2.8))
         self.support = None
         self.grounded = False
@@ -326,7 +351,17 @@ class RunGun:
         was_on_ramp=self.on_ramp
         self.on_ramp=False
         for left,low,right,high in self.ramps:
-            if not left<=self.x<=right or self.vy<0:continue
+            if self.vy < 0:
+                continue
+            if was_on_ramp and old_x <= right < self.x and right - old_x < 6:
+                landing = next((i for i, deck in enumerate(self.platforms)
+                                if deck.top == high and deck.left <= self.x < deck.right), None)
+                if landing is not None:
+                    self.y, self.vy = float(high), 0.
+                    self.grounded, self.support = True, landing
+                    break
+            if not left <= self.x <= right:
+                continue
             height=low+(self.x-left)*(high-low)/(right-left)
             previous_height=low+(old_x-left)*(high-low)/(right-left)
             if (old_y<=previous_height+2 and self.y>=height) or (was_on_ramp and abs(self.y-height)<6):
@@ -340,7 +375,9 @@ class RunGun:
         self.aim = aim_x, aim_y = self.aim_direction()
         if aim_x:
             self.facing = aim_x
-        if self.shooting() and self.player.can_shoot(now):
+        cast = self.player.animation_skill_at
+        casting = cast is not None and now - cast < CAST_POSE_MS
+        if self.shooting() and not casting and self.player.can_shoot(now):
             bearing = math.degrees(math.atan2(aim_x, -aim_y))
             pose = armed_pose(self.tick, self.crouching, abs(self.vx) > 5, self.grounded)
             feet = self.y - (1 if pose == 'run' else 0)
@@ -354,15 +391,17 @@ class RunGun:
                 shot.speed *= self.SHOT_SPEED_SCALE
                 shot.damage = config.CAMPAIGN_BULLET_DAMAGE[shot.weapon_name]
                 shot.spawn_time = now
-                shot.max_lifetime = math.ceil(self.SHOT_RANGE * 1000 / (60 * shot.speed))
+                shot.max_lifetime = math.ceil(self.SHOT_RANGE[shot.weapon_name] * 1000 / (60 * shot.speed))
                 self.bullets.append(shot)
-        self.advance_effects()
+        advance_effects(self)
         self.advance_bullets(now)
         self.radiation.step()
         height = 26 if self.crouching else 54
         body = pygame.Rect(self.x - 14, self.y - height, 28, height)
         fallen = self.y > 590
-        if fallen or (self.tick >= self.safe_until and (self.encounter.strikes(body) or any(hp and abs(origin-self.x)<80 and self.crab_rect(origin).colliderect(body) for origin,hp in self.crabs))):
+        if fallen or (self.tick >= self.safe_until and (self.encounter.strikes(body) or any(
+                hp and origin not in self.encounter.frozen_crabs and abs(origin - self.x) < 80 and
+                self.crab_rect(origin).colliderect(body) for origin, hp in self.crabs))):
             self.hp -= 1
             self.encounter.effect('player_hit', body.center, (255, 100, 55))
             self.safe_until = self.tick+72
@@ -373,14 +412,11 @@ class RunGun:
             if self.hp <= 0:
                 if cooperative:
                     self.state = 'down'
-                    self.bullets.clear()
+                    self.clear_attacks()
                 elif self.retries:
                     self.retries -= 1
-                    self.hp=3
-                    self.x,self.y=self.checkpoint
-                    self.vx=self.vy=0
-                    self.bullets.clear()
-                    self.ignore_platform=None
+                    self.restore_checkpoint()
+                    self.mission.reset_defense(self.encounter)
                 else:
                     self.state='lost'
         if self.grounded and self.marker_index<len(self.markers) and self.x>=self.markers[self.marker_index]:
@@ -388,24 +424,37 @@ class RunGun:
             self.marker_index += 1
             self.hp=min(3,self.hp+1)
         self.camera = max(0, min(self.length - self.WIDTH, self.x - 345))
-        interact = self.pressed('use')
-        if self.stage==0 and abs(self.x-self.EXIT)<75 and interact:
-            self.objective_ticks += 1
-        if self.stage==1 and interact:
-            for i in range(2):
-                if abs(self.x-(self.EXIT-155+i*120))<45:
-                    self.objectives[i]=min(24,self.objectives[i]+1)
-        ready = (self.objective_ticks>=360 if self.stage==0 else
-                 min(self.objectives)>=(24 if self.stage==1 else 10))
-        if not self.encounter.boss["hp"] and ready and self.x >= self.EXIT and self.grounded and self.state == 'playing':
-            if cooperative:
-                self.at_exit = True
-            elif self.practice or self.stage==2:
-                self.state='won'
-            else:
-                total=self.total_ticks
-                self.start_stage(self.stage + 1)
-                self.total_ticks=total
+        if not cooperative and self.state == 'playing':
+            self.mission.advance(self.encounter, (self,))
+            if self.mission.ready(self.encounter) and self.in_evacuation_zone():
+                self.stage_cleared()
+
+    def in_evacuation_zone(self):
+        return self.x >= self.EXIT and self.grounded and abs(self.y - 400) <= 20
+
+    def stage_cleared(self):
+        self.cargo_secured = self.cargo_secured or self.mission.cargo
+        self.score += 1000 + 500 * self.mission.cargo
+        if self.practice or self.stage == 2:
+            self.state = 'won'
+            return
+        total, score, secured = self.total_ticks, self.score, self.cargo_secured
+        self.start_stage(self.stage + 1)
+        self.total_ticks, self.score, self.cargo_secured = total, score, secured
+
+    def clear_attacks(self):
+        self.bullets.clear()
+        self.effects.clear()
+        self.radiation.laser = self.radiation.darts = None
+
+    def restore_checkpoint(self):
+        self.x, self.y = self.checkpoint
+        self.hp, self.state = 3, 'playing'
+        self.vx = self.vy = 0
+        self.safe_until = self.tick + 72
+        self.support = self.ignore_platform = None
+        self.on_ramp = False
+        self.clear_attacks()
 
     def advance_bullets(self, now):
         for bullet in self.bullets[:]:
@@ -421,6 +470,9 @@ class RunGun:
     def bullet_targets(self, x):
         for wall in self.encounter.cover:
             yield 'cover', None, wall
+        for canister in self.encounter.canisters:
+            if canister[2] > 0 and abs(canister[0] - x) < 70:
+                yield 'canister', canister, self.encounter.canister_box(canister)
         yield from self.enemy_targets(x, 115)
         if self.stage == 2:
             for i, health in enumerate(self.objectives):
@@ -438,32 +490,39 @@ class RunGun:
     def bullet_hit(self, start, end, bullet):
         diameter = 2 * round(bullet.radius * .65)
         contacts = ((segment[0], kind, target, box) for kind, target, box in self.bullet_targets(end[0])
-                    if (segment := box.inflate(diameter, diameter).clipline(start, end)))
-        hit = min(contacts, key=lambda contact: math.dist(start, contact[0]), default=None)
-        if hit is None:
-            return False
-        (x, y), kind, target, box = hit
-        point = (max(box.left, min(box.right - 1, x)), max(box.top, min(box.bottom - 1, y)))
-        color = config.WEAPON_DEFS[bullet.weapon_name].color
-        if kind == 'unit':
-            self.encounter.damage(target, bullet.damage, point, color, bullet.character)
-        elif kind == 'crab':
-            self.damage_crab(target, bullet.damage, point, color, bullet.character)
-        elif kind == 'core':
-            self.objectives[target] = min(10, self.objectives[target] + bullet.damage)
-            self.encounter.effect('hit', point, color, element=bullet.character)
-            if self.objectives[target] >= 10:
-                self.encounter.effect('kill', box.center)
-        else:
-            self.encounter.effect('cover', point, (171, 133, 102))
-        return True
+                    if id(target) not in bullet.hit_targets and
+                    (segment := box.inflate(diameter, diameter).clipline(start, end)))
+        for (x, y), kind, target, box in sorted(contacts, key=lambda contact: math.dist(start, contact[0])):
+            point = (max(box.left, min(box.right - 1, x)), max(box.top, min(box.bottom - 1, y)))
+            if kind == 'unit':
+                self.encounter.damage(target, bullet.damage, point, bullet.color, bullet.character)
+            elif kind == 'crab':
+                self.damage_crab(target, bullet.damage, point, bullet.color, bullet.character)
+            elif kind == 'canister':
+                self.encounter.damage_canister(target, bullet.damage)
+            elif kind == 'core':
+                self.objectives[target] = min(10, self.objectives[target] + bullet.damage)
+                self.encounter.effect('hit', point, bullet.color, element=bullet.character)
+                if self.objectives[target] >= 10:
+                    self.encounter.effect('evac_objective', box.center, (135, 237, 218))
+                    self.encounter.effect('kill', box.center)
+            else:
+                self.encounter.effect('cover', point, (204, 156, 116))
+            if bullet.weapon_name == 'sniper' and not bullet.hit_targets and (
+                    kind == 'crab' or kind == 'unit' and target['kind'] != 'boss'):
+                bullet.hit_targets.add(id(target))
+                continue
+            return True
+        return False
 
     def damage_crab(self, crab, amount, point, color, element=None):
+        if crab[1] <= 0:
+            return
         crab[1] = max(0, crab[1] - amount)
         self.encounter.effect('hit', point, color, element=element)
         if not crab[1]:
             self.encounter.effect('kill', self.crab_rect(crab[0]).center,
-                                  element='ice' if crab[0] in self.frozen else None)
+                                  element='ice' if crab[0] in self.encounter.frozen_crabs else element)
 
     def core_rect(self,i):
         return pygame.Rect(self.EXIT - 25, 260 + 100 * i, 50, 35)
@@ -483,88 +542,4 @@ class RunGun:
         elif self.state == 'playing' and action in RADIATION_ACTIONS:
             self.radiation.cast(action)
         elif self.state == 'playing' and action in ('skill1', 'skill2'):
-            character = config.CHARACTER_DEFS.get(self.player.character)
-            if character:
-                slot = 'K' if action == 'skill1' else 'L'
-                skill = next(skill for skill in character.skills if skill.key_name == slot)
-                kind, cooldown = skill.skill_type, skill.cooldown_ms
-            elif action == 'skill1':
-                kind, cooldown = 'fisher_grenade', 4000
-            else:
-                return
-            if self.tick < self.cast_ready.get(kind, 0):
-                return
-            self.cast_ready[kind] = self.tick + math.ceil(cooldown * .06)
-            self.player.animation_skill = kind
-            self.player.animation_skill_at = self.tick * 1000 // 60
-            if kind == 'water_heal':
-                for ally in self.party:
-                    if ally.state=='playing':ally.hp=min(3,ally.hp+1)
-            elif kind == 'water_boost':
-                for ally in self.party:
-                    if ally.state=='playing':ally.player.apply_fire_speed_buff('water_boost_until',ally.tick*1000//60,6000)
-            angles = {'fireball': (-32,-16,0,16,32), 'ice_balls': (-56,-40,-24,-8,8,24,40,56)}.get(kind,(0,))
-            ax,ay=self.aim_direction()
-            bearing=math.atan2(ay,ax)
-            for angle in angles:
-                effect = {'fisher_grenade':'grenade','ice_balls':'ice_ball'}.get(kind,kind)
-                if kind=='fireball' and abs(angle)==16:
-                    effect='fire_rocket'
-                speed = {'grenade':6,'fireball':7,'fire_rocket':7,'ice_ball':6,'ice_floor':3.5}.get(effect,0)
-                fx = self.x + (self.facing*95 if kind in ('magnetic_storm','fire_wall') else 0)
-                self.effects.append([effect, fx, self.y-22, speed*math.cos(bearing+math.radians(angle)),
-                                     speed*math.sin(bearing+math.radians(angle))-(2 if effect=="grenade" else 0), self.tick])
-
-    def advance_effects(self):
-        self.frozen = {k:v for k,v in self.frozen.items() if v[1]>self.tick}
-        for effect in self.effects[:]:
-            kind,x,y,dx,dy,start=effect
-            age=self.tick-start
-            if kind=='blast':
-                if age>=14:self.effects.remove(effect)
-                continue
-            if kind=="grenade":effect[4]+=.11
-            effect[1]+=dx
-            effect[2]+=dy
-            durations={'grenade':54,'fire_wall':150,'ice_floor':150,'magnetic_storm':180,
-                       'water_heal':40,'water_boost':40,'lightning':18}
-            expired=age>=durations.get(kind,150)
-            radius={'grenade':65,'fire_wall':82,'ice_floor':65,'lightning':280,'magnetic_storm':125}.get(kind,20)
-            if kind=='grenade':
-                point=effect[1:3]
-                ground=dy>=0 and any(p.left<=point[0]<p.right and y<=p.top<=point[1]+5 for p in self.platforms)
-                impact=any(u['hp']>0 and self.encounter.box(u).inflate(8,8).collidepoint(point) for u in self.encounter.units)
-                if not impact:impact=any(hp and abs(origin-point[0])<70 and self.crab_rect(origin).collidepoint(point) for origin,hp in self.crabs)
-                if not (expired or ground or impact):continue
-                expired=True
-                self.effects.append(['blast',point[0],point[1],0,0,self.tick])
-            if kind not in ('water_heal','water_boost'):
-                element = SKILL_ELEMENTS.get(kind)
-                color = config.CHARACTER_DEFS[element].color if element else (255, 175, 85)
-                pulse=(age==1 if kind=='lightning' else age%30==0 if kind in ('fire_wall','magnetic_storm','ice_floor') else True)
-                if pulse:
-                    for u in self.encounter.units:
-                        if u['hp']<=0 or abs(u['x']-effect[1])>radius+90:continue
-                        rect=self.encounter.box(u)
-                        near=(max(rect.left,min(effect[1],rect.right)),max(rect.top,min(effect[2],rect.bottom)))
-                        if math.dist(near,effect[1:3])<=radius:
-                            self.encounter.damage(u, config.SKILL_DAMAGE.get(kind, 1), near, color, element)
-                            if kind in ('fire_rocket','fireball','ice_ball','grenade'):expired=True
-                for crab in self.crabs:
-                    if not crab[1] or abs(crab[0]-effect[1])>radius+65:
-                        continue
-                    rect=self.crab_rect(crab[0])
-                    if math.dist(rect.center,effect[1:3])>radius:
-                        continue
-                    if kind=='ice_floor':
-                        self.frozen.setdefault(crab[0], (self.tick,self.tick+120))
-                    elif kind in ('fire_wall','magnetic_storm') and age%30:
-                        continue
-                    elif kind=='lightning' and age>1:
-                        continue
-                    else:
-                        self.damage_crab(crab, config.SKILL_DAMAGE.get(kind, 1), rect.center, color, element)
-                    if kind in ('fireball','fire_rocket','ice_ball','grenade'):
-                        expired=True
-            if expired:
-                self.effects.remove(effect)
+            cast_skill(self, action)

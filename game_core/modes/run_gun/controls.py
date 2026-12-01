@@ -13,6 +13,10 @@ SHOOT, LOCK, USE, JUMP = (1, 2, 4, 8)
 SKILLS = ('skill1', 'skill2', 'laser', 'dart')
 
 
+def portrait_controls(canvas_height, scene_height):
+    return canvas_height >= scene_height * 2.7
+
+
 def bindings_for(controls):
     return {name.removeprefix('p1_'): controls.get(name, default) for name, default in DEFAULT_CONTROLS.items()}
 
