@@ -93,8 +93,8 @@ class RenderSurface:
                 rows[row] |= mask
         return rect
 
-    def blit_pixels(self, image, position):
-        self.mark(self.surface.blit(image, position, special_flags=self.blit_flags))
+    def blit_pixels(self, image, position, area=None):
+        self.mark(self.surface.blit(image, position, area, special_flags=self.blit_flags))
 
     def restore_background(self, target, background, margin_color='black'):
         bounds = background.get_rect(topleft=self.offset)
@@ -205,12 +205,16 @@ def _effect_buffer(size):
     return pygame.Surface(size, pygame.SRCALPHA)
 
 
-def effect_layer(target, size):
+def effect_layer(target, size, *, capacity=None):
     """Keep effect coordinates logical while drawing into physical pixels."""
     if not isinstance(target, RenderSurface):
         return pygame.Surface(size, pygame.SRCALPHA)
     pixels = tuple(target.length(value) for value in size)
-    buffer = _effect_buffer(pixels)
+    if capacity is None:
+        buffer = _effect_buffer(pixels)
+    else:
+        # Pulsing effects use only their current rectangle of a stable backing surface.
+        buffer = _effect_buffer(tuple(target.length(value) for value in capacity)).subsurface((0, 0, *pixels))
     buffer.fill((0, 0, 0, 0))
     return RenderSurface(buffer, size, pixels, (0, 0))
 

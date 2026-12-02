@@ -26,11 +26,11 @@ class RunGunRoom:
         self.actors = [RunGun(stage, player=previous[slot].player if slot in previous else None)
                        for slot in self.player_slots]
         self._actors_by_slot = dict(zip(self.player_slots, self.actors))
+        for slot, actor in self._actors_by_slot.items():
+            actor.slot = slot
         lead = self.actors[0]
         for actor in self.actors[1:]:
-            actor.crabs = lead.crabs
-            actor.mission = lead.mission
-            actor.encounter = lead.encounter
+            self._share_stage(actor, lead)
         self._sync_party()
         hp_mult = lead.encounter.hp_scale
         for unit in lead.encounter.units:
@@ -45,6 +45,12 @@ class RunGunRoom:
         self.rescue = dict.fromkeys(self.player_slots, 0)
         self.camera = 0
         self.epoch += 1
+
+    @staticmethod
+    def _share_stage(actor, lead):
+        actor.crabs, actor.mission, actor.encounter = lead.crabs, lead.mission, lead.encounter
+        actor.player.owned_characters = lead.player.owned_characters
+        actor.player.owned_weapons = lead.player.owned_weapons
 
     def _sync_party(self):
         self.party = tuple(actor for slot, actor in self._actors_by_slot.items() if slot not in self.departed)
@@ -90,13 +96,17 @@ class RunGunRoom:
         previous = self._actors_by_slot.get(slot)
         teammate = max((actor for actor in self.party if actor is not previous),
                        key=lambda actor: (actor.state == 'playing', actor.marker_index, actor.x), default=None)
-        actor = RunGun(self.stage)
-        actor.crabs, actor.mission, actor.encounter = lead.crabs, lead.mission, lead.encounter
+        actor = RunGun(self.stage, player=previous.player if previous is not None else None)
+        actor.slot = slot
+        if previous is not None:
+            actor.support_ammo = previous.support_ammo
+        self._share_stage(actor, lead)
         actor.tick = actor.encounter.clock
         actor.safe_until = actor.tick + 72
         if teammate is not None:
             actor.x, actor.y = teammate.x, teammate.y
             actor.grounded, actor.support, actor.on_ramp = teammate.grounded, teammate.support, teammate.on_ramp
+            actor.climbing = teammate.climbing
             actor.checkpoint, actor.marker_index = teammate.checkpoint, teammate.marker_index
         self._actors_by_slot[slot] = actor
         self._actors_by_slot = dict(sorted(self._actors_by_slot.items()))
@@ -124,6 +134,13 @@ class RunGunRoom:
             self.phase = 'lost'
             return
         world, mission = actors[0].encounter, actors[0].mission
+        previous_episode = mission.sortie.episode
+        if mission.sortie.tick(actors):
+            if (previous_episode is None) != (mission.sortie.episode is None):
+                self.epoch += 1
+                self.camera = actors[0].camera
+                self.rescue = dict.fromkeys(self.player_slots, 0)
+            return
         world.advance(actors)
         marker=max(a.marker_index for a in actors)
         for a in actors:
@@ -165,7 +182,7 @@ class RunGunRoom:
         if mission.ready(world) and all(a.in_evacuation_zone() for a in alive):
             self.cargo_secured = self.cargo_secured or mission.cargo
             self.score += 1000 + 500 * mission.cargo
-            if self.stage==2:
+            if self.stage == len(leader.STAGES) - 1:
                 self.phase='won'
             else:
                 self.start_stage(self.stage+1)
@@ -176,8 +193,9 @@ class RunGunRoom:
                       cooldowns=a.cast_ready,aim=getattr(a,"aim",None),skill=a.player.animation_skill,cast=a.player.animation_skill_at,shot=a.player.last_shot_time,
                       facing=a.facing,crouching=getattr(a,'crouching',False),grounded=a.grounded,
                       boost=a.player.water_boost_until, guard=a.safe_until, rescue=self.rescue[slot], marker=a.marker_index,
+                      support_ammo=a.support_ammo,
                       shield=(a.player.fire_shield_until, a.player.fire_shield_hits),
-                      laser_until=a.radiation.laser_until, radiation=a.radiation.snapshot())
+                      laser_until=a.radiation.laser_until, radiation=a.radiation.snapshot(), dart_charge=a.radiation.charge)
                  for slot,a in self._actors_by_slot.items() if slot not in self.departed]
         a=self.actors[0]
         bullets = [bullet for actor in self.actors for bullet in actor.bullets]
@@ -195,7 +213,12 @@ class RunGunRoom:
             camera=self.camera,clock=a.encounter.clock,
             encounter=a.encounter.snapshot(self.camera),crabs=a.crabs,objectives=a.objectives,winch=a.mission.elapsed,
             winch_at=a.mission.winch_at,cargo=a.mission.cargo,cargo_secured=self.cargo_secured,score=self.score,
+            operations=a.mission.operations.snapshot(),
+            sortie=a.mission.sortie.snapshot(),
+            crew_released=a.mission.crew_released, crew_recruits=a.mission.crew_recruits,
+            weapon_collected=a.mission.weapon_collected.copy(),
+            owned_characters=a.player.owned_characters.copy(), owned_weapons=a.player.owned_weapons.copy(),
             total_ticks=self.tick,
-            effects=[e for actor in self.actors for e in actor.effects],
+            effects=[e for actor in self.actors for e in actor.visible_effects()],
             bullets=rounds, bullet_styles=[(bullet.radius, bullet.color) for bullet in bullets],
             bullet_missiles=missiles))

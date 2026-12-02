@@ -3,6 +3,7 @@ import math
 import weakref
 import pygame
 from game_core import config, entities as E
+from game_core.ocean_skills import OceanSkillShot
 from game_core.bosses.skills import BossSignature
 from game_core.bosses.leviathan import LeviathanBoss
 from game_core.bosses import abyss as A, trench as T
@@ -54,6 +55,7 @@ SCHEMA['NiuShieldShard'] = SCHEMA['BossProjectile'] + ['index', 'width', 'origin
 SCHEMA['NiuFanBullet'] = SCHEMA['BossProjectile'] + ['red']
 SCHEMA['OrochiFireball'] = SCHEMA['BossProjectile'] + ['color']
 SCHEMA['OrochiSideOrb'] = SCHEMA['BossProjectile'] + ['ice']
+SCHEMA['OceanSkillShot'] = SCHEMA['BossProjectile'] + ['motion', 'travel']
 SCHEMA['MechaLizardBoss'] = SCHEMA['Boss'] + 'skill_index current_skill skill_started_at self_telegraphed'.split()
 SCHEMA['AncientWhaleBoss'] = SCHEMA['MechaLizardBoss'] + ['suction_start_hp', 'swim_direction', 'swim_turn_at']
 SCHEMA['LeviathanBoss'] = SCHEMA['AncientWhaleBoss'] + 'phase phase_at gate deadline overdue inhale_wake_age'.split()
@@ -71,6 +73,7 @@ CLASSES.update({name: getattr(A, name) for name in ('MechaLizardBoss', 'AncientW
 CLASSES.update(LeviathanBoss=LeviathanBoss, ShieldfishBoss=T.ShieldfishBoss, TrenchSpire=T.TrenchSpire, TrenchBolt=T.TrenchBolt)
 CLASSES.update(BossSignature=BossSignature, OrochiBoss=O.OrochiBoss, OrochiFireball=O.OrochiFireball)
 CLASSES['OrochiSideOrb'] = O.OrochiSideOrb
+CLASSES['OceanSkillShot'] = OceanSkillShot
 COLLECTIONS = 'enemies bullets coins gift_boxes gift_boats particles explosions fire_walls ice_floors skill_projectiles magnetic_storms radiation_lasers lightnings dart_shields boss_projectiles warned_boss_shots enemy_projectiles'.split()
 GAME_FIELDS = 'trench_cannon_at trench_cannon_side background_scroll_ticks bg_transition_until current_level chapter infinite_mode infinite_background_level player_invincible_until level_title_until level_transition_end level_fade_in_until rage_banner_until gift_lightning_icon_until gift_lightning_remaining gift_fire_until gift_ice_until player_hp max_player_hp score infinite_deaths infinite_start_time infinite_music_variant infinite_boss_index victory_end campaign_elapsed_ms campaign_start_level campaign_bosses_defeated campaign_enemies_defeated campaign_deaths campaign_restarts revive_count kill_count level_kills leak_count lives warned_boss_shots_at laser_impacts water_heal_effects muzzle_flashes skill_flash'.split()
 GAME_FIELDS += ['enemy_freeze_until', 'ice_field_slot', 'radiation_wave', 'finale_whale']
@@ -80,6 +83,27 @@ DEFINITION_KEYS += ['encounter_hp', 'whale_trial']
 
 DEFINITION_KEYS.extend(('resistance_tier', 'suction_interrupt_hp'))
 DATA_KEYS.update(DEFINITION_KEYS)
+DATA_KEYS.update(('rescue_pos', 'chest_pos', 'expires_at', 'hold_since', 'holder_slot',
+                  'result', 'reward_gold', 'healed', 'pearl_positions', 'collected'))
+
+
+def _particle_fields(effect):
+    # Particle.draw truncates centers before applying the display transform.
+    # Keep size and lifetime exact: they determine the final radius and alpha.
+    return {'particles': [
+        {'x': int(p['x']), 'y': int(p['y']), 'size': p['size'],
+         'life': p['life'], 'max_life': p['max_life'], 'color': list(p['color'])}
+        for p in effect.particles]}
+
+
+def _visual_sparks(explosion):
+    # Streak and shard endpoints use the unrounded center. Only streaks also
+    # need velocity. The other spark types draw integer-centered circles.
+    if explosion.element in ('fire', 'ice'):
+        keys = ('x', 'y', 'size', 'vx', 'vy') if explosion.element == 'fire' else ('x', 'y', 'size')
+        return [{key: spark[key] for key in keys} for spark in explosion.sparks]
+    return [{'x': int(s['x']), 'y': int(s['y']), 'size': s['size']} for s in explosion.sparks]
+
 
 def encode_world(game):
     """Capture a full frame with monotonic world IDs, never memory addresses."""
@@ -103,7 +127,11 @@ def encode_world(game):
             seen.add(ident)
             record = {'id': ident, 'type': name, 'fields': {}}
             records.append(record)
-            record['fields'] = {k: value(getattr(obj, k)) for k in SCHEMA[name] if hasattr(obj, k)}
+            if name == 'Particle':
+                record['fields'] = _particle_fields(obj)
+            else:
+                record['fields'] = {k: _visual_sparks(obj) if k == 'sparks' else value(getattr(obj, k))
+                                    for k in SCHEMA[name] if hasattr(obj, k)}
             for attr in ('edef', 'bdef'):
                 if hasattr(obj, attr):
                     record[attr] = {k: value(v) for k,v in getattr(obj, attr).items() if k in DEFINITION_KEYS}
@@ -126,7 +154,9 @@ def encode_world(game):
             players.append({'slot': getattr(player, 'slot', slot), 'id': entity(player), 'alive': getattr(player, 'alive', True),
                             **{k:value(getattr(player,k)) for k in SCHEMA['Player'] if hasattr(player,k)}})
         fields = {k:value(getattr(game,k)) for k in GAME_FIELDS if hasattr(game,k)}
+        # Older renderers reject extra game fields but ignore optional world sections.
         return {'version':1, 'time_ms':config.game_ticks(), 'game':fields, 'players':players,
+                'salvage':value(getattr(game, 'salvage', None)),
                 'boss':entity(game.boss) if game.boss else None,
                 'collections':{k:[entity(o) for o in getattr(game,k,())] for k in COLLECTIONS}, 'objects':records}
     finally:

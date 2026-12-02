@@ -13,11 +13,12 @@ from game_core.menu_style import BRASS, GOLD, MUTED, PAPER, SIGNAL
 from game_core.render import RenderSurface
 from game_core.game import BACKGROUND_SCROLL_TICKS, BG_FADE_MS, GameState
 from game_core.sounds import start_music
-from online.shared.protocol import COOP_MODES
+from online.shared.protocol import COOP_MODES, COOP_WIRE_IDS
 from .interpolation import PositionBuffer, LocalPrediction
 
 
 ROOM_MODES = {'campaign': '战役', 'infinite': '无限模式', **COOP_MODES}
+OLD_ROUTE_HOST = '房主的横版撤离版本较旧，请更新游戏后重新组队。'
 PAUSE_STATUS = {'orientation_mismatch': '请将屏幕转至房间方向', 'disconnected': '等待队友重连',
                 'suspended': '等待队友返回游戏', 'shop': '等待开店玩家关闭商店',
                 'server_error': '联机服务发生错误'}
@@ -109,10 +110,13 @@ class LAN:
                                  or not bool(getattr(transport.bridge, 'joinOnly', False)))
         self.page = 'home'
         self.text = ''
+        self.join_side_menu = None
         self.last_send = 0
         self.last_input = None
         self.settings_sent = False
         self.caps_sent = False
+        self.host_modes = None
+        self.leaving_old_routes = False
         self.side_view = None
         self.requested_mode = None
         self.presentation = None
@@ -186,6 +190,7 @@ class LAN:
         self.caps_sent = False
         self.side_view = None
         self.requested_mode = None
+        self.join_side_menu = None
         self.page = 'home'
         self.presentation = None
         self.scene = None
@@ -214,13 +219,27 @@ class LAN:
     def request_leave(self, game):
         game.request_exit(self.leave, title='离开房间？', message='你将离开当前对局。', label='确认离开')
 
+    def _draw_join_backdrop(self, game):
+        if self.join_side_menu is None:
+            menu_ui.draw_home(game, entrances=True, can_create=self.can_create_rooms)
+        else:
+            self.join_side_menu.menu.frame((), None)
+
+    def _cancel_join(self):
+        if self.join_side_menu is None:
+            self.home()
+        else:
+            side_menu, self.join_side_menu = self.join_side_menu, None
+            pygame.key.stop_text_input()
+            side_menu.resume()
+
     def draw_join_form(self, game, events):
         for event in events:
             if event.type == pygame.TEXTINPUT:
                 self.text = (self.text + event.text)[:300]
             elif event.type == pygame.KEYDOWN:
                 if event.key == pygame.K_ESCAPE:
-                    self.home()
+                    self._cancel_join()
                     return
                 if event.key == pygame.K_BACKSPACE:
                     self.text = self.text[:-1]
@@ -235,7 +254,7 @@ class LAN:
         cancel, join = menu_dialogs.action_pair(panel)
         value = self.join_value()
 
-        menu_ui.draw_home(game, entrances=True)
+        self._draw_join_backdrop(game)
         game._draw_scrim(159)
         menu_ui._panel(game, panel, fill=PAPER, edge=BRASS, radius=14)
         menu_ui._text(game, '加入房间', pygame.Rect(field.x, panel.y + 13, field.w, 42),
@@ -251,7 +270,7 @@ class LAN:
             if event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 pos = config.window_to_game(event.pos)
                 if cancel.collidepoint(pos):
-                    self.home()
+                    self._cancel_join()
                     return
                 if value and join.collidepoint(pos):
                     self.start_room('join', value)
@@ -268,11 +287,15 @@ class LAN:
 
     def start_room(self, mode, value=''):
         pygame.key.stop_text_input()
+        self.join_side_menu = None
+        self.host_modes = None
+        self.leaving_old_routes = False
         self.page = 'room'
         self.transport.begin(mode, value)
 
-    def join_form(self):
+    def join_form(self, *, side_menu=None):
         self.text = ''
+        self.join_side_menu = side_menu
         self.notice_until = 0
         self.page = 'join'
         if isinstance(self.transport, BrowserTransport):
@@ -293,7 +316,8 @@ class LAN:
             rows.append(('输入房间号', self.join_form))
         if state:
             if 'extra_modes' in state and not self.caps_sent:
-                self.transport.send({'type': 'mode_caps', 'modes': [m for m in state['extra_modes'] if m in COOP_MODES]})
+                self.transport.send({'type': 'mode_caps', 'modes': [
+                    mode for mode, wire_id in COOP_WIRE_IDS.items() if wire_id in state['extra_modes']]})
                 self.caps_sent = True
             orientation = state['orientation']
             wrong_direction = [f"P{p['slot']}" for p in state['players']
@@ -360,6 +384,8 @@ class LAN:
             address = str(getattr(self.transport, 'address', ''))
             if not detail and host and address.startswith('联机证书'):
                 detail = address
+            elif not detail and host and self.requested_mode in COOP_MODES:
+                detail = f'等待支持{ROOM_MODES[self.requested_mode]}的队友加入后切换玩法'
             elif not detail and len(labels) < 2:
                 detail = '至少 2 人可开局'
             if monotonic() < self.notice_until and self.notice.startswith('邀请链接'):
@@ -367,11 +393,12 @@ class LAN:
             roster = f"{len(labels)}/{state.get('max_players', 2)} 人"
             detail = '\n'.join(filter(None, (' · '.join([roster, *labels[:2]]), ' · '.join(labels[2:]), detail)))
         invite = str(self.transport.invite) if state else ''
-        self.draw_room(game, rows, events, detail or '正在连接房间…', invite)
+        title = f"{ROOM_MODES[state['mode']]}房间" if state else '联机房间'
+        self.draw_room(game, rows, events, detail or '正在连接房间…', invite, title=title)
 
-    def draw_room(self, game, rows, events, detail, invite):
+    def draw_room(self, game, rows, events, detail, invite, *, title='联机房间'):
         rects = menu_ui.room_action_rects(len(rows))
-        copy_rect = menu_ui.draw_room(game, rows, rects, detail, invite)
+        copy_rect = menu_ui.draw_room(game, rows, rects, detail, invite, title=title)
         shortcuts = dict(zip(menu_ui.room_shortcuts(len(rows)), (action for _, action in rows)))
         for event in events:
             pos = None
@@ -412,6 +439,8 @@ class LAN:
             self.perf_frame = started
         previous_state, state = self.state, self.transport.state
         self.state = state
+        if state and 'extra_modes' in state:
+            self.host_modes = state['extra_modes']
         if (game.exit_prompt is not None and not game.confirming_application_exit and previous_state and state
                 and previous_state.get('match_id') != state.get('match_id')):
             game.dismiss_exit_prompt()
@@ -421,10 +450,15 @@ class LAN:
             if self.page == 'join':
                 result = str(self.transport.bridge.joinResult)
                 if result == 'join':
+                    self.join_side_menu = None
                     self.page = 'room'
                     events = ()
                 elif result == 'cancel':
-                    self.home()
+                    side_menu = self.join_side_menu
+                    self._cancel_join()
+                    if side_menu is not None:
+                        self.draw_illustrated(window, lambda: side_menu.menu.frame((), None))
+                        return True
                     events = ()
         direction = 'landscape' if config.MOBILE_LANDSCAPE_VIEW else 'portrait'
         away = hidden or (not game.web and not pygame.key.get_focused()
@@ -438,7 +472,7 @@ class LAN:
             self.hidden = away
             self.send('suspend' if away else 'resume')
         if self.transport.ended:
-            detail = JOIN_ERRORS.get(str(self.transport.error), '房间已关闭')
+            detail = OLD_ROUTE_HOST if self.leaving_old_routes else JOIN_ERRORS.get(str(self.transport.error), '房间已关闭')
             self.home()
             self.message(detail)
             state = None
@@ -449,6 +483,8 @@ class LAN:
                 or isinstance(self.transport, BrowserTransport) and self.transport.leaveResult):
             self.leave_task = None
             self.home()
+            if self.leaving_old_routes:
+                self.message(OLD_ROUTE_HOST)
             state = None
             events = ()
             if not game.confirming_application_exit:
@@ -464,13 +500,20 @@ class LAN:
             self.draw_home(game, events, window)
         elif self.page == 'join':
             if isinstance(self.transport, BrowserTransport):
-                self.draw_illustrated(window, lambda: menu_ui.draw_home(
-                    game, entrances=True, can_create=self.can_create_rooms))
+                self.draw_illustrated(window, lambda: self._draw_join_backdrop(game))
             else:
                 self.draw_illustrated(window, lambda: self.draw_join_form(game, events))
         elif state and state['mode'] not in ROOM_MODES:
             self.draw_illustrated(window, lambda: self.draw_room(
                 game, [('离开房间', lambda: self.request_leave(game))], events, '此玩法已下线，请房主更新游戏', ''))
+        elif (state and state.get('world', {}).get('kind') == 'run_gun' and self.host_modes is not None
+              and COOP_WIRE_IDS['run_gun'] not in self.host_modes):
+            # Older hosts restore an existing seat by token before checking its map catalog.
+            if not self.leaving_old_routes:
+                self.leaving_old_routes = True
+                self.leave()
+            self.draw_illustrated(window, lambda: self.draw_room(
+                game, [('离开房间', self.leave)], events, OLD_ROUTE_HOST, ''))
         elif state and state.get('world'):
             if state['world'].get('kind') == 'run_gun':
                 from game_core.modes.run_gun.view import SideView
@@ -704,7 +747,7 @@ class LAN:
 
     def _prepare_next_panorama(self, view, level, size):
         from game_core.asset_loader import image_variant
-        from game_core.background import prepare_web_panorama
+        from game_core.background import is_web_panorama_reduction, prepare_web_panorama
 
         next_level = level % len(config.INFINITE_BOSS_HP) + 1 if view.infinite_mode else level + 1
         if next_level > len(config.LEVEL_CONFIGS):
@@ -714,11 +757,12 @@ class LAN:
             return
         key = next_level, size, image_variant()
         if key != self.panorama_key:
+            keep_bands = is_web_panorama_reduction(self.panorama_key, key)
             self.panorama_key = key
             if next_level == 12:
                 from game_core.main import _load_browser_level_art
                 self.panorama_steps = _load_browser_level_art(*key, (), ())
-            else:
+            elif not keep_bands:
                 self.panorama_steps = prepare_web_panorama(*key)
         if self.panorama_steps is not None and next(self.panorama_steps, True) is True:
             self.panorama_steps = None
@@ -740,7 +784,7 @@ class LAN:
 
     def _warm_shop_art(self, players, owned_characters):
         from game_core import asset_loader
-        from game_core.animation import player_combat_sheets
+        from game_core.animation import frame, player_combat_sheets
 
         characters = tuple(dict.fromkeys(p.character for p in players))
         owned = tuple(owned_characters)
@@ -755,7 +799,7 @@ class LAN:
                 sheets.extend(player_combat_sheets(character))
             self.shop_art = (name for name in sheets if name not in self.prepared_shop_art)
         if name := next(self.shop_art, None):
-            asset_loader.image_asset(asset_loader.sprite_sheet_path(name))
+            frame(name, 0)
             self.prepared_shop_art.add(name)
 
     def _battle_input(self, view, state, me, events, away, touch_active):

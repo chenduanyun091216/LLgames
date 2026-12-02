@@ -283,7 +283,7 @@ async def websocket(request):
     host = request.app.get(HOST_KEY)
     room = request.app[ROOM_KEY] if host is None else None
     version = VERSION if host is None else host.version
-    ws = web.WebSocketResponse(max_msg_size=MAX_MESSAGE, heartbeat=10, receive_timeout=30, compress=False)
+    ws = web.WebSocketResponse(max_msg_size=MAX_MESSAGE, heartbeat=10, receive_timeout=30, compress=True)
     await ws.prepare(request)
     peer = None
     async def error(message):

@@ -170,9 +170,10 @@ class WebServerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for name, source_size, default_size, hd_size in (
-                ('anim_player1_run.png', (2880, 720), (1152, 288), (1536, 384)),
+                ('anim_player1_run.png', (2880, 720), (288, 288), (384, 384)),
                 ('bg1.png', (2880, 720), (1620, 405), (2160, 540)),
                 ('bg2.png', (1920, 2880), (1200, 1800), (1600, 2400)),
+                ('evacuation-harbor.png', (1672, 941), (1254, 706), (1672, 941)),
             ):
                 source = root / name
                 Image.new('RGBA', source_size, (10, 20, 30, 150)).save(source)
@@ -180,12 +181,16 @@ class WebServerTests(unittest.TestCase):
                 output.mkdir(exist_ok=True)
                 hd_output = root / 'hd'
                 prepare_image(source, output, hd_output)
-                filename = source.with_suffix('.jpg').name if name.startswith('bg') else name
                 for directory, expected_size in ((output, default_size), (hd_output, hd_size)):
-                    with Image.open(directory / filename) as image:
-                        self.assertEqual(image.size, expected_size)
-                        if name.startswith('anim'):
-                            self.assertEqual(image.getpixel((0, 0)), (10, 20, 30, 150))
+                    if name.startswith('anim'):
+                        for index in range(4):
+                            with Image.open(directory / source.stem / f'{index}.png') as image:
+                                self.assertEqual(image.size, expected_size)
+                                self.assertEqual(image.getpixel((0, 0)), (10, 20, 30, 150))
+                    else:
+                        with Image.open(directory / source.with_suffix('.jpg').name) as image:
+                            self.assertEqual(image.size, expected_size)
+                            self.assertEqual(image.format, 'JPEG')
                 with Image.open(source) as image:
                     self.assertEqual(image.size, source_size)
 

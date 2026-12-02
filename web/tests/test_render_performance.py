@@ -5,12 +5,107 @@ from unittest.mock import patch
 
 import pygame
 
-from game_core import asset_loader
+from game_core import asset_loader, character_fields, config, entities, render
+from game_core.entities import MagneticStorm
 from game_core.render import RenderSurface
 from game_core.sprites import _lit_sprite, _resize_sprite, blit_lit_sprite
 
 
 class WebRenderPerformanceTests(unittest.TestCase):
+    def test_projected_enemy_breathes_with_one_outline_per_idle_action_or_fallback_pose(self):
+        from game_core import sprites
+        poses = []
+        for color in ((220, 40, 55), (20, 180, 230), (120, 100, 95)):
+            pose = pygame.Surface((48, 40), pygame.SRCALPHA)
+            pose.fill(color)
+            poses.append(pose)
+        idle, action, fallback = poses
+        with patch.object(entities, 'make_enemy_surface', return_value=fallback):
+            enemy = entities.Enemy(next(e for e in config.ENEMY_DEFS if e['key'] == 'crab'))
+        enemy.x, enemy.y, enemy.breath_start_time = 100, 45, 0
+        enemy.breath_base, enemy._breath_src = fallback, enemy.surface
+        assets = {enemy.sprite_asset: idle, 'animations/enemies/enemy_crab_action.png': action}
+        pixels = pygame.Surface((300, 240), pygame.SRCALPHA)
+        target = RenderSurface(pixels, (200, 160), pixels.get_size(), (0, 0))
+        center = target.point((enemy.x, enemy.y + enemy.h // 2))
+        with patch.object(entities, 'image_asset', side_effect=assets.get), \
+             patch.object(entities, 'scale_surface_cached', side_effect=AssertionError('logical rescale')), \
+             patch.object(sprites, '_make_lit_sprite', wraps=sprites._make_lit_sprite) as outline, \
+             patch.object(config, 'game_ticks') as ticks:
+            for age, expected in ((0, idle), (800, idle), (3200, action), (3400, action), (0, fallback), (800, fallback)):
+                if expected is fallback:
+                    assets.clear()
+                ticks.return_value = age
+                pixels.fill((0, 0, 0, 0))
+                enemy.draw(target, visual_scale=1.25)
+                for actual, channel in zip(pixels.get_at(center), expected.get_at((0, 0))):
+                    self.assertAlmostEqual(actual, channel, delta=5)
+            self.assertEqual(outline.call_count, 3)
+
+    def test_breathing_reuses_the_pose_outline_while_changing_visible_size(self):
+        from game_core import sprites
+        pixels = pygame.Surface((120, 120), pygame.SRCALPHA)
+        target = RenderSurface(pixels, pixels.get_size(), pixels.get_size(), (0, 0))
+        pose = pygame.Surface((80, 80), pygame.SRCALPHA)
+        pygame.draw.circle(pose, 'white', (40, 40), 30)
+        widths = []
+        with patch.object(sprites, '_make_lit_sprite', wraps=sprites._make_lit_sprite) as outline:
+            for edge in (64, 68, 74, 80):
+                pixels.fill((0, 0, 0, 0))
+                blit_lit_sprite(target, pose, (60 - edge // 2, 60 - edge // 2), (20, 150, 230),
+                                logical_size=(edge, edge), breathing_size=(80, 80))
+                bounds = pixels.get_bounding_rect()
+                self.assertAlmostEqual(bounds.centerx, 60, delta=1)
+                widths.append(bounds.w)
+            outline.assert_called_once()
+        self.assertEqual(widths, sorted(set(widths)))
+
+    def test_expanding_air_wave_composites_only_its_ring(self):
+        size = (864, 512)
+        pixels = pygame.Surface(size, pygame.SRCALPHA)
+        target = RenderSurface(pixels, (480, 300), (816, 510), (23, -17), track_damage=True)
+        pixels.set_clip((10, 15, 830, 475))
+        duration = config.CHARACTER_FIELDS['radiation']['wave_ms']
+        for x, y in ((240, 180), (20, 12), (510, 180)):
+            for phase in (.17, .36, .64, .95):
+                with self.subTest(origin=(x, y), phase=phase):
+                    tick = round(duration * phase)
+                    pixels.fill((8, 21, 93, 120))
+                    with patch.object(character_fields, '_wave_bands', side_effect=lambda bounds, *_: [bounds]):
+                        character_fields.draw_air_wave(target, (x, y, 0), tick)
+                    expected = pygame.image.tobytes(pixels, 'RGBA')
+                    target.collect_damage()
+                    pixels.fill((8, 21, 93, 120))
+                    character_fields.draw_air_wave(target, (x, y, 0), tick)
+                    self.assertEqual(pygame.image.tobytes(pixels, 'RGBA'), expected)
+                    self.assertFalse(character_fields._wave_buffer(size).get_bounding_rect())
+                    dirty = target.collect_damage()
+                    if (x, y, phase) == (240, 180, .95):
+                        self.assertLess(sum(r.w * r.h for r in dirty), pixels.get_width() * pixels.get_height() // 2)
+
+    def test_pulsing_storm_reuses_one_backing_surface(self):
+        pixels = pygame.Surface((540, 420), pygame.SRCALPHA)
+        target = RenderSurface(pixels, (360, 280), pixels.get_size(), (0, 0))
+        storm = MagneticStorm(180, 140)
+        render._effect_buffer.cache_clear()
+        for now in range(1000, 1300, 17):
+            with patch.object(config, 'game_ticks', return_value=now):
+                storm.draw(target)
+        self.assertEqual(render._effect_buffer.cache_info().misses, 1)
+
+    def test_frozen_actors_share_art_at_the_same_size_and_scale(self):
+        size = (360, 180)
+        pixels = pygame.Surface(size, pygame.SRCALPHA)
+        target = RenderSurface(pixels, size, size, (0, 0))
+        entities._ice_shell_art.cache_clear()
+        for x in (90, 270):
+            entities.draw_ice_status(target, x, 100, 65, 76, 1000, frozen=True, frozen_until=2000)
+        left = pixels.subsurface((0, 0, 180, 180))
+        right = pixels.subsurface((180, 0, 180, 180))
+        self.assertTrue(left.get_bounding_rect())
+        self.assertEqual(pygame.image.tobytes(left, 'RGBA'), pygame.image.tobytes(right, 'RGBA'))
+        self.assertEqual(entities._ice_shell_art.cache_info().misses, 1)
+
     def test_scaled_assets_keep_recent_sizes_within_the_pixel_budget(self):
         image = pygame.Surface((2, 2), pygame.SRCALPHA)
         image.fill((20, 130, 220, 170))

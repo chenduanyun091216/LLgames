@@ -168,7 +168,7 @@ def native_quality_buttons(area):
             pygame.Rect(area.right - width, area.y, width, area.h))
 
 
-def draw_pause(game, *, shade, paid, scale_bounds):
+def draw_pause(game, *, shade, paid, scale_bounds, status=None, room_code=None):
     game._draw_scrim(shade, (1, 13, 17))
     panel, (first, second), settings, quality = pause_layout(game, paid=paid)
     _panel(game, panel, fill=PAPER, edge=BRASS, radius=14)
@@ -183,8 +183,10 @@ def draw_pause(game, *, shade, paid, scale_bounds):
         _draw_hold_button(game, second, '放弃复活', game.exit_hold_progress(pygame.time.get_ticks()))
         return
 
-    status = getattr(game, 'pause_status', '')
-    room_code = getattr(game, 'pause_room_code', '')
+    if status is None:
+        status = getattr(game, 'pause_status', '')
+    if room_code is None:
+        room_code = getattr(game, 'pause_room_code', '')
     _heading(game, '游戏暂停', panel)
     details = pygame.Rect(panel.x + 148, panel.y + 13, panel.w - 164, 38)
     if room_code:

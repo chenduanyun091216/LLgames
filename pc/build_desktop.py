@@ -58,7 +58,7 @@ def nuitka_command(platform, entry, destination, include_4k, jobs):
         ])
     else:
         # The hidden console preserves the LAN child's piped startup response.
-        command.extend(['--mode=standalone', '--windows-console-mode=hide',
+        command.extend(['--mode=standalone', '--assume-yes-for-downloads', '--windows-console-mode=hide',
                         f'--windows-icon-from-ico={icons / "app.ico"}'])
 
     asset_dirs = ['images', 'home', 'opening', 'ending']

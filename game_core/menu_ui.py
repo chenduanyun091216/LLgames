@@ -496,16 +496,21 @@ def room_action_rects(count):
     return rects
 
 
-def draw_room(game, rows, rects, status, invite):
+def draw_room(game, rows, rects, status, invite, *, title='联机房间'):
     _draw_entrance_scene()
     panel = _room_panel_rect()
     gold, rim = _HOME_GOLD, _HOME_BRASS
     game._draw_panel(*panel, accent=rim, fill=(4, 29, 33), r=12, alpha=255)
     heading = pygame.Rect(panel.left + 14, panel.top + 11, panel.w - 28, 37)
-    _text(game, '联机房间', heading, font=game.font_med, color=gold)
     code = invite.rsplit('?room=', 1)[-1].split('&', 1)[0]
+    title_rect = heading.copy()
     if len(code) == 4 and code.isascii() and code.isdigit():
-        _text(game, f'房间码  {code}', heading, font=game.font_tiny, color=gold, align='right')
+        code_label = f'房间码  {code}'
+        code_width = min(heading.w // 2, game.font_tiny.size(code_label)[0] + 4)
+        code_rect = pygame.Rect(heading.right - code_width, heading.y, code_width, heading.h)
+        _text(game, code_label, code_rect, font=game.font_tiny, color=gold, align='right')
+        title_rect.w -= code_width + 6
+    _text(game, title, title_rect, font=game.font_med, color=gold)
     Draw.line(config.SCR, rim, heading.bottomleft, heading.bottomright)
 
     lines = []

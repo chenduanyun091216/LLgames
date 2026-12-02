@@ -199,8 +199,13 @@ class MobileWebTests(unittest.TestCase):
     def test_radiation_laser_has_a_narrower_hitbox(self):
         laser = RadiationLaser(self.game.player)
         self.assertEqual(laser.beam_width(), int(self.game.player.SIZE[0] * 0.28))
-        self.assertEqual(laser.rect().width, laser.beam_width() + 20)
-        self.assertAlmostEqual(laser.rect().centerx, self.game.player.x, delta=1)
+        resting = laser.rect()
+        self.assertEqual(resting.width, laser.beam_width() + 20)
+        self.assertAlmostEqual(resting.centerx, self.game.player.x, delta=1)
+        laser.whip(1000)
+        self.assertGreater(laser.rect(1000).width, laser.rect(1450).width)
+        self.assertGreater(laser.rect(1450).width, resting.width)
+        self.assertEqual(laser.rect(1900), resting)
 
     def test_radiation_laser_hits_each_monster_but_plays_one_impact_sound(self):
         game = self.game
@@ -1713,6 +1718,23 @@ class MobileWebTests(unittest.TestCase):
             self.assertTrue(sounds.ensure_audio())
         init_mixer.assert_called_once_with(frequency=sounds.SAMPLE_RATE, size=-16, channels=1)
 
+    def test_music_preserves_original_pcm_at_stereo_device_rate(self):
+        original = pygame.mixer.get_init()
+        if original != (44100, -16, 2):
+            pygame.mixer.quit()
+            if original:
+                self.addCleanup(pygame.mixer.init, *original)
+            self.addCleanup(pygame.mixer.quit)
+            self.addCleanup(sounds._sound_cache.clear)
+            sounds._sound_cache.clear()
+            pygame.mixer.init(44100, -16, 2)
+        self.addCleanup(sounds.stop_music)
+        pcm = struct.pack('<4h', 1000, -2000, 3000, -4000) * 16
+        sounds._play_music_pcm(pcm)
+        track = pygame.mixer.Channel(0).get_sound()
+        self.assertIsNotNone(track)
+        self.assertEqual(track.get_raw(), pcm)
+
     def test_web_sound_does_not_cache_until_audio_is_available(self):
         key = 'shoot_pistol'
         sounds._sound_cache.pop(key, None)
@@ -2159,6 +2181,20 @@ class MobileWebTests(unittest.TestCase):
         first_disc, _ = next(shield.dart_positions(0))
         self.assertTrue(shield.hits(pygame.Rect(*first_disc, 1, 1), 0))
         self.assertFalse(shield.hits(pygame.Rect(first_disc[0] + 28, first_disc[1], 1, 1), 0))
+
+    def test_dart_hitboxes_follow_owner_and_released_discs_within_one_tick(self):
+        owner = SimpleNamespace(x=300, y=280)
+        shield = SpinningDarts(owner)
+        (x, y), _ = next(shield.dart_positions(0))
+        point = pygame.Rect(x, y, 1, 1)
+        self.assertTrue(shield.hits(point, 0))
+        owner.x += 400
+        self.assertFalse(shield.hits(point, 0))
+        point.x += 400 + shield.DART_HIT
+        shield.release(0)
+        self.assertFalse(shield.hits(point, 0))
+        shield.update(bounds=(1400, 800))
+        self.assertTrue(shield.hits(point, 0))
 
     def test_landscape_magnetic_storm_keeps_pushed_monster_inside_center_half(self):
         config.update_mobile_view((844, 390))

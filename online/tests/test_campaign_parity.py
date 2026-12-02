@@ -5,7 +5,7 @@ import unittest
 from unittest.mock import patch
 import pygame
 from game_core import config
-from game_core.entities import Bullet
+from game_core.entities import Bullet, Enemy
 from game_core.game import Game, GameState
 from online.adapters.core_adapter import OnlineGame, fixed_world
 from online.adapters.presentation import Presentation
@@ -13,6 +13,55 @@ from online.shared.world import WORLD_SIZES
 
 
 class CampaignParityTests(unittest.TestCase):
+    def test_seahorse_warning_shot_and_damage_reach_the_second_seat(self):
+        from game_core.ocean_skills import OceanSkillShot
+
+        room = OnlineGame(start_level=2)
+        views = [Presentation(pygame.Surface(room.world_size), integrated=integrated)
+                 for integrated in (False, True)]
+        definition = next(item for item in config.ENEMY_DEFS if item['key'] == 'seahorse')
+        enemy = Enemy(definition)
+        enemy.x, enemy.y = room.players[1].x - 35, 150
+        enemy.last_attack_time, enemy.attack_interval = 0, 1000
+        room.enemies.append(enemy)
+        room.tick, room.last_spawn_time = 8 * config.FPS, 8000
+        room.step()
+        self.assertGreater(enemy.special_attack_at, config.game_ticks())
+        self.assertGreater(enemy.special_aim, 0)
+        warning = json.loads(json.dumps(room.snapshot()))
+        for slot, view in enumerate(views, 1):
+            view.apply(warning, slot)
+            restored = view.view.enemies[0]
+            self.assertEqual(restored.special_attack_at, enemy.special_attack_at)
+            self.assertEqual(restored.special_aim, enemy.special_aim)
+            view.draw()
+
+        for _ in range(config.FPS):
+            room.step()
+            if room.enemy_projectiles:
+                break
+        shot, = room.enemy_projectiles
+        self.assertIsInstance(shot, OceanSkillShot)
+        frame = json.loads(json.dumps(room.snapshot()))
+        expected = pygame.Surface(room.world_size, pygame.SRCALPHA)
+        shot.draw(expected)
+        self.assertGreater(expected.get_bounding_rect().width, 0)
+        for slot, view in enumerate(views, 1):
+            view.apply(frame, slot)
+            restored, = view.view.enemy_projectiles
+            self.assertEqual((restored.motion, restored.travel), (shot.motion, shot.travel))
+            actual = pygame.Surface(room.world_size, pygame.SRCALPHA)
+            restored.draw(actual)
+            self.assertEqual(pygame.image.tobytes(actual, 'RGBA'), pygame.image.tobytes(expected, 'RGBA'))
+            view.draw()
+
+        first, second = room.players
+        first_hp, second_hp = first.hp, second.hp
+        second.x, second.y = shot.x, shot.y
+        room._update_enemy_projectiles(config.game_ticks(), [])
+        self.assertEqual((first.hp, second.hp), (first_hp, second_hp - 1))
+        self.assertFalse(room.enemy_projectiles)
+
     def test_niu_slam_damages_only_players_hit_by_the_axe(self):
         game = OnlineGame('hard')
         game._start_level(7)

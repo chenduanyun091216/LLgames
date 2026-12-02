@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 from aiohttp import web
 from qrcode import QRCode
 
-from online.shared.protocol import COOP_MODES, MAX_MESSAGE, UNIFIED_VERSION, ProtocolError, valid_id
+from online.shared.protocol import COOP_MODES, COOP_WIRE_IDS, MAX_MESSAGE, UNIFIED_VERSION, ProtocolError, valid_id
 from web.lan_entry import render_setup_page
 from .app import HOST_KEY, Peer, Room, guard, static_file, websocket
 
@@ -44,7 +44,7 @@ class MatchRoom(Room):
         available_modes = [mode for mode in COOP_MODES if self.mode_available(mode)]
         state.update(version=UNIFIED_VERSION, mode=self.mode, start_level=self.start_level, owner_slot=self.owner_slot,
                      settings_revision=self.revision, notices=list(self.notices.values()),
-                     extra_modes=list(COOP_MODES), available_modes=available_modes,
+                     extra_modes=list(COOP_WIRE_IDS.values()), available_modes=available_modes,
                      max_players=self.max_players,
                      can_start=(self.game is None and self.players_ready() and not state['paused']
                                 and (self.mode not in COOP_MODES or self.mode in available_modes)))
@@ -61,7 +61,7 @@ class MatchRoom(Room):
     def handle(self, peer, message):
         kind = message['type']
         if kind == 'mode_caps':
-            peer.mode_caps = frozenset(message['modes'])
+            peer.mode_caps = peer.mode_caps.intersection(message['modes'])
             return None
         if kind == 'room_settings':
             if peer.slot != self.owner_slot:
@@ -175,11 +175,15 @@ class Host:
             peer = self.admit_guest(room, hello)
         if peer.ws is not None:
             raise ProtocolError('already_connected')
+        if room.game and room.mode in COOP_MODES and room.mode not in self.mode_caps(hello):
+            raise ProtocolError('unsupported_mode')
+        peer.mode_caps = self.mode_caps(hello)
         return room, peer
 
     @staticmethod
     def mode_caps(hello):
-        return frozenset(COOP_MODES.keys() & hello.get('extra_modes', {}).keys())
+        capabilities = hello.get('extra_modes', {})
+        return frozenset(mode for mode, wire_id in COOP_WIRE_IDS.items() if capabilities.get(wire_id) == 1)
 
     def admit_guest(self, room, hello):
         modes = self.mode_caps(hello)

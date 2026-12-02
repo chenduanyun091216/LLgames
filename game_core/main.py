@@ -75,16 +75,19 @@ class _CampaignPreload:
         self.task = None
         self.panorama = None
         self.remaining = None
+        self.bands = None
+        self.busy_frames = 0
 
-    def advance(self, level, size, *, browser_ready, logical_background=True):
+    def advance(self, level, size, *, browser_ready, logical_background=True, busy_band_interval=0):
         from .bosses.abyss import BOSS_EFFECT_IMAGES
-        from .background import make_background
+        from .background import is_web_panorama_reduction, make_background, prepare_web_panorama
         from .game import level_title_assets
 
         key = (level, size, asset_loader.image_variant())
         if self.key != key:
             if self.task is not None and not self.task.done():
                 return None
+            keep_bands = is_web_panorama_reduction(self.key, key)
             self.key = key
             self.panorama = None
             boss_key = config.BOSS_DEFS[config.LEVEL_CONFIGS[level - 1]['boss_idx']]['key']
@@ -92,6 +95,9 @@ class _CampaignPreload:
             if self.submit is not None:
                 self.task = self.submit(_load_desktop_level_art, *key, *assets)
             else:
+                if not keep_bands:
+                    self.bands = prepare_web_panorama(*key) if level != 12 else None
+                    self.busy_frames = 0
                 self.remaining = _load_browser_level_art(*key, *assets)
         if self.task is not None and self.task.done():
             self.panorama, images = self.task.result()
@@ -99,6 +105,19 @@ class _CampaignPreload:
             self.task = None
             if self.panorama is not None and logical_background and level != 12:
                 make_background(level, art_size=size, scrolling=True)
+        if self.bands is not None:
+            if not browser_ready:
+                if not busy_band_interval:
+                    return self.panorama
+                self.busy_frames += 1
+                if self.busy_frames < busy_band_interval:
+                    return self.panorama
+            # Only the band iterator gets a low-frequency turn in busy combat.
+            # Missing band files, whole images, text and whale art wait for a ready frame.
+            self.busy_frames = 0
+            if next(self.bands, True) is True:
+                self.bands = None
+            return self.panorama
         if browser_ready and self.remaining is not None:
             try:
                 panorama = next(self.remaining)
@@ -238,6 +257,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     hide_startup = browser_window is None and pygame.display.get_driver() == 'windows'
     if browser_window is not None:
         quality = getattr(browser_window, 'ttgamesRenderDensity', 1.75)
+        scene_quality = quality
         set_scene_size = getattr(browser_window, 'ttgamesSetSceneSize', None)
         asset_loader.web_hd_assets = quality != 1.5
         viewport = tuple(max(1, value) for value in _browser_viewport(browser_window))
@@ -286,9 +306,10 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     from .game import BACKGROUND_SCROLL_TICKS, Game, GameState
     from .menu_dialogs import draw_exit_confirmation
     from .bosses import whale_scene
-    from .animation import clear_sprite_cache
+    from .animation import clear_sprite_cache, frame as animation_frame, player_combat_sheets
     from .asset_loader import image_asset
-    from .background import background_art, clear_background_cache, draw_scrolling_background_art, make_background
+    from .background import (background_art, clear_background_cache, draw_scrolling_background_art,
+                             make_background, set_web_panorama_reduction)
     from .bosses.skills import SKILL_IMAGES
     from .sounds import advance_music, make_sound, start_music
 
@@ -317,6 +338,8 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     prepared_enemy_actions = set()
     intro_pool = None
     intro_images = iter(())
+    loadout_key = None
+    loadout_sheets = iter(())
     warmed_background = None
     running = True
     draw_ui = getattr(browser_window, 'ttgamesDrawUI', None)
@@ -339,6 +362,8 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     update_tolerance = FRAME_TIMING_TOLERANCE if browser_window is not None else 0.0
     campaign_seconds = 0.0
     accumulator = 0.0
+    slow_frames = 0
+    reduce_default = False
     previous_frame = perf_counter()
     was_hidden = False
     advancing_states = (GameState.PLAYING, GameState.BOSS_FIGHT,
@@ -348,8 +373,8 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                        GameState.PAUSED, GameState.SHOP, GameState.OPENING, GameState.INFINITE_CONTINUE,
                        GameState.PAID_REVIVE, GameState.INFINITE_COUNTDOWN)
 
-    def present_frame(*, layers_drawn=False):
-        nonlocal hide_startup
+    def present_frame(*, layers_drawn=False, combat=False):
+        nonlocal hide_startup, slow_frames, reduce_default
         if presenter is not None:
             presenter.present(window, pygame.Rect(config.VIEW_OFFSET, config.VIEW_SIZE),
                               pygame.Rect(config.VIEW_OFFSET, native_view), layers_drawn=layers_drawn)
@@ -364,6 +389,17 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             display.blit(display, (0, height), (0, height - 1, width + 1, 1))
         if presenter is None:
             pygame.display.flip()
+        if mobile_web and quality == 1.75 and not reduce_default:
+            if combat and not hidden and not resized:
+                # Measure game work, excluding browser scheduling or a hidden tab.
+                # One slow decode should not change the selected resolution.
+                if perf_counter() - frame_time > 1.5 * step:
+                    slow_frames += 1
+                    reduce_default = slow_frames >= 24
+                else:
+                    slow_frames = max(0, slow_frames - 1)
+            else:
+                slow_frames = 0
         if hide_startup:
             native_window.opacity = 1
             hide_startup = False
@@ -412,14 +448,21 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
         if browser_window is not None:
             layout_changed = hd_changed = False
             new_quality = getattr(browser_window, 'ttgamesRenderDensity', 1.75)
+            if new_quality != quality:
+                reduce_default = False
+                slow_frames = 0
+            new_scene_quality = 1.5 if reduce_default else new_quality
             new_viewport = _browser_viewport(browser_window)
             new_home_size = None
             if lan is not None and lan.page == 'home' and min(new_viewport) > 0:
                 density = float(getattr(browser_window, 'devicePixelRatio', 1) or 1)
                 new_home_size = _browser_home_size(new_viewport, density)
+            render_changed = new_scene_quality != scene_quality
             if min(new_viewport) > 0 and (new_viewport != viewport or new_quality != quality
-                                          or new_home_size != home_size):
+                                          or new_home_size != home_size or render_changed):
+                resized = new_viewport != viewport or new_quality != quality or new_home_size != home_size
                 quality = new_quality
+                scene_quality = new_scene_quality
                 home_size = new_home_size
                 hd_assets = quality != 1.5
                 hd_changed = hd_assets != asset_loader.web_hd_assets
@@ -429,13 +472,14 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                     warmed_background = None
                 layout_changed = new_viewport != viewport
                 viewport = new_viewport
-                display, window = _browser_surfaces(viewport, quality, set_scene_size, display, home_size=home_size)
-                if layout_changed:
-                    if show_resolutions:
-                        show_resolutions(*(value for q in BROWSER_QUALITIES for value in _browser_size(viewport, q)))
-                resized = True
+                previous_size = config.VIEW_SIZE if reduce_default and render_changed and not resized else None
+                display, window = _browser_surfaces(viewport, scene_quality, set_scene_size, display, home_size=home_size)
+                set_web_panorama_reduction(previous_size, config.VIEW_SIZE)
+                if show_resolutions and (layout_changed or render_changed or resized):
+                    qualities = (1.5, 1.5 if reduce_default else 1.75, 2)
+                    show_resolutions(*(value for q in qualities for value in _browser_size(viewport, q)))
             new_safe_area = getattr(browser_window, 'ttgamesSafeArea', None) or '0,0,0,0'
-            if resized or new_safe_area != safe_area:
+            if resized or render_changed or new_safe_area != safe_area:
                 safe_area = new_safe_area
                 left, top, right, bottom = map(int, str(safe_area).split(','))
                 x_scale = config.SCREEN_WIDTH / viewport[0]
@@ -522,7 +566,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             if not lan.drawn_to_window:
                 scaled = _draw_scaled(window, scaled)
             previous_background = None
-            present_frame()
+            present_frame(combat=lan.ui_state[0] and not lan.ui_state[1])
             if browser_window is not None:
                 lan.record_rendered_frame(perf_counter(), reset=hidden or resized)
             if draw_ui:
@@ -553,14 +597,23 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 if lan is not None and lan.page == 'single':
                     lan.home()
             if draw_ui:
-                in_battle = game.exit_prompt is None and getattr(side_game.active, 'state', 'select') != 'select'
-                arcade_ui = ([], config.SCREEN_WIDTH, config.SCREEN_HEIGHT, in_battle, False, "", False)
+                side_state = getattr(side_game.active, 'state', 'select')
+                in_battle = game.exit_prompt is None and side_state == 'playing'
+                paused = game.exit_prompt is None and side_state == 'paused'
+                arcade_ui = ([], config.SCREEN_WIDTH, config.SCREEN_HEIGHT, in_battle, paused, "", False)
+                if paused:
+                    arcade_ui += tuple(game._web_pause_quality_rect())
                 if previous_ui != arcade_ui:
                     draw_ui("[]",*arcade_ui[1:])
                     previous_ui=arcade_ui
             if not side_game.direct:
                 scaled = _draw_scaled(window, scaled)
-            present_frame()
+            playing = game.exit_prompt is None and getattr(side_game.active, 'state', '') == 'playing'
+            present_frame(combat=playing)
+            if record_frame:
+                record_frame('single' if playing else 'idle', resized)
+            if not hidden:
+                advance_frame_music(frame_time)
             limit_frame_rate(frame_time)
             await asyncio.sleep(0)
             continue
@@ -575,6 +628,16 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
         if touch_active is not None:
             game.mobile_controls.release_inactive_touches(touch_active)
         game.check_exit_hold(touch_active, interrupted=hidden or resized)
+        # Prepare one opening pose per frame while combat is stopped. Characters
+        # purchased mid-run and a change of texture pack both invalidate the list.
+        if browser_window is not None and not hidden and (game.web_level_intro_active() or game.state == GameState.SHOP):
+            inventory = (quality, game.player.character, tuple(game.player.owned_characters))
+            if inventory != loadout_key:
+                loadout_key = inventory
+                characters = dict.fromkeys((game.player.character, None, *game.player.owned_characters))
+                loadout_sheets = (name for character in characters for name in player_combat_sheets(character))
+            if name := next(loadout_sheets, None):
+                animation_frame(name, 0)
         if game.exit_prompt is not None:
             accumulator = 0.0
         elif game.state in cutscene_states:
@@ -723,7 +786,9 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             config.SCR = scene
         if show_timings:
             submit_started = perf_counter()
-        present_frame(layers_drawn=layers_drawn)
+        present_frame(layers_drawn=layers_drawn,
+                      combat=game.state in (GameState.PLAYING, GameState.BOSS_FIGHT)
+                      and game.exit_prompt is None and not game.web_level_intro_active())
         if draw_ui:
             in_battle = (game.exit_prompt is None and game.state in (GameState.PLAYING, GameState.BOSS_FIGHT)
                          and not game.web_level_intro_active())
@@ -781,13 +846,15 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                     make_background(next_level, art_size=config.VIEW_SIZE)
                     warmed_background = background_key
             elif level == 11 or (not game.infinite_mode and level < len(config.LEVEL_CONFIGS)):
-                if game.web_level_intro_active():
-                    # Let the new level card finish fading in before loading ahead.
-                    browser_ready = game.level_title_until - game._level_title_ticks() < 2000
-                else:
-                    browser_ready = (game.state == GameState.LEVEL_TRANSITION
-                                     or perf_counter() - frame_time < step / 2)
-                panorama = campaign_preload.advance(level + 1, config.VIEW_SIZE, browser_ready=browser_ready)
+                intro = game.web_level_intro_active()
+                # Keep the first part of the level card free of background work.
+                may_prepare = not intro or game.level_title_until - game._level_title_ticks() < 2000
+                browser_ready = may_prepare and perf_counter() - frame_time < step / 2
+                busy_band_interval = 0
+                if may_prepare and browser_window is not None:
+                    busy_band_interval = 1 if intro or game.state == GameState.LEVEL_TRANSITION else 8
+                panorama = campaign_preload.advance(level + 1, config.VIEW_SIZE, browser_ready=browser_ready,
+                                                    busy_band_interval=busy_band_interval)
                 if presenter is not None and panorama is not None:
                     presenter.prepare_background(panorama)
         advance_frame_music(frame_time)

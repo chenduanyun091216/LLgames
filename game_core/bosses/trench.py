@@ -216,6 +216,14 @@ class ShieldfishBoss(AbyssBoss):
     ATTACK_ROWS = {'trench_roll': 1, 'trench_bones': 2, 'trench_spires': 4}
 
     @classmethod
+    def pose(cls, row, index):
+        frame = web_atlas_frame(cls.POSES, row * 6 + index)
+        if frame is not None:
+            return frame
+        atlas = image_asset(cls.POSES)
+        return _pose(atlas, row, index) if atlas is not None else None
+
+    @classmethod
     def warm_web_attack_art(cls):
         # Each step decodes at most one image. The attack animation uses poses 0–4 of each row.
         yield image_asset(cls.ROLL_ART)
@@ -363,13 +371,10 @@ class ShieldfishBoss(AbyssBoss):
         mid = (self.x, self.y + self.h / 2)
         scale = surf.scale if isinstance(surf, RenderSurface) else 1
         size = (self.w * visual_scale, self.h * visual_scale)
-        pose = web_atlas_frame(self.POSES, row * 6 + index)
+        pose = self.pose(row, index)
         if pose is None:
-            atlas = image_asset(self.POSES)
-            if atlas is None:
-                super().draw(surf, visual_scale=visual_scale)
-                return
-            pose = _pose(atlas, row, index)
+            super().draw(surf, visual_scale=visual_scale)
+            return
         art = scale_surface_cached(pose, tuple(round(v * scale) for v in size))
         if roll and (rock := image_asset(self.ROLL_ART)) is not None:
             morph = min(1, age / 850)

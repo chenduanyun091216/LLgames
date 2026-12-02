@@ -4,6 +4,8 @@ import math
 import pygame
 
 from ... import config
+from . import FISHER_NAME
+from .tactical import landing_point
 
 
 CAST_POSE_MS = 165
@@ -15,7 +17,7 @@ WATER_BOOST_DURATION, WATER_MOVE_MULTIPLIER = 6000, 1.25
 WATER_JUMP_MULTIPLIER = math.sqrt(1.20)
 
 SKILL_VARIANTS = {
-    None: (config.SkillDef('渔夫手雷', 4000, 'U', 'fisher_grenade'),),
+    None: (config.SkillDef(f'{FISHER_NAME}手雷', 4000, 'U', 'fisher_grenade'),),
     'fire': (config.SkillDef('火盾', config.CHARACTER_DEFS['fire'].skills[0].cooldown_ms, 'U', 'fire_shield'),
              config.CHARACTER_DEFS['fire'].skills[1]),
     'radiation': (config.SkillDef('激光模式', 18000, 'U', 'radiation_laser'),
@@ -47,6 +49,11 @@ def cast_skill(actor, action):
     skill = skills[slot]
     kind, tick = skill.skill_type, actor.encounter.clock
     if tick < actor.cast_ready.get(kind, 0):
+        if kind == 'fisher_grenade':
+            grenade = next((effect for effect in actor.effects if effect[0] == 'grenade'), None)
+            if grenade is not None and tick - grenade[5] >= 6:
+                actor.effects.remove(grenade)
+                explode(actor, grenade[1:3], 'grenade')
         return
 
     now = tick * 1000 // 60
@@ -68,6 +75,12 @@ def cast_skill(actor, action):
                 continue
             if kind == 'water_heal':
                 ally.hp = min(3, ally.hp + 1)
+                center = (ally.x, ally.y - 27)
+                world = actor.encounter
+                for shot in world.shots[:]:
+                    if math.dist(center, shot[:2]) <= 90:
+                        world.shots.remove(shot)
+                        world.effect('cover', shot[:2], (124, 241, 224))
             else:
                 ally.player.apply_fire_speed_buff('water_boost_until', now, WATER_BOOST_DURATION)
             actor.effects.append([kind, ally.x, ally.y - 28, 0, 0, tick])
@@ -104,6 +117,8 @@ def apply_hit(actor, kind, enemy, point, skill):
     world = actor.encounter
     element = ELEMENT[skill]
     color = config.CHARACTER_DEFS[element].color if element else (255, 176, 96)
+    if skill in ('grenade', 'fireball', 'fire_rocket'):
+        shatter_ice(actor, kind, enemy, point)
     if element == 'ice':
         duration = 65 if skill == 'ice_floor' else 27
         if kind == 'unit':
@@ -121,14 +136,49 @@ def near_point(box, point):
     return (max(box.left, min(point[0], box.right)), max(box.top, min(point[1], box.bottom)))
 
 
+def shatter_ice(actor, kind, enemy, point):
+    """Heavy rounds and heat break a freeze into a short-range burst."""
+    world = actor.encounter
+    if kind == 'unit' and enemy['frozen_until'] > world.clock:
+        enemy['frozen_until'] = world.clock
+    elif kind == 'crab' and enemy[0] in world.frozen_crabs:
+        del world.frozen_crabs[enemy[0]]
+    else:
+        return
+    color = (161, 233, 255)
+    actor.effects.append(['ice_shatter', *point, 0, 0, world.clock])
+    world.effect('cover', point, color, element='ice')
+    for other_kind, other, box in actor.enemy_targets(point[0], 156):
+        contact = near_point(box, point)
+        if math.dist(point, contact) <= 70:
+            actor.apply_shot_hit(other_kind, other, box, contact, 1.1, color, 'ice')
+
+
+def explode(actor, point, skill):
+    grenade = skill == 'grenade'
+    actor.encounter.effect('evac_grenade_blast' if grenade else 'evac_rocket',
+                           point, (255, 158, 68), heavy=grenade, element=ELEMENT[skill])
+    damage_area(actor, skill, point, 85 if grenade else 46)
+
+
 def damage_area(actor, skill, point, radius):
-    for kind, enemy, box in actor.enemy_targets(point[0], radius + 88):
+    # Snapshot candidates before detonating. Destroyed ordnance leaves the host's list immediately.
+    for kind, enemy, box in list(actor.bullet_targets(point[0], radius + 88)):
+        if kind == 'cover':
+            continue
         contact = near_point(box, point)
         if math.dist(point, contact) <= radius:
-            apply_hit(actor, kind, enemy, contact, skill)
-    for canister in actor.encounter.canisters:
-        if canister[2] > 0 and math.dist(point, actor.encounter.canister_box(canister).center) <= radius:
-            actor.encounter.damage_canister(canister, 2)
+            hit_projectile_target(actor, kind, enemy, box, contact, skill)
+
+
+def hit_projectile_target(actor, kind, target, box, point, skill):
+    if kind in ('unit', 'crab'):
+        apply_hit(actor, kind, target, point, skill)
+    elif kind != 'ordnance' or target in actor.encounter.shots:
+        element = ELEMENT[skill]
+        color = config.CHARACTER_DEFS[element].color if element else (255, 176, 96)
+        amount = 2 if kind == 'canister' else config.SKILL_DAMAGE[skill]
+        actor.apply_shot_hit(kind, target, box, point, amount, color, element)
 
 
 def advance_ice_wall(actor, effect, age):
@@ -158,32 +208,23 @@ def advance_projectile(actor, effect, age):
     if skill == 'grenade':
         effect[4] += GRENADE_GRAVITY
     targets = []
-    for kind, enemy, box in actor.enemy_targets(end[0], 115):
-        segment = box.inflate(16, 16).clipline(origin, end)
+    for kind, enemy, box in actor.bullet_targets(end[0]):
+        area = box if kind == 'cover' else box.inflate(16, 16)
+        segment = area.clipline(origin, end)
         if segment:
-            targets.append((segment[0], kind, enemy))
-    for wall in actor.encounter.cover:
-        segment = wall.clipline(origin, end)
-        if segment:
-            targets.append((segment[0], 'cover', None))
-    if dy > 0:
-        for platform in (*actor.platforms, actor.cargo()):
-            if y <= platform.top <= end[1]:
-                hit_x = x + dx * (platform.top - y) / dy
-                if platform.left <= hit_x < platform.right:
-                    targets.append(((hit_x, platform.top), 'cover', None))
+            targets.append((segment[0], kind, enemy, box))
+    floor = landing_point(actor, origin, end)
+    if floor is not None:
+        targets.append((floor, 'cover', None, None))
 
     grenade_finished = skill == 'grenade' and (age >= GRENADE_FUSE or not 0 <= end[0] <= actor.length or
                                                end[1] > actor.HEIGHT + 22)
     if targets or grenade_finished:
-        point, kind, enemy = min(targets, key=lambda hit: math.dist(origin, hit[0]), default=(end, 'cover', None))
+        point, kind, enemy, box = min(targets, key=lambda hit: math.dist(origin, hit[0]), default=(end, 'cover', None, None))
         if skill in ('grenade', 'fire_rocket'):
-            radius = 85 if skill == 'grenade' else 46
-            actor.encounter.effect('evac_grenade_blast' if skill == 'grenade' else 'evac_rocket',
-                                   point, (255, 158, 68), heavy=skill == 'grenade', element=ELEMENT[skill])
-            damage_area(actor, skill, point, radius)
+            explode(actor, point, skill)
         elif kind != 'cover':
-            apply_hit(actor, kind, enemy, point, skill)
+            hit_projectile_target(actor, kind, enemy, box, point, skill)
         else:
             actor.encounter.effect('cover', point, (145, 219, 255) if skill == 'ice_ball' else (248, 167, 91))
         return True
@@ -201,6 +242,8 @@ def advance_effects(actor):
             expired = age >= ICE_WALL_TICKS
             if not expired:
                 advance_ice_wall(actor, effect, age)
+        elif kind in ('arc_link', 'ice_shatter', 'scatter_clear'):
+            expired = age >= (18 if kind == 'ice_shatter' else 10)
         else:
             expired = age >= 42
         if expired:

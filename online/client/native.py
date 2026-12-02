@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
 
-from online.shared.protocol import COOP_MODES, UNIFIED_VERSION
+from online.shared.protocol import COOP_WIRE_IDS, UNIFIED_VERSION
 
 
 class NativeTransport:
@@ -187,12 +187,12 @@ class NativeTransport:
     async def receive(self):
         tls = self.local_tls if self.target == self.origin else True
         async with self.http().ws_connect(self.target + '/ws', origin=self.target, heartbeat=10,
-                                          ssl=tls,
+                                          ssl=tls, compress=15,
                                           max_msg_size=16 * 1024 * 1024) as ws:
             self.socket = ws
             self.seq = 0
             hello = {'type': 'hello', 'version': UNIFIED_VERSION, 'code': self.code,
-                     'extra_modes': dict.fromkeys(COOP_MODES, 1)}
+                     'extra_modes': dict.fromkeys(COOP_WIRE_IDS.values(), 1)}
             if self.token:
                 hello['token'] = self.token
             elif self.host_token:

@@ -1,19 +1,33 @@
 """Single authority for each stage's interactions and the harbor defense timer."""
-from .stage import CARGO_FLOOR, CARGO_X
+from ... import config
+from .stage import CARGO_FLOOR, CARGO_X, CREW_RECRUITS, WEAPON_PICKUPS
+from .supplies import CREW_SUPPLIES
+from .operations import Operations
+from .sorties import Sortie
 
 
 WINCH_TICKS = 12 * 60
 WAVE_TIMES = (48, 6 * 60)
+VALVE_STAGES = (1, 3, 7)
+CORE_STAGES = (2, 5, 8)
+SIGNAL_STAGES = (6, 9)
+VALVE_TICKS, CORE_DAMAGE, SIGNAL_TICKS = 24, 10, 72
 
 
 class Evacuation:
-    def __init__(self, stage, exit_x):
+    def __init__(self, stage, exit_x, terrain, owned_characters):
         self.stage = stage
         self.exit_x = exit_x
         self.objectives = [0, 0]
         self.cargo = False
         self.winch_at = None
         self.elapsed = 0
+        self.operations = Operations(stage)
+        self.sortie = Sortie(stage)
+        self.crew_released = [None] * len(CREW_SUPPLIES[stage].sites)
+        self.crew_recruits = tuple(key if key not in owned_characters else None for key in CREW_RECRUITS[stage])
+        self.weapon_pickups = tuple((key, x, terrain.floor_y(x)) for key, x in WEAPON_PICKUPS[stage])
+        self.weapon_collected = [None] * len(self.weapon_pickups)
 
     @property
     def winch_x(self):
@@ -23,24 +37,53 @@ class Evacuation:
         self.cargo = False
         self.winch_at = None
         self.elapsed = 0
-        encounter.units[:] = [unit for unit in encounter.units if not unit.get('reinforcement')]
+        encounter.units[:] = [unit for unit in encounter.units if not unit.get('reinforcement') or 'operation' in unit]
 
     def ready(self, encounter):
-        if encounter.boss['hp'] > 0:
+        if self.sortie.finished_at is None or self.operations.current or encounter.boss['hp'] > 0:
             return False
         if self.stage == 0:
             return self.elapsed >= WINCH_TICKS
-        return min(self.objectives) >= (24 if self.stage == 1 else 10)
+        if self.stage in VALVE_STAGES:
+            return min(self.objectives) >= VALVE_TICKS
+        if self.stage in CORE_STAGES:
+            return min(self.objectives) >= CORE_DAMAGE
+        if self.stage in SIGNAL_STAGES:
+            return self.objectives[0] >= SIGNAL_TICKS
+        return True
 
     def advance(self, encounter, living):
-        operators = [actor for actor in living if actor.pressed('use') and actor.grounded]
-        if self.stage == 1:
+        self.operations.advance(encounter, living)
+        grounded = [actor for actor in living if actor.grounded]
+        operators = [actor for actor in grounded if actor.pressed('use')]
+        inventory = living[0].player
+        supply = CREW_SUPPLIES[self.stage]
+        for i, (x, floor) in enumerate(supply.sites):
+            if self.crew_released[i] is None and self.operated(operators, x, floor, 52):
+                self.crew_released[i] = encounter.clock
+                recruit = self.crew_recruits[i]
+                if recruit is not None:
+                    inventory.owned_characters.append(recruit)
+                for ally in living:
+                    ally.support_ammo += supply.charges
+                encounter.effect('evac_cargo', (x, floor - 32), supply.color)
+        for i, (weapon, x, floor) in enumerate(self.weapon_pickups):
+            if weapon not in inventory.owned_weapons and self.operated(grounded, x, floor, 28):
+                inventory.owned_weapons.append(weapon)
+                self.weapon_collected[i] = encounter.clock
+                encounter.effect('evac_objective', (x, floor - 21), config.WEAPON_DEFS[weapon].color)
+        if self.stage in SIGNAL_STAGES and encounter.boss['hp'] <= 0 and self.objectives[0] < SIGNAL_TICKS:
+            if self.operated(operators, self.exit_x - 130, 400, 54):
+                self.objectives[0] += 1
+                if self.objectives[0] == SIGNAL_TICKS:
+                    encounter.effect('evac_objective', (self.exit_x - 130, 285), (255, 231, 139))
+        if self.stage in VALVE_STAGES:
             if encounter.boss['hp'] <= 0:
                 for i, value in enumerate(self.objectives):
                     x = self.exit_x - 155 + i * 120
-                    if value < 24 and self.operated(operators, x, 400, 45):
+                    if value < VALVE_TICKS and self.operated(operators, x, 400, 45):
                         self.objectives[i] += 1
-                        if value == 23:
+                        if self.objectives[i] == VALVE_TICKS:
                             encounter.effect('evac_objective', (x, 340), (130, 231, 199))
             return
         if self.stage != 0:

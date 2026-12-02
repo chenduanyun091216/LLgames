@@ -4,6 +4,7 @@
 import random, math
 from pathlib import Path
 from functools import lru_cache
+from weakref import WeakValueDictionary
 import pygame
 from . import asset_loader, config
 from .asset_loader import cover_image_asset, image_asset, image_variant
@@ -17,11 +18,14 @@ from .sprites import _circle, _ellipse, _aaline, _polygon, _line, _rect
 
 _bg_surf = {}
 _prepared_panorama = None
+_web_panoramas = WeakValueDictionary()
+_web_reduction = None
 
 
 def clear_background_cache():
-    global _prepared_panorama
-    _prepared_panorama = None
+    global _prepared_panorama, _web_reduction
+    _prepared_panorama = _web_reduction = None
+    _web_panoramas.clear()
     _bg_surf.clear()
     background_art.cache_clear()
     trench_boss_art.cache_clear()
@@ -96,14 +100,42 @@ def prepare_web_panorama(level, size, variant):
             dest = panorama.subsurface((0, y, size[0], h))
             pygame.transform.smoothscale(source, dest.get_size(), dest)
             dest.blit(shade, (0, 0))
+        if top + band.get_height() == height:
+            _prepared_panorama = key, panorama
+            _web_panoramas[key] = panorama
         yield
-    _prepared_panorama = key, panorama
+
+
+def set_web_panorama_reduction(previous_size, reduced_size):
+    """Let the next draw at this size reuse an already resident panorama for the same level and pack."""
+    global _web_reduction
+    _web_reduction = (previous_size, reduced_size) if previous_size else None
+
+
+def is_web_panorama_reduction(previous, requested):
+    """An in-progress banded panorama can finish at the original size after an automatic reduction."""
+    return (previous is not None and requested[0] != 12 and previous[0] == requested[0] and previous[2] == requested[2]
+            and _web_reduction == (previous[1], requested[1]))
 
 
 @lru_cache(maxsize=3)
 def load_panorama(level, size, variant):
-    if _prepared_panorama is not None and _prepared_panorama[0] == (level, size, variant):
-        return _prepared_panorama[1]
+    key = level, size, variant
+    if _prepared_panorama is not None and _prepared_panorama[0] == key:
+        panorama = _prepared_panorama[1]
+    elif (_web_reduction and size == _web_reduction[1] and
+          (previous := _web_panoramas.get((level, _web_reduction[0], variant))) is not None):
+        height = round(previous.get_height() * size[1] / _web_reduction[0][1])
+        panorama = pygame.transform.smoothscale(previous, (size[0], height))
+    else:
+        panorama = _load_shaded_panorama(level, size, variant)
+    if asset_loader._BROWSER and panorama is not None:
+        # The LRU and the displayed frame own the pixels. This index never prolongs their lifetime.
+        _web_panoramas[key] = panorama
+    return panorama
+
+
+def _load_shaded_panorama(level, size, variant):
     panorama = cover_image_asset(f'backgrounds/bg{level}', size, panorama=True, variant=variant)
     if panorama is not None:
         width, height = panorama.get_size()

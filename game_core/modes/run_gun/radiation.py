@@ -7,6 +7,7 @@ import pygame
 from ...entities import RadiationLaser, SpinningDarts
 from ...render import Draw
 from ...visuals import draw_electric_arc
+from .supplies import fire_support
 
 
 LASER_DURATION = 4000
@@ -23,6 +24,7 @@ class RadiationSkills:
         self.active_until = 0
         self.darts = None
         self.beam = None
+        self.charge = 0
 
     @property
     def laser_until(self):
@@ -32,6 +34,7 @@ class RadiationSkills:
         if kind == 'radiation_laser':
             self.active_until = now + LASER_DURATION
         else:
+            self.charge = 0
             self.darts = SpinningDarts(self.actor, 3000)
             self.darts.spawn_time = now
 
@@ -44,7 +47,11 @@ class RadiationSkills:
             if actor.player.can_shoot(now, interval_multiplier=.7):
                 actor.player.last_shot_time = now
                 encounter.effect('laser_hit', laser_muzzle)
-                for kind, target, box in actor.bullet_targets(laser_muzzle[0], LASER_REACH + 92):
+                ax, ay = actor.aim
+                fire_support(actor, laser_muzzle, math.degrees(math.atan2(ax, -ay)), now)
+                for kind, target, box in list(actor.bullet_targets(laser_muzzle[0], LASER_REACH + 92)):
+                    if kind == 'ordnance' and target not in encounter.shots:
+                        continue
                     if kind != 'cover' and (hit := box.inflate(8, 8).clipline(*self.beam)):
                         actor.apply_shot_hit(kind, target, box, hit[0], 1.45, LASER_TINT, 'radiation')
 
@@ -54,6 +61,7 @@ class RadiationSkills:
         if not darts.released and darts.is_expired(now):
             darts.release(now)
             encounter.effect('dart_burst', (actor.x, actor.y - 30))
+            self.discharge()
         darts.update(bounds=(actor.length, actor.HEIGHT))
         if darts.is_gone(now) or (darts.released and now - darts.release_time >= 1000):
             self.darts = None
@@ -66,6 +74,23 @@ class RadiationSkills:
             if abs(bx - actor.x) < 730 and darts.hits(pygame.Rect(bx - 4, by - 4, 8, 8), now):
                 encounter.shots.remove(shot)
                 encounter.effect('cover', (bx, by), (205, 109, 246))
+                if not darts.released:
+                    self.charge = min(3, self.charge + 1)
+
+    def discharge(self):
+        if not self.charge:
+            return
+        actor = self.actor
+        center = (actor.x, actor.y - 30)
+        targets = []
+        for kind, target, box in actor.enemy_targets(actor.x, 320):
+            distance = math.dist(center, box.center)
+            if distance <= 247 and not any(wall.clipline(center, box.center) for wall in actor.encounter.cover):
+                targets.append((distance, kind, target, box))
+        for _, kind, target, box in sorted(targets, key=lambda hit: hit[0])[:self.charge]:
+            actor.effects.append(['arc_link', *center, *box.center, actor.tick])
+            actor.apply_shot_hit(kind, target, box, box.center, 1.55, LASER_TINT, 'radiation')
+        self.charge = 0
 
     def trace(self, start, aim):
         dx, dy = aim
@@ -84,7 +109,7 @@ class RadiationSkills:
         )
 
 
-def draw_radiation(target, x, y, payload, tick):
+def draw_radiation(target, x, y, payload, tick, charge=0):
     laser_data, dart_data = payload
     now = tick * 1000 // 60
     owner = SimpleNamespace(x=x, y=y)
@@ -105,3 +130,8 @@ def draw_radiation(target, x, y, payload, tick):
         darts = SpinningDarts(owner, dart_data[1])
         darts.spawn_time, _, darts.released, darts._fly_discs = dart_data
         darts.draw(target, now=now)
+        for i in range(charge):
+            phase = tick * .065 + i * math.tau / 3
+            point = (x + 30 * math.cos(phase), y - 27 + 20 * math.sin(phase))
+            Draw.circle(target, (108, 79, 172), point, 6)
+            Draw.circle(target, (204, 240, 255), point, 3)

@@ -9,7 +9,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from online.server.app import HOST_KEY
 from online.server.host import create_app_join_entry, create_host, entry_qr
-from online.shared.protocol import UNIFIED_VERSION
+from online.shared.protocol import COOP_WIRE_IDS, UNIFIED_VERSION
 
 
 class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
@@ -38,8 +38,10 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
             hello['host_token'] = room['host_token']
         if token is not None:
             hello['token'] = token
-        if modes is not None:
-            hello['extra_modes'] = dict.fromkeys(modes, 1)
+        if isinstance(modes, dict):
+            hello['extra_modes'] = modes
+        elif modes is not None:
+            hello['extra_modes'] = {COOP_WIRE_IDS.get(mode, mode): 1 for mode in modes}
         await ws.send_json(hello)
         result = await ws.receive_json(timeout=2)
         if error is None:
@@ -293,6 +295,35 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((native.slot, native.state['match_id']), (2, match))
         self.assertNotEqual(native.token, expired_token)
 
+    async def test_legacy_route_clients_cannot_enable_evacuation_or_reclaim_an_active_seat(self):
+        info = await self.prepare()
+        owner = await self.join(info, host=True, modes=('run_gun',))
+        old, seat = await self.join(info, modes={'run_gun_loadouts1': 1})
+        room = self.host.room
+        await old.send_json(dict(type='mode_caps', modes=['run_gun']))
+        await old.send_json(dict(type='ready', ready=True, settings_revision=0))
+        await self.wait_for(lambda: room.players[1].ready)
+        self.assertNotIn('run_gun', room.snapshot()['available_modes'])
+        await owner[0].send_json(dict(type='room_settings', mode='run_gun', orientation='landscape'))
+        async with asyncio.timeout(2):
+            while (reply := await owner[0].receive_json())['type'] != 'error':
+                pass
+        self.assertEqual(reply['error'], 'unsupported_mode')
+
+        await old.close()
+        await self.wait_for(lambda: room.players[1].dropped_at is not None)
+        upgraded = await self.join(info, token=seat['token'], modes=('run_gun',))
+        await self.start('run_gun', players=(owner, upgraded))
+        await upgraded[0].close()
+        await self.wait_for(lambda: room.players[1].dropped_at is not None)
+        await self.join(info, token=seat['token'], modes={'run_gun': 1}, error='unsupported_mode')
+        await self.join(info, token=seat['token'], modes={'run_gun_routes7': 1}, error='unsupported_mode')
+        await self.join(info, token=seat['token'], modes={'run_gun_sorties1': 1}, error='unsupported_mode')
+        await self.join(info, token=seat['token'], modes={'run_gun_loadouts1': 1}, error='unsupported_mode')
+        self.assertEqual(room.pause_reason(), 'disconnected')
+        _, welcome = await self.join(info, token=seat['token'], modes=('run_gun',))
+        self.assertEqual((welcome['slot'], welcome['match_id']), (seat['slot'], room.match_id))
+
     async def test_run_gun_code_join_keeps_current_stage_and_encounter(self):
         info = await self.prepare()
         p1 = await self.join(info, host=True, modes=('run_gun',))
@@ -300,26 +331,44 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
         await self.start('run_gun', players=(p1, p2))
         room = self.host.room
         game, match = room.game, room.match_id
-        game.start_stage(1)
+        game.start_stage(6)
         lead = game.actors[0]
-        lead.checkpoint = (1100, 400)
-        lead.x, lead.y = lead.checkpoint
-        lead.marker_index = 1
-        lead.encounter.clock = 420
+        checkpoint = (lead.EXIT - 320, 400)
+        for actor in game.actors:
+            actor.x, actor.y = actor.checkpoint = checkpoint
+            actor.marker_index = len(actor.markers)
+        operations = lead.mission.operations
+        operations.index = len(operations.route)
+        lead.mission.sortie.finished_at = 0
+        lead.mission.crew_released[-1] = 390
+        world = lead.encounter
+        world.clock = 420
+        emitter = world.spawn('prism', checkpoint[0] + 130, floor=400, reinforcement=False)
+        world.advance(game.party)
+        game.camera = checkpoint[0] - 440
         await self.join(info, error='unsupported_mode')
         departure = dict(room_id=p2[1]['room_id'], token=p2[1]['token'], request_id='r' * 32)
         self.assertEqual((await self.post('/rooms/leave', departure)).status, 200)
         self.assertTrue(game.choice)
 
-        _, welcome = await self.join(info, modes=('run_gun',))
+        guest, welcome = await self.join(info, modes=('run_gun',))
         self.assertEqual((welcome['slot'], welcome['match_id']), (2, match))
         fresh = game.actors[1]
         self.assertIs(room.game, game)
         self.assertIs(fresh.encounter, lead.encounter)
         self.assertIs(fresh.mission, lead.mission)
-        self.assertEqual((game.stage, fresh.marker_index, fresh.checkpoint), (1, 1, (1100, 400)))
+        self.assertEqual((game.stage, fresh.marker_index, fresh.checkpoint), (6, len(lead.markers), checkpoint))
         self.assertFalse(game.choice)
-        await self.wait_for(lambda: lead.encounter.clock > 420)
+        async with asyncio.timeout(2):
+            while not (wire := (await guest.receive_json()).get('world')):
+                pass
+        self.assertEqual(wire['stage'], 6)
+        self.assertEqual(wire['operations'][0], len(operations.route))
+        self.assertEqual(wire['crew_released'][-1], 390)
+        unit = next(u for u in wire['encounter']['units'] if u['id'] == emitter['id'])
+        self.assertEqual((unit['variant'], unit['fire']), ('prism', emitter['fire']))
+        ray = next(r for r in wire['encounter']['rays'] if r[6] == emitter['id'])
+        self.assertEqual(ray[4], unit['fire'])
 
     async def test_all_seats_receive_the_party_enemy_and_boss_health(self):
         for count, enemy_hp, boss_hp in ((2, 4.5, 36), (3, 6, 48), (4, 7.5, 60)):
@@ -349,7 +398,7 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_four_player_room_requires_a_ready_host_and_every_ready_guest(self):
         info = await self.prepare()
-        owner, _ = await self.join(info, host=True)
+        owner, _ = await self.join(info, host=True, modes=('run_gun',))
         room = self.host.room
         await owner.send_json(dict(type='room_settings', mode='campaign', orientation='landscape',
                                    difficulty='medium', start_level=1))
@@ -360,7 +409,7 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(room.handle(room.players[0], {'type': 'start', 'settings_revision': 1}),
                          'players_not_ready')
 
-        guests = [await self.join(info) for _ in range(3)]
+        guests = [await self.join(info, modes=('run_gun',)) for _ in range(3)]
         self.assertEqual([data['slot'] for _, data in guests], [2, 3, 4])
         await self.join(info, error='room_full')
         for ws in (owner, *(ws for ws, _ in guests)):
@@ -391,7 +440,7 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
         await last_ws.close()
         await self.wait_for(lambda: room.pause_reason() == 'disconnected')
         tick = room.game.tick
-        rejoined, data = await self.join(info, token=last['token'])
+        rejoined, data = await self.join(info, token=last['token'], modes=('run_gun',))
         self.assertEqual((data['slot'], data['match_id']), (4, room.match_id))
         await self.wait_for(lambda: room.game.tick > tick)
         x = room.game.actors[3].x
@@ -540,6 +589,26 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
 
 
 class LobbyOrientationTests(unittest.TestCase):
+    def test_guest_sees_the_current_mode_when_the_host_changes_it(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        from online.client.integrated import LAN
+        from online.server.app import Peer
+        from online.server.host import MatchRoom
+
+        room = MatchRoom('a' * 32, 0)
+        room.orientation = 'landscape'
+        room.players = [Peer(slot=1, ws=object()), Peer(slot=2, ws=object())]
+        ui = LAN(SimpleNamespace(slot=2, error='', invite='', send=Mock()))
+        ui.draw_room = Mock()
+        for mode, title in (('campaign', '战役房间'), ('run_gun', '横版撤离房间')):
+            with self.subTest(mode=mode):
+                room.mode = mode
+                ui.lobby(None, [], room.snapshot(), 'landscape')
+                self.assertEqual(ui.draw_room.call_args.kwargs['title'], title)
+                self.assertEqual([label for label, _ in ui.draw_room.call_args.args[1]], ['准备', '离开房间'])
+
     def test_lobby_explains_orientation_and_starts_after_rotation(self):
         for mode in ('campaign', 'infinite'):
             with self.subTest(mode=mode):
@@ -720,6 +789,77 @@ class IntegratedShopTests(unittest.TestCase):
 
 
 class IntegratedPauseTests(unittest.TestCase):
+    def test_run_gun_pause_uses_shared_settings_and_resume_key(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        import pygame
+
+        from game_core import config
+        from game_core.game import Game
+        from game_core.modes.run_gun.room import RunGunRoom
+        from online.client.integrated import LAN
+
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        self.enterContext(patch('game_core.modes.run_gun.view.draw_scene'))
+        window = pygame.display.set_mode((960, 540))
+        config.update_mobile_view(window.get_size())
+        game = Game(web=True)
+        state = dict(RunGunRoom().snapshot(), mode='run_gun', match_id='side', paused=True, pause_reason='manual_pause')
+        transport = SimpleNamespace(slot=1, error='', ended=False, send=Mock(), state=state)
+        client = LAN(transport)
+        client.page = 'room'
+
+        resume, _ = game._choice_rects()
+        _, (_, zoom_in) = game._pause_settings_rects()
+        events = (
+            pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=zoom_in.center),
+            pygame.event.Event(pygame.MOUSEMOTION, pos=resume.center),
+            pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, repeat=True),
+        )
+        self.assertTrue(client.frame(game, events, window, False, None))
+        self.assertEqual(client.ui_state, (False, True))
+        self.assertEqual(game.actor_scale_percent, 105)
+        self.assertEqual(game.cursor_pos, resume.center)
+        self.assertFalse(any(call.args[0].get('action') == 'unpause' for call in transport.send.call_args_list))
+
+        for key in (pygame.K_RETURN, pygame.K_h, pygame.K_ESCAPE):
+            with self.subTest(key=key):
+                transport.send.reset_mock()
+                event = pygame.event.Event(pygame.KEYDOWN, key=key)
+                self.assertTrue(client.frame(game, (event,), window, False, None))
+                transport.send.assert_any_call({'type': 'action', 'action': 'unpause'})
+
+    def test_midmatch_route_reconnect_checks_the_hosts_catalog_before_drawing(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+        import pygame
+        from game_core import config
+        from game_core.game import Game
+        from online.client.integrated import LAN
+
+        pygame.init()
+        window = pygame.display.set_mode((960, 540))
+        config.update_mobile_view(window.get_size())
+        game = Game(web=True)
+        for wire_id, should_leave in (('run_gun', True), (COOP_WIRE_IDS['run_gun'], False)):
+            with self.subTest(wire_id=wire_id):
+                lobby = dict(match_id='room', mode='campaign', phase='lobby', world={}, extra_modes=[wire_id])
+                transport = SimpleNamespace(slot=1, error='', ended=False, send=Mock(), state=lobby)
+                client = LAN(transport)
+                client.page = 'room'
+                client.draw_illustrated = Mock()
+                client.side_view = Mock()
+                client.leave = Mock()
+                client.frame(game, (), window, False, None)
+                # The playing packet can omit an unchanged lobby advertisement.
+                transport.state = dict(match_id='match', mode='run_gun', phase='playing', world={'kind': 'run_gun'})
+                for _ in range(2):
+                    client.frame(game, (), window, False, None)
+                self.assertEqual(client.leave.call_count, int(should_leave))
+                self.assertEqual(client.side_view.frame.call_count, 0 if should_leave else 2)
+
     def test_defeated_player_confirms_leaving_a_live_match(self):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
@@ -847,6 +987,46 @@ class IntegratedPauseTests(unittest.TestCase):
 
 
 class IllustratedHomeTests(unittest.TestCase):
+    def test_cancel_join_returns_to_the_side_menu_on_pc_and_web(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        import pygame
+
+        from game_core import config
+        from game_core.game import Game
+        from online.client.integrated import BrowserTransport, LAN
+
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        window = pygame.display.set_mode((960, 540))
+        config.update_mobile_view(window.get_size())
+        key = lambda code: pygame.event.Event(pygame.KEYDOWN, key=code)
+        for web in (False, True):
+            with self.subTest(web=web):
+                game = Game(desktop_controls=not web, web=web)
+                raw = SimpleNamespace(address='', ended=False, state=None, send=Mock(), reset=Mock())
+                if web:
+                    raw.state = ''
+                    raw.stateRevision = 0
+                    raw.resumeCode = ''
+                    raw.joinResult = ''
+                    raw.promptJoin = Mock()
+                client = game.arcade_lan = LAN(BrowserTransport(raw) if web else raw)
+                client.draw_home(game, [key(pygame.K_4)], window)
+                side_menu = game.side_game
+                self.assertFalse(side_menu.frame([key(pygame.K_3)], 0, False, game.font_small, window))
+                self.assertEqual(client.page, 'join')
+                game.side_game = None
+                if web:
+                    raw.joinResult = 'cancel'
+                self.assertTrue(client.frame(game, [] if web else [key(pygame.K_ESCAPE)], window, False, False))
+                self.assertEqual(client.page, 'single')
+                self.assertIs(game.side_game, side_menu)
+                self.assertFalse(side_menu.closed)
+                self.assertIsNone(client.join_side_menu)
+                raw.reset.assert_not_called()
+
     def test_number_four_opens_the_side_scrolling_menu_on_pc_and_web(self):
         from types import SimpleNamespace
 

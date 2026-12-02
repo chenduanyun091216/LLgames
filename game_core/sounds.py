@@ -3,12 +3,18 @@
 合成器工具包：带限波形 / 滤波噪声 / 音高扫频 / 包络 / 旋律 / 多轨混音。
 """
 import math, random, struct
+import sys
+from io import BytesIO
+from pathlib import Path
 from time import perf_counter
 import pygame
 
 from . import config
 
 _sound_cache = {}
+_noise = random.Random()
+_PACKED_EFFECTS = (Path(__file__).resolve().parent.parent / 'assets' / 'sounds'
+                   if sys.platform == 'emscripten' else None)
 
 SAMPLE_RATE = 22050
 _MUSIC_CHANNEL = 0
@@ -80,7 +86,7 @@ def _gen_fnoise(duration, vol=0.3, lp=0.3, attack=0.002, decay=10.0):
     prev = 0.0
     for i in range(n):
         t = i / SAMPLE_RATE
-        raw = random.uniform(-1, 1)
+        raw = _noise.uniform(-1, 1)
         prev = prev * (1 - lp) + raw * lp
         env = min(t / attack, 1.0) if attack > 0 else 1.0
         env *= math.exp(-t * decay)
@@ -111,21 +117,25 @@ def _pack(samples):
 
 
 def _sound_from_pcm(pcm):
-    frequency, sample_format, channels = pygame.mixer.get_init()
-    if (frequency, channels) == (SAMPLE_RATE, 1) or sample_format != -16:
+    if pygame.mixer.get_init() == (SAMPLE_RATE, -16, 1):
         return pygame.mixer.Sound(buffer=pcm)
-    # The browser mixer accepts raw buffers. Match its rate and channel layout.
-    count = len(pcm) // 2
-    samples = struct.unpack(f'<{count}h', pcm)
-    scale = SAMPLE_RATE / frequency
-    output = []
-    for i in range(round(count / scale)):
-        position = i * scale
-        start = int(position)
-        end = min(count - 1, start + 1)
-        value = round(samples[start] + (samples[end] - samples[start]) * (position - start))
-        output.extend([value] * channels)
-    return pygame.mixer.Sound(buffer=_pack(output))
+    # Raw buffers inherit the device format. Give SDL the source format so it
+    # can convert the sample rate and channels in native code.
+    # Pygbag's minimal Python runtime omits the wave module. This is the
+    # standard 44-byte RIFF header for uncompressed signed 16-bit mono.
+    header = (b'RIFF' + struct.pack('<I', 36 + len(pcm)) + b'WAVEfmt '
+              + struct.pack('<IHHIIHH', 16, 1, 1, SAMPLE_RATE, SAMPLE_RATE * 2, 2, 16)
+              + b'data' + struct.pack('<I', len(pcm)))
+    if sys.platform == 'emscripten':
+        # Web SDL accepts filenames and raw buffers, but not Python file-like
+        # objects. /tmp is the page's in-memory filesystem.
+        scratch = Path('/tmp/ttgames-mixer.wav')
+        scratch.write_bytes(header + pcm)
+        try:
+            return pygame.mixer.Sound(str(scratch))
+        finally:
+            scratch.unlink()
+    return pygame.mixer.Sound(file=BytesIO(header + pcm))
 
 
 # ── 武器音效 ─────────────────────────────────────────────────────────────────
@@ -209,7 +219,7 @@ def _gen_kill_wav(duration=0.32, vol=0.34):
         t = i / SAMPLE_RATE
         f = 45 + 170 * math.exp(-t * 8.5)
         thump = math.sin(2 * math.pi * f * t) * math.exp(-t * 9.0)
-        raw = random.uniform(-1, 1)
+        raw = _noise.uniform(-1, 1)
         prev_noise = prev_noise * 0.72 + raw * 0.28
         noise = prev_noise * math.exp(-t * 38.0) * 0.30
         crack = math.sin(2 * math.pi * (260 * math.exp(-t * 10.0) + 90) * t) * math.exp(-t * 16.0) * 0.22
@@ -363,6 +373,11 @@ _SOUND_BUILDERS = {
     'evac_boss_phase': lambda: _gen_tone(115, 360, .48, 'soft', .34, attack=.05, decay=3),
     'evac_enemy_shot': lambda: _gen_tone(300, 103, .095, 'soft', .19, decay=21),
     'evac_ricochet': lambda: _gen_tone(2380, 940, .075, 'triangle', .15, decay=32),
+    'evac_shield_block': _snd_niu_shield_hit,
+    'evac_shield_break': lambda: _mix_layers([(_gen_fnoise(.10, .37, lp=.74, decay=24), 0, 1),
+                                              (_gen_tone(380, 110, .13, 'triangle', .31, decay=20), 0, 1),
+                                              (_gen_tone(1430, 640, .14, 'sine', .22, decay=21), .035, 1)]),
+    'evac_mortar_impact': _snd_niu_axe_impact,
     'evac_cargo': _snd_coin,
     'evac_objective': _snd_level_up,
     'evac_rocket': lambda: _mix_layers([(_gen_fnoise(.16, .33, lp=.35, decay=18), 0, 1),
@@ -410,6 +425,13 @@ _SOUND_BUILDERS = {
 }
 
 
+def effect_pcm(key):
+    _noise.seed(key)
+    if key == 'kill':
+        return _gen_kill_wav()
+    return _pack(_SOUND_BUILDERS[key]())
+
+
 def make_sound(key):
     if not pygame.mixer.get_init():
         # SDL sounds cached before the mixer shut down cannot be played here.
@@ -419,10 +441,9 @@ def make_sound(key):
     if not ensure_audio():
         return None
     try:
-        if key == 'kill':
-            buf = _gen_kill_wav()
-        elif key in _SOUND_BUILDERS:
-            buf = _pack(_SOUND_BUILDERS[key]())
+        if key == 'kill' or key in _SOUND_BUILDERS:
+            buf = ((_PACKED_EFFECTS / (key + '.pcm')).read_bytes()
+                   if _PACKED_EFFECTS is not None else effect_pcm(key))
         else:
             buf = _pack(_gen_tone(400, 300, 0.1, 'soft', 0.2))
         snd = _sound_from_pcm(buf)
@@ -555,6 +576,7 @@ def _play_music_pcm(pcm):
         _requested_music = None
         return
     try:
+        # Preserve the original soundtrack's tempo and pitch at each mixer format.
         snd = pygame.mixer.Sound(buffer=pcm)
         snd.set_volume(_music_sound_volume())
         channel = pygame.mixer.Channel(_MUSIC_CHANNEL)

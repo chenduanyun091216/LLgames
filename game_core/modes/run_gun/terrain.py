@@ -1,0 +1,236 @@
+"""Walkable ground profiles and elevated routes for the side-scrolling campaign."""
+from bisect import bisect_right
+from dataclasses import dataclass
+from functools import lru_cache
+import math
+
+import pygame
+
+from .stage import CHAPTERS, DECK_PROPS, RESCUE_BERTHS, STAGES, UPPER_DECKS
+
+
+# Winch loads, tidal floats, ice ferries and counterweight lifts are deterministic
+# in room time so clients can ride and draw them without sending extra positions.
+MOVERS = (
+    ((845, 320, 50, 0, 90, 55), (7680, 345, 154, 21, 119, 92), (14730, 341, 0, 85, 103, 88)),
+    ((874, 333, 0, 62, 92, 60), (7130, 347, 0, 83, 134, 64), (11930, 332, 190, 13, 106, 84)),
+    ((845, 320, 50, 0, 90, 55), (7380, 372, 144, 40, 113, 91), (14780, 354, 0, 77, 108, 70)),
+    ((805, 371, 64, 55, 117, 80), (7910, 362, 138, 24, 121, 78), (15810, 349, 0, 79, 128, 77)),
+    ((860, 387, 120, 21, 107, 86), (8580, 352, 154, 40, 108, 73), (17060, 356, 174, 19, 121, 92)),
+    ((835, 367, 135, 0, 125, 75), (7500, 364, 165, 0, 128, 70), (16620, 347, 0, 76, 124, 67)),
+    ((845, 351, 0, 89, 104, 74), (8350, 336, 0, 100, 115, 71), (18060, 319, 38, 103, 109, 70)),
+    ((930, 368, 48, 62, 120, 70), (10480, 334, 150, 44, 101, 96), (19740, 351, 0, 75, 126, 81)),
+    ((665, 370, 120, 20, 111, 93), (9350, 357, 0, 83, 112, 79), (18960, 345, 132, 30, 114, 87)),
+    ((897, 350, 0, 90, 115, 79), (10460, 356, 165, 18, 125, 84), (20530, 342, 0, 95, 104, 76)),
+)
+
+
+def moving_decks(stage, tick):
+    return [pygame.Rect(x + round(ax * math.sin(tick / rate)), y + round(ay * math.sin(tick / rate)), w, 18)
+            for x, y, ax, ay, w, rate in MOVERS[stage]]
+
+
+# Pairs in thousandths of a sector give each location its own horizontal scale.
+# Repeated heights are level footing, and the intervening slopes are fully walkable.
+PROFILES = {
+    'cantilever': ((0, 452), (85, 397), (170, 397), (320, 480), (376, 480), (504, 505),
+                   (625, 505), (712, 454), (795, 454), (880, 410), (950, 410), (1000, 452)),
+    'cascade': ((0, 452), (82, 388), (167, 388), (218, 421), (290, 421), (344, 467),
+                (420, 467), (483, 505), (641, 505), (719, 454), (793, 454), (875, 410), (933, 410), (1000, 452)),
+    'hull': ((0, 452), (110, 452), (220, 402), (370, 402), (480, 474), (690, 474), (870, 422), (1000, 452)),
+    'hold': ((0, 452), (120, 482), (305, 482), (403, 443), (560, 443), (632, 496), (803, 496), (1000, 452)),
+    'truss': ((0, 452), (105, 452), (180, 473), (430, 473), (535, 402), (666, 402), (787, 478), (905, 478), (1000, 452)),
+    'slip': ((0, 452), (150, 407), (225, 407), (435, 500), (605, 500), (740, 434), (860, 434), (1000, 452)),
+    'gantry': ((0, 452), (85, 422), (230, 422), (295, 480), (530, 480), (640, 410), (782, 410), (895, 468), (1000, 452)),
+    'culvert': ((0, 452), (95, 413), (185, 413), (292, 493), (525, 493), (650, 418), (705, 418), (845, 480), (1000, 452)),
+    'reef': ((0, 452), (100, 482), (230, 456), (310, 397), (415, 397), (545, 489), (665, 489), (810, 416), (1000, 452)),
+    'rift': ((0, 452), (140, 394), (200, 394), (327, 465), (460, 500), (545, 500), (666, 436), (780, 400), (845, 400), (1000, 452)),
+    'basin': ((0, 452), (100, 418), (195, 418), (328, 475), (435, 505), (650, 505), (820, 427), (920, 427), (1000, 452)),
+    'ridge': ((0, 452), (110, 462), (215, 421), (320, 373), (405, 373), (495, 416), (625, 476), (720, 476), (847, 398), (1000, 452)),
+    'grotto': ((0, 452), (75, 429), (160, 429), (285, 489), (420, 489), (520, 453), (588, 420), (705, 420), (850, 499), (1000, 452)),
+    'freight': ((0, 452), (105, 462), (320, 462), (375, 487), (544, 487), (645, 442), (785, 442), (840, 478), (1000, 452)),
+    'hopper': ((0, 452), (138, 442), (240, 442), (305, 493), (440, 493), (520, 454), (626, 454), (702, 496), (845, 496), (1000, 452)),
+    'boiler': ((0, 452), (170, 465), (260, 465), (355, 420), (480, 420), (570, 483), (655, 483), (750, 430), (842, 430), (1000, 452)),
+    'bastion': ((0, 452), (110, 412), (240, 412), (350, 466), (450, 493), (575, 493), (710, 423), (846, 423), (1000, 452)),
+    'spiral': ((0, 452), (100, 481), (187, 481), (310, 426), (430, 426), (555, 379), (665, 379), (797, 437), (895, 437), (1000, 452)),
+    'beacon': ((0, 452), (88, 481), (175, 481), (350, 410), (483, 410), (610, 371), (730, 371), (820, 415), (917, 415), (1000, 452)),
+    'vent': ((0, 452), (105, 412), (196, 412), (326, 492), (458, 492), (538, 438),
+             (626, 438), (751, 503), (842, 503), (927, 427), (1000, 452)),
+    'sanctum': ((0, 452), (110, 429), (224, 429), (340, 481), (479, 481), (575, 413),
+                (683, 413), (784, 484), (870, 484), (952, 438), (1000, 452)),
+    'caisson': ((0, 452), (92, 467), (192, 467), (282, 418), (426, 418), (494, 459),
+                (584, 492), (679, 492), (802, 405), (905, 405), (1000, 452)),
+}
+
+# A span can be a ship roof, pierced arch, rock shelf, gallery, or railway car.
+# Crossings are longer over the lowest points. Climbing/descending at either end is optional.
+SPANS = {
+    'cantilever': ((55, 194, 328), (215, 386, 350), (410, 548, 318), (602, 737, 358), (802, 925, 302)),
+    'cascade': ((75, 151, 305), (182, 284, 344), (317, 433, 372), (478, 621, 404),
+                (676, 781, 346), (817, 917, 302)),
+    'hull': ((24, 143, 345), (377, 611, 340), (675, 804, 316)),
+    'hold': ((72, 282, 368), (361, 527, 300), (617, 857, 347)),
+    'truss': ((140, 457, 343), (510, 634, 309), (753, 910, 368)),
+    'slip': ((51, 154, 333), (329, 490, 397), (504, 676, 348), (744, 854, 297)),
+    'gantry': ((92, 213, 340), (277, 455, 302), (572, 724, 354), (800, 940, 288)),
+    'culvert': ((111, 268, 343), (275, 554, 338), (674, 851, 315)),
+    'reef': ((147, 288, 359), (373, 465, 296), (535, 740, 386), (746, 872, 321)),
+    'rift': ((95, 201, 315), (277, 425, 374), (488, 655, 341), (710, 821, 296)),
+    'basin': ((136, 248, 319), (330, 512, 375), (567, 723, 354), (774, 913, 308)),
+    'ridge': ((76, 172, 358), (246, 380, 297), (532, 737, 375), (765, 866, 309)),
+    'grotto': ((178, 300, 348), (301, 480, 328), (536, 688, 303), (748, 895, 374)),
+    'freight': ((41, 236, 355), (256, 423, 322), (455, 671, 364), (699, 922, 330)),
+    'hopper': ((70, 246, 326), (291, 454, 369), (487, 637, 332), (667, 853, 375)),
+    'boiler': ((50, 201, 342), (236, 410, 292), (477, 660, 362), (702, 875, 320)),
+    'bastion': ((90, 231, 332), (270, 552, 350), (650, 825, 304)),
+    'spiral': ((114, 268, 384), (285, 430, 337), (461, 627, 273), (717, 878, 317)),
+    'beacon': ((55, 181, 393), (205, 352, 343), (386, 535, 295), (599, 739, 230), (803, 941, 292)),
+    'vent': ((55, 178, 337), (258, 441, 367), (467, 613, 320), (728, 899, 360)),
+    'sanctum': ((104, 232, 342), (296, 460, 371), (509, 658, 306), (690, 797, 277), (833, 948, 325)),
+    'caisson': ((76, 223, 373), (252, 423, 318), (465, 613, 359), (675, 798, 298), (839, 947, 331)),
+}
+
+
+@dataclass(frozen=True)
+class Span:
+    x: int
+    y: int
+    width: int
+    style: str
+
+
+PASSAGE_X = ((6470, 13640), (7270, 14450), (6250, 14640), (3310, 12850), (2880, 12860),
+             (3370, 15220), (3290, 13560, 21980), (3850, 14500, 30200),
+             (4230, 15100, 31600), (4650, 16000, 33000))
+PASSAGE_WIDTHS = (146, 125, 160, 178, 155, 196, 147, 172, 158, 184)
+
+
+class Terrain:
+    def __init__(self, ground, spans, props, sections, transfer_ramps, barriers=()):
+        self.ground = tuple(ground)
+        self.stations = tuple(x for x, _ in ground)
+        self.spans = tuple(spans)
+        self.props = tuple(props)
+        self.sections = tuple(sections)
+        self.barriers = tuple(barriers)
+        self.ramps = list(transfer_ramps)
+        self.decks = [pygame.Rect(s.x, s.y, s.width, 14) for s in spans]
+        for (x, y), (end, top) in zip(ground, ground[1:]):
+            if y == top:
+                self.decks.append(pygame.Rect(x, y, end - x, 540 - y))
+        for kind, x, y, w, h in props:
+            if kind == 'crate':
+                self.decks.append(pygame.Rect(x, y - h, w, 9))
+
+    def segment(self, x):
+        i = max(0, min(len(self.ground) - 2, bisect_right(self.stations, x) - 1))
+        return self.ground[i], self.ground[i + 1]
+
+    def floor_y(self, x):
+        (left, low), (right, high) = self.segment(x)
+        return round(low + (high - low) * max(0, min(1, (x - left) / (right - left))))
+
+    def ground_deck(self, x):
+        (left, _), (right, _) = self.segment(x)
+        return pygame.Rect(left, self.floor_y(x), right - left, 24)
+
+    def ground_contact(self, start, end):
+        x, y = start
+        dx, dy = end[0] - x, end[1] - y
+        if y > self.floor_y(x) + 1 or end[1] < self.floor_y(end[0]):
+            return None
+        # Side-view projectiles move only a few pixels each tick. Solve against the
+        # surface crossed this step, including an endpoint at a ridge or valley.
+        low, high = 0., 1.
+        for _ in range(7):
+            t = (low + high) / 2
+            if y + dy * t >= self.floor_y(x + dx * t):
+                high = t
+            else:
+                low = t
+        return x + dx * high, self.floor_y(x + dx * high)
+
+
+EARLY_GROUND = (
+    ((0, 400), (475, 400), (560, 474), (1380, 474), (1500, 448), (1940, 474), (3570, 474),
+     (3750, 450), (3950, 450), (4150, 474), (4760, 474), (5030, 438), (5350, 474)),
+    ((0, 400), (320, 400), (540, 474), (1760, 474), (1960, 421), (2220, 421),
+     (2520, 474), (5010, 474), (5240, 447), (5480, 474)),
+    ((0, 400), (340, 400), (560, 474), (1200, 474), (1470, 438), (1720, 438),
+     (1950, 474), (3370, 474), (3590, 444), (3780, 444), (4090, 474), (5290, 474)),
+)
+
+
+@lru_cache(maxsize=len(STAGES))
+def build_terrain(stage):
+    length = STAGES[stage][1]
+    chapters = CHAPTERS[stage]
+    authored = EARLY_GROUND[stage] if stage < 3 else ((0, 400), (235, 400))
+    ground = dict(authored)
+    ground_end = length - 1750
+    spans, props, sections, ramps = [], [], [], []
+    for i, (start, _, style) in enumerate(chapters):
+        end = chapters[i + 1][0] if i + 1 < len(chapters) else ground_end
+        sections.append((start, end if i + 1 < len(chapters) else length, style))
+        for t, y in PROFILES[style]:
+            x = start + (end - start) * t // 1000
+            if x > authored[-1][0]:
+                ground[x] = y
+        for a, b, y in SPANS[style]:
+            x, stop = start + (end - start) * a // 1000, start + (end - start) * b // 1000
+            if stage < 3 and x < (6000, 7000, 7670)[stage]:
+                continue
+            spans.append(Span(x, y, stop - x, style))
+
+    # Both the lower road and a long approach ramp meet the boss platform.
+    ground.update({ground_end: 452, length - 1530: 474, length: 474})
+    ground = sorted(ground.items())
+    terrain = Terrain(ground, [], [], sections, [])
+    for s in spans:
+        ladder_x = s.x + min(62, s.width // 3)
+        bottom = terrain.floor_y(ladder_x)
+        props.append(('ladder', ladder_x, bottom, 30, bottom - s.y))
+
+    if stage < 3:
+        intro = ((0, 400, 475), (580, 345, 285), (970, 400, 420), (1510, 365, 340), (1950, 400, 555))
+        if stage == 1:
+            intro = ((0, 400, 475), (565, 326, 285), *intro[2:])
+        if stage == 2:
+            intro = ((0, 400, 475), (578, 346, 315), *intro[2:])
+        legacy = (*intro, *UPPER_DECKS[stage])
+        spans[:0] = [Span(x, y, w, next(style for a, b, style in sections if a <= x < b)) for x, y, w in legacy]
+        props.extend(DECK_PROPS[stage])
+        props.extend((('ladder', 710, 474, 38, 474 - intro[1][1]), ('ladder', 1750, 474, 38, 109)))
+        if stage == 0:
+            props.extend((('crate', 510, 474, 65, 47), ('crane', 140, 400, 190, 170)))
+        elif stage == 1:
+            props.extend((('lift', 385, 400, 82, 125), ('crane', 55, 400, 230, 210)))
+        else:
+            props.append(('tunnel', 40, 400, 245, 155))
+        ramps.extend(((945, 452, 1175, 400), (1510, 465, 1780, 365)))
+    for x, y in RESCUE_BERTHS[stage]:
+        if stage < 3 and x < 8000:
+            continue
+        spans = [s for s in spans if s.x + s.width <= x - 76 or s.x > x + 76 or abs(y - s.y) >= 52]
+        style = next(style for start, end, style in sections if start <= x < end)
+        spans.append(Span(x - 85, y, 180, style))
+        bottom = terrain.floor_y(x - 57)
+        props.append(('ladder', x - 57, bottom, 28, bottom - y))
+    barriers = []
+    for x in PASSAGE_X[stage]:
+        floor = terrain.floor_y(x)
+        top = min(floor - 145, 309)
+        width = PASSAGE_WIDTHS[stage]
+        wall = pygame.Rect(x, top, width, max(floor + 35, terrain.floor_y(x + width) + 8) - top)
+        barriers.append(wall)
+        spans = [s for s in spans if s.x + s.width < x - 122 or s.x >= wall.right or s.y < top - 24]
+        spans.extend((Span(x - 169, floor - 56, 85, 'step'),
+                      Span(x - 85, top + 54, 76, 'step'), Span(x, top, width, 'parapet')))
+        # A ladder is flush with each face, including the return journey on a lower route.
+        for ladder_x in (x - 29, wall.right - 1):
+            base = terrain.floor_y(ladder_x + 12)
+            props.append(('ladder', ladder_x, base, 27, base - top))
+    spans.append(Span(length - 1130, 400, 1140, sections[-1][2]))
+    ramps.append((length - 1375, 474, length - 1090, 400))
+    props.extend((('ladder', length - 1065, 474, 38, 74), ('lift', length - 160, 400, 120, 155)))
+    return Terrain(ground, spans, props, sections, ramps, barriers)

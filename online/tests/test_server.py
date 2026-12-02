@@ -41,8 +41,8 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             if msg['type']==kind:
                 return msg
         self.fail('message not received')
-    async def join(self, token=None, code='0123'):
-        ws=await self.client.ws_connect('/ws', origin=self.origin)
+    async def join(self, token=None, code='0123', *, compress=0):
+        ws=await self.client.ws_connect('/ws', origin=self.origin, compress=compress)
         self.sockets.append(ws)
         msg=dict(type='hello',version=1,code=code)
         if token:
@@ -54,6 +54,17 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
             if welcome['slot'] == 1:
                 await ws.send_json(dict(type='room_orientation',orientation='landscape'))
         return ws, welcome
+
+    async def test_compressed_and_plain_peers_share_one_room(self):
+        compressed, _ = await self.join(compress=15)
+        plain, _ = await self.join()
+        self.assertEqual((compressed.compress, plain.compress), (15, 0))
+        for ws in (compressed, plain):
+            async with asyncio.timeout(2):
+                state = await self.receive(ws, 'state')
+                while len(state['players']) != 2:
+                    state = await self.receive(ws, 'state')
+            self.assertEqual(state['match_id'], self.room.match_id)
     async def start(self):
         a,wa=await self.join()
         b,wb=await self.join()

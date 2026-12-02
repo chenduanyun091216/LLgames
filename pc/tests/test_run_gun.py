@@ -18,6 +18,17 @@ from game_core.modes.run_gun.view import SideView
 
 
 class SideViewTests(unittest.TestCase):
+    def test_portrait_aim_follows_the_physical_diagonal_swipe(self):
+        actor = RunGun(touch=True)
+        canvas = pygame.Surface((390, 844))
+        actor.touch_aim[7] = (.75, .75)
+        swipe = pygame.event.Event(pygame.FINGERMOTION, finger_id=7, x=.75 + 32/390, y=.75 - 32/844)
+        with patch.object(config, 'SCR', canvas), patch.object(config, 'VIEW_SCALE', 1), \
+             patch.object(pygame.display, 'get_window_size', return_value=canvas.get_size()), \
+             patch('game_core.modes.run_gun.game.draw_scene'):
+            actor.frame([swipe], 0, False, None)
+        self.assertEqual(actor.room_input()[-1], (1, -1))
+
     def test_escape_pauses_and_exit_hold_returns_to_the_side_mode_menu(self):
         from game_core.arcade import RunGunMenu
         from game_core.game import Game
@@ -27,9 +38,14 @@ class SideViewTests(unittest.TestCase):
         window = pygame.display.set_mode((960, 540))
         config.update_mobile_view(window.get_size())
         app = Game(desktop_controls=True)
+        app.player.character, app.player.current_weapon = 'fire', 'sniper'
+        app.player.owned_characters.append('fire')
+        app.player.owned_weapons.append('sniper')
         menu = RunGunMenu(app)
         menu.solo()
         actor = menu.active
+        self.assertEqual((actor.player.character, actor.player.current_weapon), (None, 'pistol'))
+        self.assertEqual((actor.player.owned_characters, actor.player.owned_weapons), ([], ['pistol']))
         actor.start_stage(0)
 
         def frame(*events):
@@ -54,10 +70,48 @@ class SideViewTests(unittest.TestCase):
             frame()
         self.assertIs(menu.active, menu.menu)
 
+    def test_pause_settings_apply_without_moving_the_side_view_character(self):
+        from game_core.arcade import RunGunMenu
+        from game_core.game import Game
+        from game_core.modes.run_gun.art import draw_hero
+        from game_core.sounds import music_volume_percent, set_music_volume_percent
+
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        self.addCleanup(set_music_volume_percent, music_volume_percent())
+        set_music_volume_percent(60)
+        window = pygame.display.set_mode((960, 540))
+        config.update_mobile_view(window.get_size())
+        app = Game(desktop_controls=True)
+        menu = RunGunMenu(app)
+        menu.solo()
+        actor = menu.active
+        actor.start_stage(0)
+        actor.state = 'paused'
+
+        def frame(*buttons):
+            events = [pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=button.center) for button in buttons]
+            self.assertTrue(menu.frame(events, 0, False, app.font_small, window))
+
+        (_, louder), (_, zoom_in) = app._pause_settings_rects()
+        position = actor.x, actor.y, actor.camera
+        with patch('game_core.modes.run_gun.art.draw_hero', wraps=draw_hero) as hero:
+            frame()
+            before, x, y, *_ = hero.call_args.args
+            frame(louder, zoom_in, app._pause_quality_rects()[1])
+            after, *_ = hero.call_args.args
+        self.assertEqual((music_volume_percent(), app.actor_scale_percent, app.desktop_quality), (70, 105, 4))
+        self.assertAlmostEqual(after.scale, before.scale * 1.05)
+        self.assertEqual(after.point((x, y)), before.point((x, y)))
+        self.assertEqual((actor.x, actor.y, actor.camera), position)
+        self.assertEqual(actor.state, 'paused')
+
     def test_reaching_the_end_ramp_from_the_low_deck_lands_on_the_evacuation_platform(self):
         for stage in range(3):
             with self.subTest(stage=stage):
                 game = RunGun(stage)
+                game.mission.operations.index = len(game.mission.operations.route)
+                game.mission.sortie.finished_at = 0
                 game.x, game.y = game.length - 1410, 474
                 game.safe_until = 200
                 game.keys = {pygame.K_d}
@@ -80,7 +134,9 @@ class SideViewTests(unittest.TestCase):
         self.assertEqual(game.score, 0)
 
         world.boss['hp'] = 0
+        game.mission.operations.index = len(game.mission.operations.route)
         game.x, game.y = game.mission.winch_x, 400
+        game.mission.sortie.finished_at = 0
         game.step()
         self.assertEqual(game.mission.winch_at, world.clock)
         game.keys = {pygame.K_d}
@@ -95,6 +151,8 @@ class SideViewTests(unittest.TestCase):
         room = RunGunRoom(player_slots=(1, 2, 3, 4))
         lead = room.actors[0]
         lead.encounter.boss['hp'] = 0
+        lead.mission.operations.index = len(lead.mission.operations.route)
+        lead.mission.sortie.finished_at = 0
         for actor in room.actors:
             actor.x, actor.y = lead.mission.winch_x, 400
             actor.keys = {pygame.K_f}
@@ -365,6 +423,7 @@ class SideViewTests(unittest.TestCase):
         encounter.cover.clear()
         encounter.canisters.clear()
         actor.crabs.clear()
+        actor.player.owned_weapons.append('sniper')
         room.mode_input(1, dict(type='mode_action', action='weapon', key='sniper'))
         room.mode_input(1, dict(type='mode_input', x=0, y=0, held=SHOOT))
 
@@ -400,7 +459,9 @@ class SideViewTests(unittest.TestCase):
     def test_lower_core_accepts_standing_horizontal_fire(self):
         game=RunGun(2)
         game.encounter.boss['hp']=0
+        game.mission.operations.index = len(game.mission.operations.route)
         game.x,game.y=game.EXIT-115,400
+        game.mission.sortie.finished_at = 0
         game.keys={pygame.K_j}
         for _ in range(25):
             game.step()
@@ -493,13 +554,15 @@ class SideViewTests(unittest.TestCase):
 
     def test_desktop_keys_move_shoot_jump_and_cast_in_side_view(self):
         game = RunGun(controls=DEFAULT_CONTROLS.copy())
+        game.player.owned_characters.extend(('ice', 'radiation'))
         game.player.character = 'ice'
 
         def press(key, modifiers=0):
             game.frame([pygame.event.Event(pygame.KEYDOWN, key=key, mod=modifiers),
                         pygame.event.Event(pygame.KEYUP, key=key)], 0, False, None)
 
-        with patch.object(config, 'SCR', game.surface), patch('game_core.modes.run_gun.game.draw_scene'):
+        canvas = pygame.Surface((game.WIDTH, game.HEIGHT))
+        with patch.object(config, 'SCR', canvas), patch('game_core.modes.run_gun.game.draw_scene'):
             for key, direction in ((pygame.K_w, (0, -1)), (pygame.K_s, (0, 1)),
                                    (pygame.K_a, (-1, 0)), (pygame.K_d, (1, 0))):
                 game.frame([pygame.event.Event(pygame.KEYDOWN, key=key)], 0, False, None)

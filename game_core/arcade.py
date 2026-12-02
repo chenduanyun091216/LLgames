@@ -76,7 +76,7 @@ class RunGunMenu:
     def solo(self):
         from .modes.run_gun.game import RunGun
 
-        self.active = RunGun(player=self.game.player, touch=self.game.mobile_web, controls=self.game.controls)
+        self.active = RunGun(touch=self.game.mobile_web, controls=self.game.controls)
         self.active.choose_stage()
 
     def create(self):
@@ -85,8 +85,13 @@ class RunGunMenu:
         self.close()
 
     def join(self):
-        self.lan.join_form()
+        self.lan.join_form(side_menu=self)
         self.close()
+
+    def resume(self):
+        self.closed = False
+        self.game.side_game = self
+        self.lan.page = 'single'
 
     def close(self):
         self.closed = True
@@ -112,13 +117,16 @@ class RunGunMenu:
             for event in events:
                 if event.type == pygame.MOUSEMOTION and not getattr(event, 'touch', False):
                     game.cursor_pos = config.window_to_game(event.pos)
-            if not self.active.frame(events, elapsed, suspended, font, target, request_exit=self._request_exit):
+            if not self.active.frame(events, elapsed, suspended, font, target, request_exit=self._request_exit,
+                                     menu_game=game):
                 self._return_to_menu()
                 self.menu.frame((), target)
             elif self.active.state != 'playing' and game.exit_prompt is None:
                 with run_gun_menu.menu_target(target):
                     if self.active.state == 'select':
                         run_gun_menu.draw_picker(game, self.active)
+                    elif self.active.state == 'paused':
+                        game._draw_pause_overlay()
                     else:
                         run_gun_menu.draw_overlay(game, self.active, self.active.state)
         if game.exit_prompt is not None:

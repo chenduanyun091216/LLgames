@@ -285,7 +285,8 @@ class Player:
             accent = (112, 255, 249)
         blit_lit_sprite(surf, image, (self.x - bsw // 2, y - bsh // 2),
                         accent, 245 if boosted else 140,
-                        source=sprite or asset, logical_size=(bsw, bsh))
+                        source=sprite or asset, logical_size=(bsw, bsh),
+                        breathing_size=(sw * size_scale, sh * size_scale))
 
 
 @lru_cache(maxsize=4)
@@ -353,6 +354,7 @@ class Enemy:
         self.haste_until = 0
         self.special_attack_at = 0
         self.special_aim = 0
+        self.rush_target = None
         self.infected = False
         self.infected_weapon = 'pistol'
         self.infected_owner = None
@@ -603,7 +605,7 @@ class Enemy:
     def reached_bottom(self):
         return not self.temple_kind and not self.factory_link_until and self.chase_color is None and self.y > config.GAME_AREA_BOTTOM + 20
 
-    def draw(self, surf, *, visual_scale=1):
+    def draw(self, surf, *, visual_scale=1, warning_surface=None):
         if self.temple_kind == 'rift':
             age = max(0, config.game_ticks() - self.breath_start_time)
             opening = min(1, age / 420)
@@ -701,17 +703,22 @@ class Enemy:
                     asset = action
                 if casting and not self.frozen:
                     draw_glow(surf, (self.x, self.y + self.h * .72), max(5, self.w // 3), (246, 192, 96), 86)
-            elif self.edef['key'] in config.ENEMY_ACTION_KEYS and not self.frozen and age % 3600 >= 3100:
+            elif (self.edef['key'] in config.ENEMY_ACTION_KEYS and not self.frozen
+                  and (self.special_attack_at or age % 3600 >= 3100)):
                 action_asset = f'animations/enemies/enemy_{self.edef["key"]}_action.png'
                 action = image_asset(action_asset)
                 if action is not None:
                     asset = action_asset
-            source = (action or image_asset(self.sprite_asset)) if isinstance(surf, RenderSurface) and surf.desktop_ui else None
+            projected = isinstance(surf, RenderSurface)
+            source = (action or image_asset(self.sprite_asset)) if projected else None
+            if projected and not surf.desktop_ui and source is None:
+                source = self.breath_base
             image = source or scale_surface_cached(action or self.breath_base, (bsw, bsh))
             accent = (255, 163, 108) if self.is_large else (144, 217, 235)
             blit_lit_sprite(surf, image, (self.x - bsw // 2, self.y + self.h // 2 - bsh // 2),
                             accent, 48 if trench else 105,
-                            source=source or asset, logical_size=(bsw, bsh))
+                            source=source or asset, logical_size=(bsw, bsh),
+                            breathing_size=(sw * visual_scale, sh * visual_scale))
         # 燃烧效果
         if self.burning:
             x, y = self.x, self.y - 7
@@ -729,14 +736,9 @@ class Enemy:
                 x, y = self.x + self.w * dx, self.y + self.h * (.10 if dx else 0)
                 _line(surf, (107, 242, 255, 200), (x, y - self.h * .40), (x, y), 2)
         if self.special_attack_at:
+            from .ocean_skills import draw_ocean_warning
             skill = config.CAMPAIGN_SPECIAL_ENEMY_ATTACKS[self.edef['key']]
-            x, y = self.x, self.y + self.h - 8
-            _circle(surf, (*skill['color'], 215), (round(x), round(y)), max(5, self.w // 4), 2)
-            if skill['aimed']:
-                angle = math.radians(self.special_aim)
-                length = config.GAME_AREA_BOTTOM
-                _line(surf, (*skill['color'], 140), (x, y),
-                      (x + math.sin(angle) * length, y + math.cos(angle) * length), 1)
+            draw_ocean_warning(surf if warning_surface is None else warning_surface, self, skill, now)
         if now < self.slowed_until and now >= self.snowflake_until and not self.frozen:
             _circle(surf, (120, 210, 255, 100), (int(self.x), int(self.y + self.h // 2)),
                     max(round(14 * self.size_scale), self.w // 3), max(1, round(2 * self.size_scale)))
@@ -785,35 +787,61 @@ class Enemy:
                         frozen=self.frozen, frozen_until=self.frozen_until, snowflake_until=self.snowflake_until)
 
 
+@lru_cache(maxsize=16)
+def _snowflake_art(diameter):
+    art = pygame.Surface((diameter, diameter), pygame.SRCALPHA)
+    layer = RenderSurface(art, (20, 20), art.get_size(), (0, 0))
+    for i in range(6):
+        angle = i * math.tau / 6
+        dx, dy = math.cos(angle), math.sin(angle)
+        _line(layer, (225, 250, 255), (10, 10), (10 + dx * 8, 10 + dy * 8), 2)
+        for side in (-1, 1):
+            _line(layer, (165, 227, 255), (10 + dx * 5, 10 + dy * 5),
+                  (10 + dx * 3 - side * dy * 3, 10 + dy * 3 + side * dx * 3))
+    return art
+
+
+def _draw_ice_shell(layer, w, h):
+    x, y = w + 2, h + 2
+    crown, base = (x + w * .22, y - h), (x - w * .25, y + h)
+    left, right = (x - w, y - h * .32), (x + w, y + h * .27)
+    shell = (crown, (x + w * .8, y - h * .68), right,
+             (x + w * .54, y + h * .84), base, (x - w, y + h * .4), left)
+    _polygon(layer, (100, 202, 249, 82), shell)
+    ridge = (x + w * .14, y + h * .20)
+    _polygon(layer, (196, 245, 255, 75), (crown, left, ridge))
+    _polygon(layer, (61, 161, 230, 75), (crown, right, base, ridge))
+    for corner in (crown, left, right, base):
+        _line(layer, (205, 246, 255, 145), corner, ridge)
+    _polygon(layer, (220, 250, 255, 210), shell, 2)
+
+
+@lru_cache(maxsize=16)
+def _ice_shell_art(w, h, logical, pixels):
+    art = pygame.Surface(pixels, pygame.SRCALPHA)
+    _draw_ice_shell(RenderSurface(art, logical, pixels, (0, 0)), w, h)
+    return art
+
+
 def draw_ice_status(surf, x, y, width, height, now, *, frozen, frozen_until, snowflake_until=0):
     """Draw the same faceted ice shell and thaw particles on players and enemies."""
     if frozen or now < snowflake_until:
-        flake_y = y - height / 2 - 12
-        for i in range(6):
-            angle = i * math.tau / 6
-            dx, dy = math.cos(angle), math.sin(angle)
-            _line(surf, (225, 250, 255), (x, flake_y), (x + dx * 8, flake_y + dy * 8), 2)
-            for side in (-1, 1):
-                _line(surf, (165, 227, 255), (x + dx * 5, flake_y + dy * 5),
-                      (x + dx * 3 - side * dy * 3, flake_y + dy * 3 + side * dx * 3))
-
+        if not isinstance(surf, RenderSurface):
+            surf = RenderSurface(surf, surf.get_size(), surf.get_size(), (0, 0))
+        art = _snowflake_art(surf.length(20))
+        surf.blit_pixels(art, art.get_rect(center=surf.point((x, y - height / 2 - 12))).topleft)
     w, h = width * .56, height * .58
     if frozen:
-        layer = effect_layer(surf, (math.ceil(w * 2) + 4, math.ceil(h * 2) + 4))
+        size = math.ceil(w * 2) + 4, math.ceil(h * 2) + 4
+        pixels = surf.length(size[0]), surf.length(size[1])
         position = (round(x - w - 2), round(y - h - 2))
-        x, y = w + 2, h + 2
-        crown, base = (x + w * .22, y - h), (x - w * .25, y + h)
-        left, right = (x - w, y - h * .32), (x + w, y + h * .27)
-        shell = (crown, (x + w * .8, y - h * .68), right,
-                 (x + w * .54, y + h * .84), base, (x - w, y + h * .4), left)
-        _polygon(layer, (100, 202, 249, 82), shell)
-        ridge = (x + w * .14, y + h * .20)
-        _polygon(layer, (196, 245, 255, 75), (crown, left, ridge))
-        _polygon(layer, (61, 161, 230, 75), (crown, right, base, ridge))
-        for corner in (crown, left, right, base):
-            _line(layer, (205, 246, 255, 145), corner, ridge)
-        _polygon(layer, (220, 250, 255, 210), shell, 2)
-        blit_effect(surf, layer, position)
+        # Limit cached shells to 8 MiB in total. Large 4K bosses use scratch space.
+        if pixels[0] * pixels[1] <= 128 * 1024:
+            surf.blit_pixels(_ice_shell_art(w, h, size, pixels), surf.point(position))
+        else:
+            layer = effect_layer(surf, size)
+            _draw_ice_shell(layer, w, h)
+            blit_effect(surf, layer, position)
     elif frozen_until and 0 <= now - frozen_until < 420:
         t = (now - frozen_until) / 420
         alpha = round(235 * (1 - t))
@@ -1098,20 +1126,24 @@ class GiftBox:
         blit_label(surf, self.font, '?', (255, 255, 255), (int(self.x), int(self.y)), 18, bold=True)
 
 
+# Cosmetic detail must not advance the RNG used for enemy spawns and rewards.
+_effect_random = random.Random()
+
+
 class Particle:
     def __init__(self, x, y, color, count=8):
         self.particles = []
         for _ in range(count):
-            angle = random.uniform(0, math.tau)
-            speed = random.uniform(1, 4)
+            angle = _effect_random.uniform(0, math.tau)
+            speed = _effect_random.uniform(1, 4)
             self.particles.append({
                 'x': x, 'y': y,
                 'vx': math.cos(angle) * speed,
                 'vy': math.sin(angle) * speed - 2,
-                'life': random.uniform(10, 25),
+                'life': _effect_random.uniform(10, 25),
                 'max_life': 25,
                 'color': color,
-                'size': random.uniform(2, 5),
+                'size': _effect_random.uniform(2, 5),
             })
 
     def update(self):
@@ -1144,14 +1176,14 @@ class Explosion:
         self.color = color
         self.sparks = []
         for _ in range(count):
-            angle = random.uniform(0, math.tau)
-            speed = random.uniform(2.0, 6.5)
+            angle = _effect_random.uniform(0, math.tau)
+            speed = _effect_random.uniform(2.0, 6.5)
             self.sparks.append({
                 'x': x,
                 'y': y,
                 'vx': math.cos(angle) * speed,
                 'vy': math.sin(angle) * speed,
-                'size': random.uniform(2, 5),
+                'size': _effect_random.uniform(2, 5),
             })
 
     def update(self):
@@ -1212,13 +1244,23 @@ class Explosion:
 #  FireWall — 扩大范围，居中放置
 # ═══════════════════════════════════════════════════════════════════════════════
 
+FULL_IMPACT_LIMIT = 6  # Concurrent explosions before reducing secondary debris.
+
+
 def add_hit_effect(explosions, particles, x, y, color, heavy=False, *, element=None):
+    if len(explosions) >= FULL_IMPACT_LIMIT:
+        explosions.append(Explosion(x, y, color, 4 if heavy else 2, heavy=heavy, element=element))
+        return
     explosions.append(Explosion(x, y, color, 14 if heavy else 10, heavy=heavy, element=element))
     particles.append(Particle(x, y, color, 18 if heavy else 12))
     particles.append(Particle(x, y, (255, 255, 255), 6 if heavy else 4))
 
 
 def add_defeat_effect(explosions, particles, x, y, *, heavy=False, frozen=False):
+    if len(explosions) >= FULL_IMPACT_LIMIT:
+        color = (137, 220, 255) if frozen else (255, 185, 70)
+        explosions.append(Explosion(x, y, color, 6 if heavy else 4, element='ice' if frozen else None))
+        return
     if frozen:
         explosions.append(Explosion(x, y, (137, 220, 255), 28 if heavy else 18, element='ice'))
         return
@@ -1549,7 +1591,9 @@ class MagneticStorm:
         colors = [(255, 35, 35), (40, 255, 80), (170, 70, 255), (245, 245, 255)]
         bg_color = colors[(now // 160) % len(colors)]
 
-        storm_surf = effect_layer(surf, (int(self.radius * 2 * pulse), int(self.radius * 2 * pulse)))
+        diameter = int(self.radius * 2 * pulse)
+        capacity = math.ceil(self.radius * 2 * 1.08)
+        storm_surf = effect_layer(surf, (diameter, diameter), capacity=(capacity, capacity))
         cx_center = int(self.radius * pulse)
         cy_center = int(self.radius * pulse)
 
@@ -1642,10 +1686,15 @@ class RadiationLaser:
     def beam_width(self):
         return int(Player.SIZE[0] * 0.28)
 
-    def rect(self):
+    def _swing_at(self, now):
+        if not self.last_whip_time:
+            return 0.0
+        return self.swing_power * (1.0 - min(900, max(0, now - self.last_whip_time)) / 900.0)
+
+    def rect(self, now=None):
         w = self.beam_width()
         bottom = int(self.owner.y - Player.SIZE[1] // 2)
-        extra = int(abs(self.swing_power) + 10)
+        extra = int(abs(self._swing_at(config.game_ticks() if now is None else now)) + 10)
         return pygame.Rect(int(self.owner.x - w // 2 - extra), 0, w + extra * 2, max(1, bottom))
 
     def whip(self, now):
@@ -1678,30 +1727,43 @@ class RadiationLaser:
         target.x = max(min_x, min(max_x, target.x + (1 if dx > 0 else -1) * 8))
         target.y = max(-target.h, target.y - 14)
 
-    def draw(self, surf, *, now=None):
-        r = self.rect()
-        now = config.game_ticks() if now is None else now
-        decay = max(0.0, 1.0 - (now - self.last_whip_time) / 900.0) if self.last_whip_time else 0.0
-        swing = self.swing_power * decay
-        speed = max(0.01, self.swing_speed)
-        colors = [(150, 0, 18), (0, 135, 42), (8, 42, 170), (95, 0, 150)]
-        c = colors[(now // 55) % len(colors)]
-        beam = effect_layer(surf, (r.w + 72, r.h))
-        cx = beam.get_size()[0] // 2
-        base_width = self.beam_width()
-        edges = [(color, [], []) for color in ((*c, 125), (20, 8, 28, 218), (*c, 235), (255, 245, 230, 220))]
-        for y in range(0, r.h, 8):
-            t = y / r.h
+    @staticmethod
+    def _beam_polygons(cx, base_width, height, now, speed, swing):
+        edges = [([], []) for _ in range(4)]
+        for y in range(0, height, 8):
+            t = y / height
             offset = math.sin(now * speed + t * 8.5) * swing * (0.2 + 0.9 * (1 - t))
             width = base_width + int(10 * (1 - t))
             centers = (cx + int(offset), cx + int(offset * .72), cx + int(offset * .72), cx + int(offset * .52))
             widths = (width + 26, width + 6, max(6, width // 2), max(4, width // 5))
-            for (_, left, right), center, span in zip(edges, centers, widths):
+            for (left, right), center, span in zip(edges, centers, widths):
                 left.append((center - span // 2, y))
                 right.append((center + (span - 1) // 2, y))
+        return [left + right[::-1] for left, right in edges]
+
+    @staticmethod
+    @lru_cache(maxsize=16)
+    def _straight_beam(cx, base_width, height):
+        polygons = RadiationLaser._beam_polygons(cx, base_width, height, 0, 0, 0)
+        # Keep both ends of every straight vertical run for identical rasterization.
+        return [[point for i, point in enumerate(points) if i == 0 or i == len(points) - 1
+                 or not (points[i - 1][0] == point[0] == points[i + 1][0])] for points in polygons]
+
+    def draw(self, surf, *, now=None):
+        now = config.game_ticks() if now is None else now
+        r = self.rect(now)
+        swing = self._swing_at(now)
+        speed = max(0.01, self.swing_speed)
+        colors = ((150, 0, 18), (0, 135, 42), (8, 42, 170), (95, 0, 150))
+        c = colors[(now // 55) % len(colors)]
+        beam = effect_layer(surf, (r.w + 72, r.h))
+        cx = beam.get_size()[0] // 2
+        base_width = self.beam_width()
         if r.h > 8:
-            for color, left, right in edges:
-                Draw.polygon(beam, color, left + right[::-1])
+            polygons = (self._beam_polygons(cx, base_width, r.h, now, speed, swing) if swing else
+                        self._straight_beam(cx, base_width, r.h))
+            for color, points in zip(((*c, 125), (20, 8, 28, 218), (*c, 235), (255, 245, 230, 220)), polygons):
+                Draw.polygon(beam, color, points)
         for y in range(0, r.h, 15):
             whip_offset = int(math.sin(now * speed + y * 0.11) * swing * 0.75)
             phase = math.sin(now * 0.055 + y * 0.14)
@@ -1801,6 +1863,8 @@ class SpinningDarts:
         self.released = False          # 是否已结束环绕、向外飞出
         self.release_time = 0
         self._fly_discs = []           # 飞出阶段: [[x, y, vx, vy], ...]
+        self._hitbox_frame = None
+        self._hitboxes = ()
 
     def is_expired(self, now):
         return now - self.spawn_time >= self.duration
@@ -1827,6 +1891,7 @@ class SpinningDarts:
         """飞出阶段：移动飞盘并移除出屏的。"""
         if not self.released:
             return
+        self._hitbox_frame = None
         width, height = bounds or (config.SCREEN_WIDTH, config.SCREEN_HEIGHT)
         for d in self._fly_discs[:]:
             d[0] += d[2]
@@ -1851,11 +1916,14 @@ class SpinningDarts:
                    cy + int(math.sin(ang) * self.RADIUS * 0.70)), ang
 
     def hits(self, rect, now):
-        r = self.DART_HIT
-        for (dx, dy), _ang in self.dart_positions(now):
-            if pygame.Rect(dx - r, dy - r, r * 2, r * 2).colliderect(rect):
-                return True
-        return False
+        # Enemies and projectiles query the same eight discs within one simulation step.
+        frame = (now, self.center()) if not self.released else self.release_time
+        if self._hitbox_frame != frame:
+            r = self.DART_HIT
+            self._hitboxes = tuple(pygame.Rect(dx - r, dy - r, r * 2, r * 2)
+                                   for (dx, dy), _ in self.dart_positions(now))
+            self._hitbox_frame = frame
+        return rect.collidelist(self._hitboxes) >= 0
 
     def can_damage(self, target, now):
         tid = id(target)
@@ -1872,7 +1940,8 @@ class SpinningDarts:
         _circle(surf, (*light, 42), (dx, dy), int(26 * glow_pulse))
         _circle(surf, (*light, 24), (dx, dy), int(32 * glow_pulse))
         if isinstance(surf, RenderSurface):
-            phase = round(spin * 48 / math.tau) % 48
+            # The three spokes and alternating twelve teeth repeat every third turn.
+            phase = round(spin * 48 / math.tau) % 16
             art = self._disc_frame(surf.length(50), phase, dark, light)
             surf.blit_pixels(art, surf.point((dx - 25, dy - 25)))
         else:

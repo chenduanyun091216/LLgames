@@ -1,20 +1,72 @@
-"""Authored platforms, encounters and objectives for the three evacuation routes."""
-import pygame
+"""Campaign routes, their sectors and the population of each battlefield."""
 
 
 STAGES = (
-    ('港口货轮', 7040, (2320, 4680, 5820)),
-    ('钻井平台', 8000, (2220, 4760, 6760)),
-    ('海底隧道', 8620, (2150, 4870, 7380)),
+    ('港口货轮', 27800, (2320, 4680, 7100, 9900, 12480, 15250, 17200, 19700, 22200, 24700, 26700)),
+    ('钻井平台', 29200, (2220, 4760, 7200, 9990, 12900, 15900, 18400, 20800, 23200, 25700, 28000)),
+    ('海底隧道', 30600, (2150, 4870, 7450, 10300, 13300, 16200, 19000, 21500, 24000, 26500, 29400)),
+    ('潮蚀船坞', 31800, (2450, 5200, 8100, 11000, 13700, 16700, 19800, 22300, 24800, 27400, 30100)),
+    ('极光冰峡', 33400, (2600, 5400, 8300, 11400, 14600, 17600, 20700, 23200, 25800, 28200, 30700, 32500)),
+    ('熔炉列车', 35200, (2700, 5800, 8900, 12100, 15300, 18400, 21800, 24200, 26700, 29200, 31700, 34000)),
+    ('风暴灯塔', 37400, (2800, 5900, 9100, 12400, 15700, 19000, 23000, 25400, 27900, 30400, 32900, 35500)),
+    ('地热裂谷', 39200, (2900, 6200, 9700, 12800, 16100, 19000, 21800, 24400, 27200, 30300, 33500, 36400)),
+    ('珊瑚神殿', 41000, (3000, 6550, 10100, 13550, 16900, 19900, 22400, 25300, 28200, 31900, 35300, 38200)),
+    ('深渊升降站', 43200, (3200, 7000, 10700, 14700, 18200, 21500, 24000, 26900, 29900, 33200, 36700, 40300)),
 )
 
 BRIEFINGS = (
-    ('走甲板直达船尾，或下到货舱回收物资。', '启动绞盘，守到救援艇靠岸。'),
-    ('利用升降台越过管线，留意低处的高温蒸汽。', '击败熔炉守卫，打开两只泄压阀。'),
-    ('倒灌时登上高台，注意水母从上方俯冲。', '摧毁上下两枚阀芯，从防水门撤离。'),
+    ('走甲板迎战盾钳卫，或下货舱救人取弹。', '启动绞盘，守到救援艇靠岸。'),
+    ('跳上检修轨道车，撞穿下层封锁线。', '击败熔炉守卫，打开两只泄压阀。'),
+    ('救出潜水员取得爆破弹，倒灌时登上高台。', '摧毁上下两枚阀芯，从防水门撤离。'),
+    ('穿过断船的肋骨，从坞底或拱桥突围。', '突破潮蚀码头，夺回船坞出口。'),
+    ('沿冰脊越过裂隙，也可下到冰川洞穴。', '穿过极光观测站，打开冰峡出口。'),
+    ('在炉车车顶和车轮旁的检修路间切换。', '穿过装甲列车，夺回牵引机组。'),
+    ('沿悬桥穿过海崖，逐层攀登信号塔。', '点亮风暴灯塔，照出通往地热裂谷的航线。'),
+    ('沿玄武岩栈道前进，在蒸汽喷发间隙过桥。', '击败熔甲龙虾，关闭两只地热阀。'),
+    ('穿过珊瑚拱廊，寻找沉在回廊内的潮纹。', '击败潮印大蛇，打碎高低两枚潮印。'),
+    ('沿竖井检修廊深入，夺回撤离舱发射台。', '击败深渊盾鱼，呼叫撤离舱完成总撤离。'),
 )
 
 CARGO_X, CARGO_FLOOR = 3290, 474
+
+RESCUE_BERTHS = (
+    ((645, 474), (4070, 337), (22370, 355)), ((675, 326), (4860, 474), (23160, 336)),
+    ((1070, 400), (5190, 340), (25200, 345)),
+    ((1510, 345), (8250, 310), (16680, 355), (26330, 350)),
+    ((1350, 350), (9060, 310), (17780, 356), (27420, 329)),
+    ((1580, 338), (9680, 320), (18400, 348), (29300, 350)),
+    ((1460, 335), (10180, 305), (19600, 350), (30950, 345)),
+    ((1740, 350), (8360, 326), (18650, 352), (30950, 336)),
+    ((1790, 330), (9180, 340), (20210, 355), (33060, 329)),
+    ((1940, 350), (9550, 337), (21730, 355), (34300, 340)),
+)
+
+# Named rescues match the berths above. Later routes give missed crew another chance to join.
+CREW_RECRUITS = (
+    ('water', 'ice', None),
+    ('fire', None, None),
+    ('radiation', 'water', None),
+    ('radiation', None, None, None),
+    ('ice', None, None, None),
+    ('fire', None, None, None),
+    ('water', 'ice', 'fire', 'radiation'),
+    ('fire', 'radiation', None, None),
+    ('water', 'ice', None, None),
+    ('radiation', 'water', 'ice', 'fire'),
+)
+
+WEAPON_PICKUPS = (
+    (('rifle', 915),),
+    (('shotgun', 935),),
+    (('sniper', 1450),),
+    (('rifle', 760),),
+    (('shotgun', 1950),),
+    (('sniper', 1240),),
+    (('rifle', 820), ('shotgun', 2260), ('sniper', 6830)),
+    (('rifle', 690), ('shotgun', 1750), ('sniper', 6180)),
+    (('rifle', 680), ('shotgun', 2430), ('sniper', 6800)),
+    (('rifle', 730), ('shotgun', 1890), ('sniper', 4950)),
+)
 
 # Upper routes and low decks are laid out separately. Heights and gaps leave
 # room for a full jump, and ladders give the longer drops a route back up.
@@ -49,17 +101,17 @@ DECK_PROPS = (
 )
 
 ENEMIES = (
-    (('turret', 465), ('jelly', 765), ('sentry', 1310), ('turret', 1980),
+    (('turret', 465), ('bulwark', 755), ('mortar', 1310), ('jelly', 1980),
      ('sentry', 2770), ('jelly', 3050), ('turret', 3830), ('jelly', 4230),
-     ('sentry', 4560), ('turret', 4815), ('sentry', 5500), ('jelly', 5840)),
-    (('sentry', 420), ('turret', 778), ('jelly', 1140), ('sentry', 1680), ('turret', 2220),
-     ('turret', 2670), ('sentry', 2960), ('turret', 3240), ('jelly', 3710),
+     ('bulwark', 4560), ('mortar', 4815), ('sentry', 5500), ('jelly', 5840)),
+    (('sentry', 420), ('mortar', 778), ('jelly', 1140), ('bulwark', 1680), ('turret', 2220),
+     ('turret', 2670), ('bulwark', 2960), ('mortar', 3240), ('jelly', 3710),
      ('sentry', 4130), ('turret', 4630), ('sentry', 5030), ('jelly', 5560),
      ('turret', 6100), ('sentry', 6480), ('jelly', 6810)),
-    (('jelly', 429), ('sentry', 768), ('turret', 1210), ('jelly', 1715), ('sentry', 2080),
-     ('jelly', 2590), ('sentry', 2920), ('turret', 3220), ('jelly', 3590),
+    (('jelly', 429), ('bulwark', 768), ('turret', 1210), ('jelly', 1715), ('mortar', 2080),
+     ('jelly', 2590), ('sentry', 2920), ('mortar', 3220), ('jelly', 3590),
      ('sentry', 4030), ('jelly', 4440), ('turret', 4810), ('jelly', 5260),
-     ('sentry', 5510), ('turret', 5960), ('jelly', 6390), ('sentry', 7080), ('jelly', 7520)),
+     ('bulwark', 5510), ('turret', 5960), ('jelly', 6390), ('mortar', 7080), ('jelly', 7520)),
 )
 
 CRABS = (
@@ -75,32 +127,100 @@ CANISTERS = (((1080, 400), (3120, 474), (6480, 400)),
              ((725, 326), (3065, 474), (5410, 474), (7390, 400)),
              ((1180, 400), (3570, 341), (4820, 474), (7920, 400)))
 
-SECTORS = (
-    ((0, '登船'), (2460, '甲板 / 下层货舱'), (4130, '集装箱区'), (5750, '船尾撤离区')),
-    ((0, '外侧栈桥'), (2470, '蒸汽管线'), (4680, '起重平台'), (6750, '泄压阀区')),
-    ((0, '检修入口'), (2470, '潮汐井'), (4880, '倒灌通道'), (7350, '防水门')),
+CHAPTERS = (
+    ((0, '登船舷梯', 'hull'), (2460, '下层货舱', 'hold'), (5440, '集装箱吊桥', 'truss'),
+     (8310, '船腹龙骨', 'hold'), (11400, '断裂艏楼', 'slip'), (14600, '船尾起重井', 'gantry'),
+     (16650, '双壳压舱舱', 'basin'), (21600, '转运吊臂桥', 'cantilever')),
+    ((0, '外侧栈桥', 'gantry'), (2470, '蒸汽轨道', 'truss'), (5340, '冷凝池', 'culvert'),
+     (8670, '燃烧塔桥', 'gantry'), (12080, '泵站管廊', 'hold'), (15700, '泄压阀区', 'truss'),
+     (18150, '落差排水井', 'cascade'), (23000, '防火隔离列', 'boiler')),
+    ((0, '检修入口', 'culvert'), (2470, '潮汐井', 'reef'), (5650, '防洪拱廊', 'culvert'),
+     (8670, '倒灌裂谷', 'rift'), (12200, '珊瑚暗河', 'reef'), (16350, '深水闸室', 'bastion'),
+     (18750, '沉降式水渠', 'cascade'), (24100, '排海斜井', 'spiral')),
+    ((0, '搁浅船首', 'slip'), (2960, '桁架船台', 'truss'), (6040, '干船坞底', 'basin'),
+     (9980, '沉船肋骨', 'hull'), (14000, '潮蚀拱桥', 'bastion'), (17540, '排水闸坝', 'culvert'),
+     (19650, '双舰断桥', 'cantilever'), (25000, '潮穴溢洪口', 'cascade')),
+    ((0, '蓝冰裂谷', 'rift'), (3220, '极光冰脊', 'ridge'), (6720, '雪桥洞穴', 'grotto'),
+     (10480, '断冰瀑布', 'rift'), (14450, '风蚀石柱', 'reef'), (18420, '冰峰观测站', 'ridge'),
+     (20650, '冰瀑阶地', 'cascade'), (26400, '雪崩避难廊', 'grotto')),
+    ((0, '装甲货车', 'freight'), (3020, '制动客桥', 'truss'), (6640, '翻斗煤车', 'hopper'),
+     (10520, '双层熔炉', 'boiler'), (14500, '重载车组', 'freight'), (18700, '牵引机车', 'boiler'),
+     (21650, '断轨转盘', 'cantilever'), (28100, '装甲押运车', 'hopper')),
+    ((0, '迎风海崖', 'bastion'), (3100, '断裂悬桥', 'truss'), (6880, '塔基环廊', 'spiral'),
+     (10900, '暴风崖穴', 'grotto'), (15100, '旋梯塔身', 'spiral'), (20100, '灯室穹顶', 'beacon'),
+     (23050, '悬索观测廊', 'cantilever'), (30200, '雷暴指挥塔', 'spiral')),
+    ((0, '玄武岩栈道', 'vent'), (3500, '热泉管桥', 'gantry'), (7600, '蒸汽断层', 'vent'),
+     (12120, '沉降泵井', 'cascade'), (16900, '地热回流巷', 'vent'), (21400, '冷凝水槽', 'culvert'),
+     (26500, '蓄压炉室', 'boiler'), (32600, '裂谷总闸', 'vent')),
+    ((0, '珊瑚外庭', 'reef'), (3950, '覆潮拱廊', 'sanctum'), (8450, '双层供龛', 'spiral'),
+     (13400, '潮痕石阶', 'sanctum'), (18000, '回声柱厅', 'sanctum'), (22600, '沉砂回廊', 'bastion'),
+     (28500, '护殿水道', 'culvert'), (34400, '潮印祭台', 'sanctum')),
+    ((0, '深潜驳接桥', 'truss'), (4000, '压力隔舱', 'caisson'), (8700, '悬吊货轨', 'cantilever'),
+     (14000, '配重横井', 'caisson'), (18600, '回收机库', 'gantry'), (23900, '深压观测廊', 'caisson'),
+     (29700, '备用通风井', 'cascade'), (35700, '撤离舱发射台', 'caisson')),
 )
+SECTORS = tuple(tuple((x, label) for x, label, _ in route) for route in CHAPTERS)
+
+# Each later sector gets a deliberate mixture of ground pressure and elevated fire.
+# Positions are offsets within a sector, so an encounter stays with its architecture.
+FORMATIONS = {
+    'cantilever': ('skimmer', 'mortar', 'prism', 'bulwark', 'skimmer', 'sapper'),
+    'cascade': ('burrower', 'sapper', 'skimmer', 'prism', 'jelly', 'mortar'),
+    'hull': ('sentry', 'skimmer', 'mortar', 'bulwark', 'jelly', 'sapper'),
+    'hold': ('sapper', 'bulwark', 'sentry', 'mortar', 'burrower', 'skimmer'),
+    'truss': ('mortar', 'skimmer', 'turret', 'bulwark', 'skimmer', 'sapper'),
+    'slip': ('burrower', 'sentry', 'mortar', 'skimmer', 'burrower', 'bulwark'),
+    'gantry': ('skimmer', 'turret', 'sapper', 'mortar', 'bulwark', 'prism'),
+    'culvert': ('jelly', 'prism', 'sentry', 'burrower', 'mortar', 'bulwark'),
+    'reef': ('jelly', 'skimmer', 'prism', 'burrower', 'jelly', 'turret'),
+    'rift': ('skimmer', 'prism', 'burrower', 'jelly', 'mortar', 'skimmer'),
+    'bastion': ('mortar', 'bulwark', 'prism', 'sapper', 'skimmer', 'turret'),
+    'basin': ('burrower', 'mortar', 'bulwark', 'burrower', 'prism', 'sapper'),
+    'ridge': ('prism', 'skimmer', 'turret', 'prism', 'burrower', 'sentry'),
+    'grotto': ('burrower', 'prism', 'jelly', 'sapper', 'skimmer', 'mortar'),
+    'freight': ('sapper', 'skimmer', 'bulwark', 'sapper', 'turret', 'mortar'),
+    'hopper': ('burrower', 'sapper', 'mortar', 'bulwark', 'prism', 'skimmer'),
+    'boiler': ('sapper', 'turret', 'skimmer', 'mortar', 'sapper', 'prism'),
+    'spiral': ('prism', 'skimmer', 'mortar', 'burrower', 'bulwark', 'sapper'),
+    'beacon': ('skimmer', 'prism', 'sapper', 'mortar', 'bulwark', 'prism'),
+    'vent': ('sapper', 'mortar', 'burrower', 'turret', 'skimmer', 'bulwark'),
+    'sanctum': ('prism', 'jelly', 'skimmer', 'burrower', 'mortar', 'prism'),
+    'caisson': ('sentry', 'turret', 'prism', 'bulwark', 'sapper', 'skimmer'),
+}
+
+
+def populate(stage):
+    route = CHAPTERS[stage]
+    length = STAGES[stage][1]
+    enemies = list(ENEMIES[stage]) if stage < 3 else []
+    if stage < 3:
+        enemies.insert(4, (('skimmer', 'sapper', 'prism')[stage], (1590, 1360, 1500)[stage]))
+    crabs = list(CRABS[stage]) if stage < 3 else []
+    tanks = list(CANISTERS[stage]) if stage < 3 else []
+    hazards = list(HAZARDS[stage]) if stage < 3 else []
+    cutoff = (6200, 6950, 7700)[stage] if stage < 3 else 0
+    for i, (start, _, theme) in enumerate(route):
+        stop = route[i + 1][0] if i + 1 < len(route) else length - 1050
+        for position, kind in zip((.12, .25, .39, .58, .72, .89), FORMATIONS[theme]):
+            x = round(start + (stop - start) * position)
+            if x > cutoff:
+                enemies.append((kind, x))
+        x = round(start + (stop - start) * .67)
+        if x > cutoff:
+            crabs.append(x)
+            if theme in ('gantry', 'boiler', 'hopper', 'freight', 'hold', 'vent'):
+                hazards.append(('steam', x + 170))
+            elif theme in ('reef', 'basin', 'culvert', 'grotto', 'sanctum', 'caisson'):
+                hazards.append(('surge', x + 170))
+            tanks.append((x + 50, None))
+    return tuple(enemies), tuple(crabs), tuple(tanks), tuple(hazards)
+
+
+ENEMIES, CRABS, CANISTERS, HAZARDS = zip(*(populate(i) for i in range(len(STAGES))))
 
 
 def stage_layout(stage, length):
-    platforms = [(0, 400, 475, 45), (580, 345, 285, 32), (970, 400, 420, 35),
-                 (1510, 365, 340, 35), (1950, 400, 555, 45)]
-    props = [('crate', 510, 474, 65, 47), ('ladder', 710, 474, 38, 129),
-             ('crane', 140, 400, 190, 170), ('ladder', 1750, 474, 38, 109)]
-    if stage == 1:
-        platforms[1] = (565, 326, 285, 28)
-        props[0] = ('lift', 385, 400, 82, 125)
-        props[1] = ('ladder', 710, 474, 38, 148)
-        props[2] = ('crane', 55, 400, 230, 210)
-    elif stage == 2:
-        platforms[1] = (578, 346, 315, 24)
-        props[0] = ('tunnel', 310, 400, 250, 145)
-        props[2] = ('tunnel', 40, 400, 245, 155)
+    from .terrain import build_terrain
 
-    platforms.extend((x, y, w, 26) for x, y, w in UPPER_DECKS[stage])
-    platforms.extend(((400, 474, 2085, 62), (2460, 474, length - 2455, 62),
-                      (length - 1130, 400, 1140, 44)))
-    props.extend(DECK_PROPS[stage])
-    props.extend((('ladder', length - 1065, 474, 38, 74), ('lift', length - 160, 400, 120, 155)))
-    platforms.extend((x, y - h, w, 9) for kind, x, y, w, h in props if kind == 'crate')
-    return [pygame.Rect(*rect) for rect in platforms], props
+    terrain = build_terrain(stage)
+    return terrain.decks, terrain.props

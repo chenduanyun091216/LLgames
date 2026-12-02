@@ -308,7 +308,7 @@
         }
         if (buildVersion) buildVersion.hidden = !home;
         const offlineStatus = document.getElementById('ttgames-offline');
-        if (offlineStatus) offlineStatus.hidden = inBattle || paused;
+        if (offlineStatus) offlineStatus.hidden = !home || paused;
         button.hidden = Boolean(cutscene) || !request;
         button.toggleAttribute('data-menu', !inBattle);
         quality.hidden = !paused || !qualityWidth;

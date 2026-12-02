@@ -490,7 +490,35 @@ CAMPAIGN_ENEMY_MOVE_BOOST = {'lobster': 1.12, 'seahorse': 1.15, 'mantis_shrimp':
                              'mecha_eel': 1.15, 'ancient_trilobite': 1.16, 'trench_dragon': 1.15}
 CAMPAIGN_ENEMY_HASTE = {'chance': (.05, .08, .12), 'progress': .25, 'duration_ms': 1400, 'speed': 2}
 CAMPAIGN_ELITE_FANS = {'octopus': (-14, 0, 14), 'shark': (-22, 0, 22)}
+
+
+def _ocean_skill(level, motion, warning_ms, speed, color, *, aimed=True, angles=(0,), rush_distance=None):
+    return dict(level=level, motion=motion, warning_ms=warning_ms, speed=speed,
+                color=color, aimed=aimed, angles=angles, rush_distance=rush_distance)
+
+
+# One skill replaces an ordinary volley. New patterns enter the regular waves in batches.
+OCEAN_WAVE_SKILLS = {
+    'seahorse':     _ocean_skill(2, 'straight', 850, 3.4, (113, 229, 255)),
+    'crab':         _ocean_skill(2, 'straight', 850, 2.9, (255, 163, 104), aimed=False, angles=(-25, 25)),
+    'goldfish':     _ocean_skill(2, 'wave', 850, 3.0, (255, 206, 104), aimed=False),
+    'lobster':      _ocean_skill(3, 'punch', 850, 3.8, (255, 149, 93)),
+    'jellyfish':    _ocean_skill(3, 'wave', 950, 2.6, (147, 210, 255), aimed=False, angles=(-23, 23)),
+    'turtle':       _ocean_skill(3, 'rush', 1000, 3.6, (155, 231, 147), rush_distance=112),
+    'octopus_pink': _ocean_skill(3, 'ink', 900, 3.0, (235, 158, 236)),
+    'scallop':      _ocean_skill(4, 'pearl', 900, 3.9, (255, 224, 180)),
+    'flounder':     _ocean_skill(4, 'rush', 950, 4.3, (232, 203, 143), rush_distance=138),
+    'crab_red':     _ocean_skill(4, 'punch', 950, 3.6, (255, 129, 103), aimed=False, angles=(-20, 20)),
+    'nudibranch':   _ocean_skill(4, 'ink', 900, 2.4, (202, 153, 255), aimed=False),
+    'mantis_shrimp': _ocean_skill(5, 'punch', 900, 4.8, (152, 255, 198)),
+    'starfish':     _ocean_skill(5, 'straight', 950, 2.8, (255, 174, 123), aimed=False, angles=(-32, 0, 32)),
+    'sea_cucumber': _ocean_skill(5, 'pearl', 900, 3.1, (255, 161, 98), aimed=False),
+    'cuttlefish':   _ocean_skill(5, 'ink', 900, 3.5, (165, 178, 255)),
+}
+OCEAN_SKILL_GAP_MS = (3200, 2800, 2500)
+
 CAMPAIGN_SPECIAL_ENEMY_ATTACKS = {
+    **OCEAN_WAVE_SKILLS,
     'puffer': {'level': 3, 'opening_ms': 2600, 'warning_ms': 650, 'angles': (-42, -21, 0, 21, 42),
                'speed': 2.8, 'aimed': False, 'color': (255, 167, 75)},
     'anglerfish': {'level': 4, 'opening_ms': 2500, 'warning_ms': 800, 'angles': (0,),

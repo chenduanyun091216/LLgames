@@ -176,6 +176,12 @@ def draw_water_drift(surface, now):
                 surface.blit(_bubble(radius, opacity), position)
 
 
+@lru_cache(maxsize=128)
+def _arc_offsets(seed):
+    rng = random.Random(seed)
+    return tuple(rng.random() for _ in range(5))
+
+
 def draw_electric_arc(surface, start, end, color, alpha, now, seed=0, thickness=2, *, visual_scale=1):
     x, y = start
     dx, dy = end[0] - x, end[1] - y
@@ -184,13 +190,20 @@ def draw_electric_arc(surface, start, end, color, alpha, now, seed=0, thickness=
         return
     jitter = min(14, distance * 0.22) * visual_scale
     nx, ny = -dy / distance, dx / distance
-    rng = random.Random((now // 55) * 7919 + seed)
     points = [start]
-    for i in range(1, 6):
+    for i, sample in enumerate(_arc_offsets((now // 55) * 7919 + seed), 1):
         t = i / 6
-        offset = rng.uniform(-jitter, jitter)
+        offset = -jitter + 2 * jitter * sample
         points.append((x + dx * t + nx * offset, y + dy * t + ny * offset))
     points.append(end)
-    Draw.lines(surface, (*color, alpha // 4), False, points, max(1, round((thickness + 5) * visual_scale)))
-    Draw.lines(surface, (*color, alpha), False, points, max(1, round((thickness + 1) * visual_scale)))
-    Draw.lines(surface, (242, 255, 255, alpha), False, points, max(1, round(visual_scale)))
+    strokes = ((*color, alpha // 4), (*color, alpha), (242, 255, 255, alpha))
+    widths = [max(1, round(w * visual_scale)) for w in (thickness + 5, thickness + 1, 1)]
+    if isinstance(surface, RenderSurface):
+        # All three strokes share a path; the widest already covers their dirty tiles.
+        points = [surface.point(p) for p in points]
+        surface.mark(pygame.draw.lines(surface.surface, strokes[0], False, points, surface.length(widths[0])))
+        for ink, width in zip(strokes[1:], widths[1:]):
+            pygame.draw.lines(surface.surface, ink, False, points, surface.length(width))
+    else:
+        for ink, width in zip(strokes, widths):
+            pygame.draw.lines(surface, ink, False, points, width)

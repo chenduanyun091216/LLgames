@@ -14,7 +14,7 @@ from game_core.main import BROWSER_QUALITIES, _browser_size, main
 
 class BrowserLoopTests(unittest.IsolatedAsyncioTestCase):
     async def run_loop(self, *, lan=False, hz=60, jitter=0, switch_quality=False,
-                       ipad=False, inspect_frame=None, set_scene_size=None):
+                       ipad=False, inspect_frame=None, set_scene_size=None, render_cost=None):
         clock = [0.0]
         callbacks = [0]
         draws, updates = [], []
@@ -23,11 +23,16 @@ class BrowserLoopTests(unittest.IsolatedAsyncioTestCase):
                                   matchMedia=lambda _: SimpleNamespace(matches=True),
                                   document=SimpleNamespace(hidden=False), location=SimpleNamespace(search=''))
         original_game = Game
+        def draw(*args, **kwargs):
+            draws.append(clock[0])
+            if render_cost is not None:
+                clock[0] += render_cost(callbacks[0])
+
         def make_game(**kwargs):
             game = original_game(**kwargs)
             game._start_game('easy')
             game.level_title_until = game.level_fade_in_until = 0
-            game.draw = lambda *a, **k: draws.append(clock[0])
+            game.draw = draw
             game.update = lambda: updates.append(clock[0])
             return game
         class Room:
@@ -40,7 +45,7 @@ class BrowserLoopTests(unittest.IsolatedAsyncioTestCase):
             def frame(self, *args):
                 if callbacks[0] >= hz * 2:
                     return False
-                draws.append(clock[0])
+                draw()
                 return True
         async def refresh(_):
             if inspect_frame:
@@ -78,6 +83,25 @@ class BrowserLoopTests(unittest.IsolatedAsyncioTestCase):
         draws, updates = await self.run_loop(hz=120)
         self.assertEqual(len(draws), 240)
         self.assertAlmostEqual(len(updates), 120, delta=1)
+
+    async def test_sustained_touch_load_reduces_only_default_pixels_and_keeps_input_mapping(self):
+        viewport = (400, 240)
+        for lan in (False, True):
+            sizes = {}
+            def inspect(browser, tick):
+                sizes[tick] = config.VIEW_SIZE
+                cx, cy = config.window_to_game((config.VIEW_SIZE[0] // 2, config.VIEW_SIZE[1] // 2))
+                self.assertAlmostEqual(cx, config.SCREEN_WIDTH // 2, delta=1)
+                self.assertAlmostEqual(cy, config.SCREEN_HEIGHT // 2, delta=1)
+                if tick == 33:
+                    browser.ttgamesRenderDensity = 2
+            _, updates = await self.run_loop(lan=lan, hz=30, inspect_frame=inspect,
+                                              render_cost=lambda tick: .030 if tick != 1 else .004)
+            self.assertEqual(sizes[2], _browser_size(viewport, 1.75))
+            self.assertEqual(sizes[32], _browser_size(viewport, 1.5))
+            self.assertEqual(sizes[59], _browser_size(viewport, 2))
+            if not lan:
+                self.assertAlmostEqual(len(updates), 118, delta=3)
 
     async def test_campaign_prepares_next_panorama_during_playing(self):
         with patch('game_core.background.load_panorama', return_value=None) as load:

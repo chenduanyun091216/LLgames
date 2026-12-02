@@ -32,6 +32,12 @@ GUN_ART = {
 }
 
 
+def hero_asset(character, pose):
+    if character == 'water' and pose == 'idle':
+        return 'props/water_idle.png'
+    return f"modes/run_gun/{character or 'fisher'}_{pose}.png"
+
+
 def armed_pose(tick, crouching, moving, grounded):
     if crouching:
         return 'low'

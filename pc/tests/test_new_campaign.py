@@ -47,6 +47,53 @@ class NewCampaignTests(unittest.TestCase):
         whale.hp = whale.max_hp * whale.THRESHOLDS[whale.gate] + 1
         whale.on_minion_defeated(config.game_ticks())
 
+    def test_salvage_chest_requires_an_uninterrupted_hold_and_pays_once(self):
+        game = self.game()
+        config.campaign_time_ms += 7999
+        game.update()
+        self.assertIsNone(game.salvage)
+        config.campaign_time_ms += 1
+        game.update()
+        chest = game.salvage['chest_pos']
+        initial_gold = game.player.gold
+        game.player.x, game.player.y = chest
+        game.update()
+        config.campaign_time_ms += 1000
+        game.player.x = config.battle_center_x()
+        game.update()
+        self.assertIsNone(game.salvage['hold_since'])
+        game.player.x, game.player.y = chest
+        game.update()
+        config.campaign_time_ms += 1199
+        game.update()
+        self.assertEqual(game.player.gold, initial_gold)
+        config.campaign_time_ms += 1
+        game.update()
+        self.assertEqual(game.salvage['result'], 'chest')
+        game.player.x, game.player.y = game.salvage['rescue_pos']
+        game.update()
+        self.assertEqual(game.player.gold, initial_gold + 8)
+
+    def test_infinite_pearl_route_only_advances_in_order_and_can_expire(self):
+        game = self.game()
+        game._begin_infinite_run(2)
+        config.campaign_time_ms += 8000
+        game.update()
+        points = game.salvage['pearl_positions']
+        game.player.x, game.player.y = points[2]
+        game.update()
+        self.assertEqual(game.salvage['collected'], 0)
+        for i, point in enumerate(points[:2], 1):
+            game.player.x, game.player.y = point
+            game.update()
+            self.assertEqual(game.salvage['collected'], i)
+        game.player.x, game.player.y = points[2]
+        config.campaign_time_ms += 12000
+        game.update()
+        self.assertIsNone(game.salvage)
+        self.assertFalse(game.player.gift_speed_until)
+        self.assertEqual(game.state, GameState.PLAYING)
+
     def test_all_shared_balance_tables_have_twelve_entries(self):
         self.assertEqual(len(config.LEVEL_CONFIGS), 12)
         self.assertEqual(len(config.BOSS_DEFS), 12)
@@ -99,9 +146,11 @@ class NewCampaignTests(unittest.TestCase):
 
         with patch.object(sounds, '_music_pcm', side_effect=track):
             game = self.game()
-            sounds.advance_music()
+            # Finish the finite test tracks regardless of how long the mixer takes.
+            prep_budget = float('inf')
+            sounds.advance_music(budget=prep_budget)
             game._trigger_boss()
-            sounds.advance_music()
+            sounds.advance_music(budget=prep_budget)
             channel = pygame.mixer.Channel(0)
             self.assertEqual(channel.get_sound().get_raw()[:2], first_boss_pcm[:2])
 
@@ -116,7 +165,7 @@ class NewCampaignTests(unittest.TestCase):
 
             game._start_level(4)
             self.assertFalse(channel.get_busy())
-            sounds.advance_music()
+            sounds.advance_music(budget=prep_budget)
             self.assertTrue(channel.get_busy())
 
     def test_factory_and_temple_waves_each_use_six_species(self):

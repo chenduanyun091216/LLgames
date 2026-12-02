@@ -334,7 +334,8 @@ class Presentation:
         if name == 'SkillProjectile': return E.SkillProjectile(0,0,0,0,f['ptype'])
         if name == 'Lightning': return E.Lightning(0,0,[],0)
         if name in ('RadiationLaser','SpinningDarts'): return CLASSES[name](self.view.player)
-        if name in ('AbyssProjectile', 'TrenchSpire', 'TrenchBolt'): return CLASSES[name].__new__(CLASSES[name])
+        if name in ('AbyssProjectile', 'TrenchSpire', 'TrenchBolt', 'OceanSkillShot'):
+            return CLASSES[name].__new__(CLASSES[name])
         if name == 'BossProjectile': return E.BossProjectile(0,0,0,0)
         if name == 'DragonFireball': return E.DragonFireball(0,0,0)
         if name == 'ReturningAxe':
@@ -428,6 +429,7 @@ class Presentation:
                     obj.breath_base = None
         previous_background = None
         game_fields = snap['game']
+        self.view.salvage = value(snap.get('salvage'))
         level = game_fields.get('infinite_background_level' if game_fields.get('infinite_mode') else 'current_level')
         if (self._background_level is not None and level != self._background_level
                 and self.time_ms < game_fields.get('bg_transition_until', 0)):

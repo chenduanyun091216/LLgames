@@ -52,7 +52,8 @@ def _render_lit_sprite(image, size, color, strength, prefilter, angle):
     return lit, bounds.x - sprite.get_width() // 2 - 3, bounds.y - sprite.get_height() // 2 - 3
 
 
-def blit_lit_sprite(target, image, position, color, strength=140, source=None, *, angle=0, logical_size=None):
+def blit_lit_sprite(target, image, position, color, strength=140, source=None, *, angle=0,
+                    logical_size=None, breathing_size=None):
     if isinstance(target, RenderSurface):
         if isinstance(source, str):
             source = image_asset(source)
@@ -68,7 +69,15 @@ def blit_lit_sprite(target, image, position, color, strength=140, source=None, *
             size = cached_size
         if not angle and not target.surface.get_clip().colliderect(x - 3, y - 3, size[0] + 6, size[1] + 6):
             return
-        art, dx, dy = _render_lit_sprite(source or image, size, color, strength, prefilter, angle)
+        master = (tuple(target.length(value) for value in breathing_size)
+                  if breathing_size is not None and not target.desktop_ui else size)
+        art, dx, dy = _render_lit_sprite(source or image, master, color, strength, prefilter, angle)
+        if master != size and art.get_width() and art.get_height():
+            # Breathing rescales the same outlined pose. Building three masks
+            # for every intermediate size stalls the WebAssembly renderer.
+            sx, sy = size[0] / master[0], size[1] / master[1]
+            art = scale_surface_cached(art, (round(art.get_width() * sx), round(art.get_height() * sy)))
+            dx, dy = round(dx * sx), round(dy * sy)
         target.blit_pixels(art, (x + size[0] // 2 + dx, y + size[1] // 2 + dy))
         return
     if angle:

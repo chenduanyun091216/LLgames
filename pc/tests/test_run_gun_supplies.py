@@ -1,0 +1,173 @@
+"""Play through optional rescues, support fire and the room's one-time awards."""
+import json
+import unittest
+
+from game_core.modes.run_gun.controls import INTERACT, SHOOT, USE
+from game_core.modes.run_gun.game import RunGun
+from game_core.modes.run_gun.room import RunGunRoom
+from game_core.modes.run_gun.supplies import CREW_SUPPLIES
+from game_core.modes.run_gun.view import SideView
+
+
+class CrewRescueTests(unittest.TestCase):
+    def test_campaign_unlocks_rescued_roles_and_ground_pickups_across_stages(self):
+        game = RunGun()
+        roster, weapons = [], ['pistol']
+        for stage, (recruits, gun) in enumerate(((('water', 'ice'), 'rifle'),
+                                                  (('fire',), 'shotgun'), (('radiation',), 'sniper'))):
+            self.assertEqual((game.stage, game.player.owned_characters, game.player.owned_weapons),
+                             (stage, roster, weapons))
+            game.safe_until = 1000
+            for recruit, (x, floor) in zip(recruits, CREW_SUPPLIES[stage].sites):
+                current = game.player.character
+                game.command('hero', recruit)
+                self.assertEqual(game.player.character, current)
+                game.x, game.y = x, floor
+                game.keys.clear()
+                game.step()
+                self.assertNotIn(recruit, game.player.owned_characters)
+                game.keys.add(INTERACT)
+                game.step()
+                self.assertEqual(game.player.character, current)
+                game.command('hero', recruit)
+                self.assertEqual(game.player.character, recruit)
+                roster.append(recruit)
+
+            current = game.player.current_weapon
+            game.command('weapon', gun)
+            self.assertEqual(game.player.current_weapon, current)
+            game.keys.clear()
+            (key, x, floor), = game.mission.weapon_pickups
+            self.assertEqual(key, gun)
+            game.x, game.y = x, floor - 65
+            game.step()
+            self.assertNotIn(gun, game.player.owned_weapons)
+            game.y = floor
+            game.step()
+            self.assertEqual(game.player.current_weapon, current)
+            game.command('weapon_next')
+            self.assertEqual(game.player.current_weapon, gun)
+            weapons.append(gun)
+            game.stage_cleared()
+            self.assertEqual((game.player.character, game.player.current_weapon), (roster[-1], gun))
+        self.assertEqual((game.player.owned_characters, game.player.owned_weapons), (roster, weapons))
+
+    def test_each_rescue_site_is_operable_on_its_deck_once(self):
+        for stage, supply in enumerate(CREW_SUPPLIES):
+            game = RunGun(stage)
+            game.mission.operations.index = len(game.mission.operations.route)
+            game.mission.sortie.finished_at = 0
+            game.keys.add(INTERACT)
+            game.safe_until = 300
+            for index, (x, floor) in enumerate(supply.sites):
+                with self.subTest(stage=stage, x=x):
+                    game.x, game.y = x, floor - 65
+                    game.step()
+                    self.assertIsNone(game.mission.crew_released[index])
+                    game.y = floor
+                    game.step()
+                    self.assertTrue(game.grounded)
+                    self.assertEqual(game.mission.crew_released[index], game.tick)
+                    game.step()
+                    self.assertEqual(game.support_ammo, supply.charges * (index + 1))
+
+    def test_fan_ammo_spends_one_charge_per_volley_and_preserves_loadout(self):
+        game = RunGun()
+        game.x, game.y = CREW_SUPPLIES[0].sites[0]
+        game.keys = {INTERACT}
+        game.step()
+        game.player.owned_weapons.append('shotgun')
+        game.command('weapon', 'shotgun')
+        game.support_ammo = 1
+        game.keys = {game.bindings['shoot']}
+        game.step()
+        self.assertEqual(sorted(round(b.angle) for b in game.bullets), [72, 77, 90, 103, 108])
+        self.assertEqual(game.support_ammo, 0)
+        game.bullets.clear()
+        game.player.last_shot_time = -1000
+        game.step()
+        self.assertEqual(len(game.bullets), 3)
+        self.assertEqual(game.player.current_weapon, 'shotgun')
+
+    def test_piercing_and_blast_support_hit_additional_targets(self):
+        for stage, positions in ((1, [(270, 362), (336, 362), (395, 362)]),
+                                 (2, [(270, 362), (277, 328)])):
+            with self.subTest(stage=stage):
+                game = RunGun(stage)
+                game.x, game.y = CREW_SUPPLIES[stage].sites[0]
+                game.keys = {INTERACT}
+                game.step()
+                game.x, game.y = 150, 400
+                game.crabs.clear()
+                world = game.encounter
+                world.units.clear()
+                targets = [world.spawn('sentry', x, reinforcement=False) for x, _ in positions]
+                for target, (_, y) in zip(targets, positions):
+                    target.update(y=y, frozen_until=1000)
+                game.keys = {game.bindings['shoot']}
+                game.step()
+                game.keys.clear()
+                game.bullets[:] = [b for b in game.bullets if b.weapon_name != 'pistol']
+                for _ in range(35):
+                    game.step()
+                self.assertTrue(all(enemy['hp'] < enemy['max_hp'] for enemy in targets[:2]))
+                if stage == 1:
+                    self.assertEqual(targets[2]['hp'], targets[2]['max_hp'])
+
+    def test_room_grants_per_player_ammo_once_and_serializes_support_shots(self):
+        room = RunGunRoom()
+        supply = CREW_SUPPLIES[0]
+        for slot, actor in enumerate(room.actors, 1):
+            actor.x, actor.y = supply.sites[0]
+            room.mode_input(slot, dict(type='mode_input', x=0, y=0, held=USE))
+        room.step()
+        room.mode_input(2, dict(type='mode_input', x=0, y=0, held=USE | SHOOT))
+        room.step()
+        state = room.snapshot()
+        self.assertEqual(state['world']['crew_released'], [1] + [None] * (len(supply.sites) - 1))
+        self.assertEqual([p['support_ammo'] for p in state['players']], [12, 11])
+        shots = list(SideView.snapshot_bullets(state['world']))
+        self.assertEqual(sum(b.color == supply.color for b in shots), 2)
+        room.remove_player(2)
+        room.add_player(2)
+        self.assertEqual(room.actors[1].support_ammo, 11)
+
+    def test_room_enforces_then_shares_unlocks_and_rejoining_keeps_them(self):
+        room = RunGunRoom()
+
+        def select(slot, action, key=None):
+            room.mode_input(slot, dict(type='mode_action', action=action, key=key))
+
+        first, second = room.actors
+        select(1, 'hero', 'water')
+        select(1, 'weapon', 'rifle')
+        select(1, 'hero')
+        select(1, 'weapon_prev')
+        self.assertEqual((first.player.character, first.player.current_weapon), (None, 'pistol'))
+
+        for actor in room.actors:
+            actor.x, actor.y = CREW_SUPPLIES[0].sites[0]
+            room.mode_input(actor.slot, dict(type='mode_input', x=0, y=0, held=USE))
+        room.step()
+        for actor in room.actors:
+            _, actor.x, actor.y = first.mission.weapon_pickups[0]
+            room.mode_input(actor.slot, dict(type='mode_input', x=0, y=0, held=0))
+        room.step()
+        world = json.loads(json.dumps(room.snapshot()))['world']
+        self.assertEqual((world['owned_characters'], world['owned_weapons']), (['water'], ['pistol', 'rifle']))
+        self.assertEqual(world['weapon_collected'], [2])
+        select(2, 'hero', 'water')
+        select(2, 'weapon_next')
+        self.assertEqual((second.player.character, second.player.current_weapon), ('water', 'rifle'))
+        self.assertEqual((first.player.character, first.player.current_weapon), (None, 'pistol'))
+
+        room.remove_player(2)
+        room.start_stage(1)
+        room.add_player(2)
+        room.add_player(3)
+        second, third = room.actors[1:]
+        self.assertEqual((second.player.character, second.player.current_weapon), ('water', 'rifle'))
+        self.assertEqual((third.player.character, third.player.current_weapon), (None, 'pistol'))
+        select(3, 'hero')
+        select(3, 'weapon')
+        self.assertEqual((third.player.character, third.player.current_weapon), ('water', 'rifle'))

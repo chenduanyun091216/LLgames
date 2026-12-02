@@ -1,4 +1,5 @@
 """Setup-state regression tests, not an end-to-end human campaign playthrough."""
+import json
 import random
 import unittest
 from unittest.mock import patch
@@ -384,6 +385,110 @@ class CampaignAdapterTests(unittest.TestCase):
         self.assertEqual((p1.hp, p2.hp), (3, 0))
         self.assertFalse(p2.alive)
 
+    def test_salvage_chest_pays_once_and_late_join_sees_the_same_progress(self):
+        for mode in ('campaign', 'infinite'):
+            with self.subTest(mode=mode):
+                game = OnlineGame(mode=mode)
+                game.salvage_at = 1
+                game.step()
+                x, y = game.salvage['chest_pos']
+                self.stack(game, x, y)
+                game.step()
+                self.assertEqual(game.salvage['holder_slot'], 1)
+                started = game.salvage['hold_since']
+                reward = game.salvage['gold']
+                initial = game.gold
+
+                game.add_player(3)
+                view = Presentation(pygame.Surface(game.world_size))
+                view.apply(json.loads(json.dumps(game.snapshot())), local_slot=3)
+                self.assertEqual(view.view.salvage, json.loads(json.dumps(game.salvage)))
+                self.assertEqual(view.view.salvage['hold_since'], started)
+                for _ in range(73):
+                    game.step()
+                self.assertEqual(game.salvage['result'], 'chest')
+                self.assertEqual([p.gold for p in game.players], [initial + reward] * 3)
+                snapshot = game.snapshot()
+                view.apply(snapshot, local_slot=3)
+                self.assertEqual(view.view.salvage['reward_gold'], reward)
+                del snapshot['world']['salvage']  # Older hosts omit the event.
+                view.apply(snapshot, local_slot=3)
+                self.assertIsNone(view.view.salvage)
+
+    def test_salvage_rescue_heals_injured_survivors_once_or_awards_shared_gold(self):
+        for full_health in (False, True):
+            with self.subTest(full_health=full_health):
+                game = OnlineGame(player_slots=(1, 2, 3, 4))
+                game.salvage_at = 1
+                game.step()
+                self.stack(game, *game.salvage['rescue_pos'])
+                first, second, boosted, dead = game.all_players
+                if not full_health:
+                    first.hp, second.hp = 1, 2
+                boosted.hp = boosted.max_hp + 1
+                dead.hp, dead.alive = 0, False
+                before = [p.hp for p in game.all_players]
+                initial = game.gold
+                game.step()
+                game.step()
+                self.assertEqual(game.salvage['result'], 'rescue')
+                self.assertEqual([p.hp for p in game.all_players], [
+                    before[0] + int(not full_health), before[1] + int(not full_health), before[2], 0])
+                self.assertEqual(game.gold - initial, 4 if full_health else 0)
+                self.assertEqual([p for p, _ in game.water_heal_effects], [] if full_health else [first, second])
+
+    def test_salvage_progress_is_cleared_when_holder_changes_at_the_same_slot(self):
+        game = OnlineGame()
+        game.salvage_at = 1
+        game.step()
+        game.players_by_slot[2].x, game.players_by_slot[2].y = game.salvage['chest_pos']
+        game.step()
+        self.assertEqual(game.salvage['holder_slot'], 2)
+        game.remove_player(2)
+        game.add_player(2)
+        self.assertEqual((game.salvage['holder_slot'], game.salvage['hold_since']), (0, None))
+
+    def test_pearl_relay_late_join_and_one_shared_fire_speed_reward(self):
+        for mode in ('campaign', 'infinite'):
+            with self.subTest(mode=mode):
+                game = OnlineGame(mode=mode, start_level=2, player_slots=(1, 2, 4))
+                if mode == 'infinite':
+                    game._begin_infinite_run(2)
+                game.salvage_at = 1
+                game.step()
+                event = game.salvage
+                self.assertEqual(event['kind'], 'pearls')
+                a, b, c = event['pearl_positions']
+                first, second, departed = game.players
+                gold = game.gold
+                second.x, second.y = b
+                game.step()
+                self.assertEqual(event['collected'], 0)
+                first.x, first.y = a
+                game.step()
+                self.assertEqual(event['collected'], 1)
+
+                game.add_player(3)
+                game.remove_player(4)
+                view = Presentation(pygame.Surface(game.world_size))
+                view.apply(json.loads(json.dumps(game.snapshot())), local_slot=3)
+                self.assertEqual(view.view.salvage, json.loads(json.dumps(event)))
+                game.step()  # P2 was already at the second pearl.
+                self.assertEqual(event['collected'], 2)
+                self.assertTrue(all(p.gift_speed_until == 0 for p in game.players))
+                third = game.players_by_slot[3]
+                third.x, third.y = c
+                game.step()
+                self.assertEqual((event['collected'], event['result']), (3, 'pearls'))
+                deadline = config.game_ticks() + 4000
+                game.step()
+                self.assertEqual(game.gold, gold)
+                self.assertEqual(departed.gift_speed_until, 0)
+                self.assertTrue(all(p.gift_speed_until == deadline and not p.fire_speed_layers
+                                    for p in game.players))
+                view.apply(game.snapshot(), local_slot=3)
+                self.assertTrue(all(p.gift_speed_until == deadline for p in view.view.players))
+
     def test_world_primary_context_does_not_override_water_or_wounded_healing(self):
         game = self.boss_game(1)
         p1, p2 = game.all_players
@@ -410,7 +515,7 @@ class CampaignAdapterTests(unittest.TestCase):
                 entities.play_sound('boss_hit')
                 raise RuntimeError('test unwind')
         self.assertEqual((core.play_sound, orochi.play_sound, entities.play_sound), original)
-        self.assertEqual([e['key'] for e in list(game._events)[-3:]], ['thunder', 'hit', 'boss_hit'])
+        self.assertEqual([e['key'] for e in game.snapshot()['events'][-3:]], ['thunder', 'hit', 'boss_hit'])
 
     def test_crab_summon_original_contact_grace_applies_to_both(self):
         game = self.boss_game(2)

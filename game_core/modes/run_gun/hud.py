@@ -1,6 +1,7 @@
 """Evacuation objectives, life, cooldowns and touch controls."""
 from functools import lru_cache
 import math
+import sys
 
 import pygame
 
@@ -8,10 +9,13 @@ from ... import config
 from ...arcade import font_at
 from ...controls import key_name
 from ...render import Draw
+from . import FISHER_NAME
+from .controls import INTERACT, sortie_actions
 from .encounter import BOSSES
-from .mission import WINCH_TICKS
+from .mission import CORE_DAMAGE, SIGNAL_STAGES, SIGNAL_TICKS, VALVE_STAGES, VALVE_TICKS, WINCH_TICKS
 from .skills import skills_for
 from .stage import CARGO_X, SECTORS
+from .supplies import CREW_SUPPLIES
 
 
 PANEL = (10, 26, 39)
@@ -23,9 +27,13 @@ MINT = (124, 231, 195)
 DANGER = (254, 137, 101)
 
 
+@lru_cache(maxsize=128)
+def label_image(value, size, color, bold):
+    return font_at(size, bold).render(value, True, color)
+
+
 def text(surface, value, x, y, size=16, color=TEXT, bold=False, *, center=False):
-    face = font_at(surface.length(size), bold)
-    image = face.render(value, True, color)
+    image = label_image(value, surface.length(size), color, bold)
     point = surface.point((x, y))
     if center:
         point = image.get_rect(midtop=point).topleft
@@ -63,9 +71,21 @@ def combat_status(actor):
 def objective(actor):
     mission, world = actor.mission, actor.encounter
     use = '操作' if actor.touch else 'F'
+    ops = mission.operations
+    sortie = mission.sortie
+    if ops.active:
+        return ops.order(use), DANGER
+    if sortie.finished_at is not None and world.clock - sortie.finished_at < 125:
+        return f'回到主线 · 特殊弹 +{sortie.bonus}', MINT
+    if world.clock - ops.cleared_at < 120:
+        return '封锁解除 · 生命 +1 / 特殊弹 +3', MINT
     if mission.ready(world):
         return ('进入撤离区' if len(actor.party) == 1 and not getattr(actor, 'view_party', False)
                 else '存活队员进入撤离区'), MINT
+    if sortie.finished_at is None and (not ops.current or sortie.station.x < ops.current.gate):
+        if abs(sortie.station.x - actor.x) <= sortie.BOARD_REACH:
+            return f'{use} 进入{sortie.station.name}', MINT
+        return f'前往{sortie.station.name}', AMBER
     if actor.stage == 0:
         if mission.winch_at is not None:
             remaining = math.ceil((WINCH_TICKS - mission.elapsed) / 60)
@@ -74,13 +94,67 @@ def objective(actor):
             return f'{use}  启动绞盘呼叫救援艇', AMBER
         if 2400 < actor.x < CARGO_X + 480:
             return ('物资在手 · 护送至船尾' if mission.cargo else '上甲板捷径  /  下货舱搜物资'), AMBER
-        return '前往船尾 · 找到救援艇', AMBER
     if actor.stage == 1:
-        done = sum(value >= 24 for value in mission.objectives)
-        return (f'{use}  开启泄压阀   {done} / 2' if world.boss['hp'] <= 0
-                else '借升降台跨越 · 避开蒸汽'), AMBER
-    done = sum(value >= 10 for value in mission.objectives)
-    return (f'射击高低阀芯   {done} / 2' if world.boss['hp'] <= 0 else '沿检修通道前进 · 倒灌时上高台'), AMBER
+        cart = world.rail_cart
+        if cart and cart.x < cart.END and abs(actor.x - cart.deck.centerx) < 300:
+            if abs(actor.y - cart.TOP) < 3 and cart.deck.left - 14 < actor.x < cart.deck.right + 14:
+                return '车上可射击 · 跳起避蒸汽', AMBER
+            return '跳上轨道车  /  走上层栈桥', AMBER
+    if ops.current:
+        return f'前往{ops.current.title}', AMBER
+    if actor.stage == 0:
+        return '前往船尾 · 找到救援艇', AMBER
+    if actor.stage in VALVE_STAGES:
+        action, approach = {
+            1: ('开启泄压阀', '借升降台跨越 · 避开蒸汽'),
+            3: ('操作落桥绞盘', '突破船坞 · 击败潮锚章王'),
+            7: ('关闭地热阀', '夺回总闸 · 击败熔甲龙虾'),
+        }[actor.stage]
+        done = sum(value >= VALVE_TICKS for value in mission.objectives)
+        return (f'{use}  {action}   {done} / 2' if world.boss['hp'] <= 0 else approach), AMBER
+    if actor.stage == 4:
+        return '穿越极冰峡谷 · 击败霜脊猎鲨', AMBER
+    if actor.stage in SIGNAL_STAGES:
+        action, approach = (('点亮主灯', '登上塔冠 · 击败风眼雷龙') if actor.stage == 6
+                            else ('呼叫撤离舱', '夺回发射台 · 击败深渊盾鱼'))
+        return (f'按住 {use} {action}   {mission.objectives[0] * 100 // SIGNAL_TICKS}%'
+                if world.boss['hp'] <= 0 else approach), AMBER
+    done = sum(value >= CORE_DAMAGE for value in mission.objectives)
+    label, approach = {
+        2: ('射击高低阀芯', '倒灌时登上高台'),
+        5: ('射断车钩', '夺取机车 · 击败铸轨牛王'),
+        8: ('打碎高低潮印', '穿过祭台 · 击败潮印大蛇'),
+    }[actor.stage]
+    return (f'{label}   {done} / 2' if world.boss['hp'] <= 0 else approach), AMBER
+
+
+def draw_sortie_hud(actor, surface, controls, portrait):
+    sortie = actor.mission.sortie
+    phase, order = sortie.episode.brief()
+    if not actor.touch:
+        bindings = actor.bindings | {'use': INTERACT}
+        actions = sortie_actions(sortie.episode)
+        keys = '方向键移动   ' + '   '.join(f'{key_name(bindings[action])} {name}' for action, name in actions.items())
+    if portrait:
+        panel(controls, (18, -224, 924, 164 if actor.touch else 192), MINT)
+        text(controls, actor.title, 38, -210, 26, MUTED)
+        text(controls, phase, 38, -174, 35, AMBER, True)
+        text(controls, order, 38, -126 if not actor.touch else -114, 27)
+        if not actor.touch:
+            text(controls, keys, 38, -83, 24, MUTED)
+    else:
+        panel(surface, (10, 5, 205, 53))
+        text(surface, actor.title, 22, 8, 13, MINT)
+        text(surface, sortie.station.name, 22, 27, 19, bold=True)
+        panel(surface, (222, 5, 728, 53), MINT)
+        text(surface, phase, 236, 8, 17, AMBER, True)
+        text(surface, order, 236, 32, 16)
+        if not actor.touch:
+            image = label_image(keys, surface.length(13), MUTED, False)
+            hint_right = 910 if sys.platform == 'emscripten' else 938
+            surface.blit_pixels(image, image.get_rect(topright=surface.point((hint_right, 11))))
+    if actor.touch:
+        draw_touch(actor, controls, portrait, {}, {'use': '交互'})
 
 
 def draw_hud(actor, surface, control_surface, *, portrait):
@@ -104,6 +178,8 @@ def draw_hud(actor, surface, control_surface, *, portrait):
     panel(surface, (312, 13, 325, 57), color)
     text(surface, task, 474, 20, 18, color, True, center=True)
     detail = '物资已收集 · 撤离后结算' if mission.cargo else ''
+    if mission.operations.active:
+        detail = mission.operations.current.title
     if mission.winch_at is not None and mission.elapsed < WINCH_TICKS:
         bar(surface, (335, 54, 279, 4), mission.elapsed / WINCH_TICKS, AMBER)
         text(surface, '救援艇靠岸中', 474, 42, 11, MUTED, center=True)
@@ -121,10 +197,13 @@ def draw_hud(actor, surface, control_surface, *, portrait):
     for i in range(3):
         Draw.rect(surface, (233, 114, 91) if actor.hp > i else (68, 49, 56),
                   (728 + i * 18, 24, 14, 11), border_radius=3)
-    nick = config.CHARACTER_DEFS[character].nick if character else '渔夫'
+    nick = config.CHARACTER_DEFS[character].nick if character else FISHER_NAME
     text(surface, f'{nick} · {config.WEAPON_DEFS[actor.player.current_weapon].name}', 688, 45, 14)
     status, status_color = combat_status(actor)
     text(surface, status, 854, 23, 14, status_color, True)
+    if actor.support_ammo:
+        supply = CREW_SUPPLIES[actor.stage]
+        text(surface, f'{supply.ammo} ×{actor.support_ammo}', 854, 45, 13, supply.color)
 
     boss = world.boss
     if boss['hp'] > 0 and boss['x'] - actor.camera < 1070:
@@ -149,16 +228,24 @@ def draw_hud(actor, surface, control_surface, *, portrait):
     panel(surface, (615, 499, 331, 29))
     jump = key_name(actor.bindings['jump'])
     shoot = key_name(actor.bindings['shoot'])
-    weapons = '/'.join(key_name(actor.bindings[action]) for action in ('weapon_prev', 'weapon_next'))
-    text(surface, f'{jump} 跳跃     {shoot} 射击     F 交互     {weapons} 换枪', 631, 504, 13, MUTED)
+    commands = [f'{jump} 跳跃', f'{shoot} 射击', 'F 交互']
+    if len(actor.player.owned_weapons) > 1:
+        weapons = '/'.join(key_name(actor.bindings[action]) for action in ('weapon_prev', 'weapon_next'))
+        commands.append(f'{weapons} 换枪')
+    if actor.player.owned_characters:
+        commands.append('C 换人')
+    text(surface, '   '.join(commands), 631, 504, 13, MUTED)
 
 
 def draw_portrait_hud(actor, surface, sector, task, color):
     panel(surface, (18, -233, 924, 87))
     text(surface, actor.title, 34, -225, 39, bold=True)
     text(surface, sector, 35, -178, 24, MUTED)
+    if actor.support_ammo:
+        supply = CREW_SUPPLIES[actor.stage]
+        text(surface, f'{supply.ammo} ×{actor.support_ammo}', 253, -216, 23, supply.color)
     player = actor.player
-    nick = config.CHARACTER_DEFS[player.character].nick if player.character else '渔夫'
+    nick = config.CHARACTER_DEFS[player.character].nick if player.character else FISHER_NAME
     tool = config.WEAPON_DEFS[player.current_weapon].name
     text(surface, f'{nick} · {tool}', 430, -180, 25, MUTED)
     text(surface, '生命', 430, -216, 26)
@@ -182,24 +269,51 @@ def draw_portrait_hud(actor, surface, sector, task, color):
         bar(surface, (194, -26, 741, 6), boss['hp'] / boss['max_hp'], boss_color)
 
 
-@lru_cache(maxsize=36)
-def touch_tile(size, active, primary):
+@lru_cache(maxsize=48)
+def stick_tile(size, dx, dy, held):
+    image = pygame.Surface((size, size), pygame.SRCALPHA)
+    center = size // 2
+    radius = center - 1
+    pygame.draw.circle(image, (10, 27, 39, 153), (center, center), radius)
+    pygame.draw.circle(image, (112, 157, 172, 217), (center, center), radius, max(1, size // 80))
+    for ax, ay in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        distance, breadth = size * .34, size * .053
+        x, y = center + ax * distance, center + ay * distance
+        color = AMBER if (ax and ax == dx) or (ay and ay == dy) else MUTED
+        pygame.draw.polygon(image, color, [(x + ax*breadth, y + ay*breadth),
+                        (x-ax*breadth-ay*breadth, y-ay*breadth+ax*breadth),
+                        (x-ax*breadth+ay*breadth, y-ay*breadth-ax*breadth)])
+    distance = size * (.18 if dx and dy else .23)
+    knob = round(center + dx*distance), round(center + dy*distance)
+    pygame.draw.circle(image, (68, 105, 119, 220) if held else (45, 73, 85, 200), knob, max(4, size // 6))
+    pygame.draw.circle(image, AMBER if held else MUTED, knob, max(4, size // 6), max(1, size // 80))
+    return image
+
+
+@lru_cache(maxsize=64)
+def touch_tile(size, active, primary, portrait):
     image = pygame.Surface(size, pygame.SRCALPHA)
     rect = image.get_rect()
-    pygame.draw.rect(image, (45, 84, 102, 224) if active else (10, 27, 39, 213), rect, border_radius=9)
+    alpha = 222 if active or portrait else 151
+    pygame.draw.rect(image, (45, 84, 102, alpha) if active else (10, 27, 39, alpha), rect, border_radius=9)
     pygame.draw.rect(image, AMBER if primary or active else RIM, rect, 2 if primary else 1, border_radius=9)
     return image
 
 
 def draw_touch(actor, target, portrait, cooldowns, skills):
-    names = {'up': '上', 'down': '下', 'left': '左', 'right': '右', 'shoot': '射击',
-             'jump': '跳跃', 'use': '操作', 'pause': '暂停', 'weapon': '换枪', 'hero': '角色',
+    names = {'shoot': '射击', 'jump': '跳跃', 'use': '操作', 'pause': '暂停', 'weapon': '换枪', 'hero': '角色',
              'auto_fire': '连射 开' if actor.auto_fire else '连射 关', **skills}
+    if actor.mission.sortie.episode is not None:
+        names.update(sortie_actions(actor.mission.sortie.episode))
     for action, rect in actor.buttons(portrait).items():
+        if action == 'move':
+            target.blit_pixels(stick_tile(target.length(rect.w), *actor.thumb_direction, actor.move_pointer is not None),
+                               target.point(rect.topleft))
+            continue
         active = action in actor.touches.values()
         primary = action in ('shoot', 'jump', 'use')
         size = target.length(rect.w), target.length(rect.h)
-        target.blit_pixels(touch_tile(size, active, primary), target.point(rect.topleft))
+        target.blit_pixels(touch_tile(size, active, primary, portrait), target.point(rect.topleft))
         remaining = cooldowns.get(action, 0)
         title = f'{remaining}s' if remaining else names[action]
         size = 29 if portrait else 17

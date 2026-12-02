@@ -44,7 +44,7 @@
     let endpoint, lastInvite = '', canRetryByCode = false;
     const bridge = new LLBridge({
         version: 2,
-        extraModes: {run_gun: 1},
+        extraModes: {run_gun_loadouts2: 1},
         WebSocket: app?.WebSocket,
         storage: app ? {
             getItem: key => sessionStorage.getItem(endpoint.origin + ':' + key),

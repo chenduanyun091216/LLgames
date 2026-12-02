@@ -125,6 +125,46 @@ class SnapshotTests(unittest.TestCase):
         presentation.apply({'world': snapshot}, 1)
         self.assertFalse(hasattr(presentation.view, 'gift_messages'))
 
+    def test_cosmetic_bursts_fit_smaller_snapshots_and_keep_every_streak(self):
+        game = self.world()
+        for effect in (*game.particles, *game.explosions):
+            effect.update()
+        snap = encode_world(game)
+        groups = [r['fields'] for r in snap['objects'] if r['type'] in ('Particle', 'Explosion')]
+        bursts = [f.get('sparks', f.get('particles')) for f in groups]
+        original = [*(p.particles for p in game.particles), *(e.sparks for e in game.explosions)]
+        self.assertEqual([len(rows) for rows in bursts], [len(rows) for rows in original])
+        presentation = Presentation(pygame.Surface((960, 720)))
+        presentation.apply(json.loads(json.dumps(snap)))
+        for scene in (game, presentation.view):
+            target = pygame.Surface((960, 720), pygame.SRCALPHA)
+            for effect in (*scene.particles, *scene.explosions):
+                effect.draw(target)
+            if scene is game:
+                expected = pygame.image.tostring(target, 'RGBA')
+            else:
+                self.assertEqual(pygame.image.tostring(target, 'RGBA'), expected)
+        packed = json.dumps(bursts, separators=(',', ':'))
+        full = json.dumps(original, separators=(',', ':'))
+        self.assertLess(len(packed), len(full) * .75)
+
+    def test_late_join_hears_current_sound_without_replaying_old_combat(self):
+        from game_core import game as core
+        from online.adapters.core_adapter import OnlineGame
+
+        host = OnlineGame()
+        with patch('time.monotonic', return_value=100), host._capture_sounds():
+            for _ in range(48):
+                core.play_sound('shoot_rifle')
+        with patch('time.monotonic', return_value=101), host._capture_sounds():
+            core.play_sound('grenade')
+            frame = host.snapshot()
+        presentation = Presentation(pygame.Surface(host.world_size))
+        with patch('online.adapters.presentation.play_sound') as play:
+            presentation.apply(frame)
+            presentation.apply(frame)
+            play.assert_called_once_with('grenade')
+
     def test_visual_zoom_draws_all_projectile_and_skill_types_without_changing_geometry(self):
         game = self.world()
         presentation = Presentation(pygame.Surface((960, 720)))

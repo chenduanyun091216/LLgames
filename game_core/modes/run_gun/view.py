@@ -5,7 +5,7 @@ import pygame
 
 from game_core import config
 from game_core.entities import Bullet
-from .controls import KEYPAD_AIM, command_for, portrait_controls
+from .controls import KEYPAD_AIM, command_for, scene_bounds
 from .game import RunGun
 from .art import draw_scene
 from .menu import draw_overlay, menu_target, overlay_layout
@@ -31,6 +31,9 @@ class SideView:
             if 'id' in unit:
                 end['unit', unit['id']] = unit['x'], unit['y']
         end['camera'] = (world['camera'], 0)
+        cart_state = world.get('encounter', {}).get('rail_cart')
+        if cart_state is not None:
+            end['rail_cart'] = (cart_state[0], 0)
         if reset or self.motion_tick is None or tick < self.motion_tick or now - self.motion_at > .2:
             self.motion_start = self.motion_end = end
             self.motion_span = 0.
@@ -76,12 +79,22 @@ class SideView:
         context=state['match_id'],world['epoch']
         changed = self.context != context
         if changed:
-            auto_fire = self.actor.auto_fire if self.actor is not None and self.context[0] == context[0] else None
+            previous = self.actor
+            same_match = previous is not None and self.context[0] == context[0]
+            auto_fire = previous.auto_fire if same_match else None
             self.actor = RunGun(world['stage'], touch=game.mobile_web, controls=game.controls, auto_fire=auto_fire)
+            if (same_match and previous.move_pointer is not None and previous.stage == world['stage']
+                    and world['epoch'] == self.context[1] + 1 and 'sortie' in world
+                    and (previous.mission.sortie.episode is None) != (world['sortie']['scene'] is None)):
+                # A finger already on the stick receives motion/up but no second down.
+                self.actor.touch = previous.touch
+                self.actor.move_pointer = previous.move_pointer
+                self.actor.thumb_direction = previous.thumb_direction
             self.context=context
             self.last_input=None
         a=self.actor
         me=next(p for p in state['players'] if p['slot']==int(lan.transport.slot))
+        a.slot = me['slot']
         points = self._positions(state, changed or away or state['paused'] or state['phase'] != 'playing')
         a.x, a.y = points[me['slot']]
         a.hp = me['hp']
@@ -92,17 +105,31 @@ class SideView:
         a.bullets, a.crabs = list(self.snapshot_bullets(world)), world['crabs']
         a.mission.objectives, a.mission.elapsed = world['objectives'], world['winch']
         a.mission.winch_at = world.get('winch_at')
+        if 'sortie' in world:
+            a.mission.sortie.load_snapshot(world['sortie'])
+        a.combat_feedback.sortie_audio(a.mission.sortie.episode, not away and not state['paused'])
+        if 'operations' in world:
+            a.mission.operations.load_snapshot(world['operations'])
+        else:
+            a.mission.operations.index = len(a.mission.operations.route)
         a.mission.cargo = world.get('cargo', False)
+        a.mission.crew_released = world.get('crew_released', ())
+        a.mission.crew_recruits = world.get('crew_recruits', (None,) * len(a.mission.crew_released))
+        a.mission.weapon_collected = world.get('weapon_collected', ())
+        a.support_ammo = me.get('support_ammo', 0)
         a.score, a.cargo_secured = world.get('score', 0), world.get('cargo_secured', False)
         a.total_ticks = world.get('total_ticks', state['tick'])
         a.player.character=me.get('character')
         a.player.current_weapon=me.get('weapon','pistol')
+        a.player.owned_characters = world.get('owned_characters', [])
+        a.player.owned_weapons = world.get('owned_weapons', ['pistol'])
         a.player.animation_skill=me.get('skill')
         a.player.animation_skill_at=me.get('cast')
         a.player.last_shot_time=me.get('shot',-1000)
         a.player.water_boost_until = me.get('boost', 0)
         a.player.fire_shield_until, a.player.fire_shield_hits = me.get('shield', (0, 0))
         a.radiation.active_until = me.get('laser_until', 0)
+        a.radiation.charge = me.get('dart_charge', 0)
         a.safe_until = me.get('guard', 0)
         a.view_alive = me['alive']
         a.view_party = len(state['players']) > 1
@@ -114,24 +141,33 @@ class SideView:
         a.effects=world.get('effects',[])
         if 'encounter' in world:
             encounter = world['encounter']
-            for key in ('boss', 'shots', 'zones', 'clock'):
+            for key in ('boss', 'shots', 'clock'):
                 setattr(a.encounter, key, encounter[key])
+            a.encounter.rays = encounter.get('rays', ())
+            a.encounter.zones = list(encounter['zones'])
+            for index, origin_x, origin_y in encounter.get('mortar_origins', ()):
+                a.encounter.zones[index] = ['mortar', *encounter['zones'][index][1:], origin_x, origin_y]
             a.encounter.canisters = encounter.get('canisters', [])
+            cart_state = encounter.get('rail_cart')
+            if cart_state is None:
+                a.encounter.rail_cart = None
+            else:
+                a.encounter.rail_cart.x = points['rail_cart'][0]
+                a.encounter.rail_cart.speed = cart_state[1]
             a.encounter.units = []
             for unit in encounter['units']:
                 x, y = points.get(('unit', unit.get('id')), (unit['x'], unit['y']))
-                a.encounter.units.append(dict(unit, x=x, y=y))
+                a.encounter.units.append(dict(unit, kind=unit.get('variant', unit['kind']), x=x, y=y))
             a.encounter.frozen_crabs = {x: (since, until) for x, since, until in encounter.get('frozen_crabs', ())}
             a.combat_feedback.sync(encounter.get('feedback', ()), a.encounter.clock, a.camera, a.WIDTH,
-                                   audible=not away and not state['paused'])
+                                   audible=not away and not state['paused'], touch=a.touch)
         a.state='playing'
         def action(name, key=None):
             message = dict(type='mode_action', epoch=world['epoch'], action=name)
             if key is not None:
                 message['key'] = key
             lan.transport.send(message)
-        bounds=a.surface.get_rect().fit(config.SCR.get_rect())
-        bounds.center=config.SCR.get_rect().center
+        bounds = scene_bounds(config.SCR)
         overlay = state['phase']
         if overlay == 'playing':
             if world['choice']:
@@ -150,6 +186,8 @@ class SideView:
                     command = 'confirm_leave'
                 elif e.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and overlay in ('won', 'lost'):
                     command = 'leave'
+                elif e.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and overlay == 'paused':
+                    command = 'pause'
                 elif e.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and world['choice']:
                     command = 'continue_solo'
                 else:
@@ -158,32 +196,43 @@ class SideView:
                 if e.type==pygame.MOUSEBUTTONDOWN and (e.button != 1 or getattr(e,'touch',False)):continue
                 pos=(game.mobile_controls.event_position(e) if e.type==pygame.FINGERDOWN
                      else config.window_to_game(e.pos))
-                if overlay != 'playing':
+                if overlay == 'paused':
+                    resume, leave = game._choice_rects()
+                    if resume.collidepoint(pos):
+                        command = 'pause'
+                    elif leave.collidepoint(pos):
+                        command = 'confirm_leave'
+                    else:
+                        game._handle_pause_settings(pos, visual_only=True)
+                elif overlay != 'playing':
                     _, left, right = overlay_layout(overlay)
-                    if left.collidepoint(pos):
-                        command = 'leave' if overlay in ('won', 'lost') else 'confirm_leave'
+                    if overlay in ('won', 'lost'):
+                        if right.collidepoint(pos):
+                            command = 'leave'
+                    elif left.collidepoint(pos):
+                        command = 'confirm_leave'
                     elif right.collidepoint(pos):
-                        command = {'departed': 'continue_solo', 'paused': 'pause'}.get(overlay)
+                        command = 'continue_solo'
                 else:
-                    pt=((pos[0]-bounds.x)*960/bounds.w,(pos[1]-bounds.y)*540/bounds.h)
                     if e.type == pygame.FINGERDOWN:
                         a.touch = True
                     if not a.touch:
                         continue
-                    portrait = portrait_controls(config.SCR.get_height(), bounds.h)
-                    for name,r in a.buttons(portrait).items():
-                        if r.collidepoint(pt):
-                            a.touches[getattr(e,'finger_id','mouse')]=name
-                            if name=='shoot' and e.type==pygame.FINGERDOWN:a.touch_aim[e.finger_id]=(e.x,e.y)
-                            if name not in a.held_keys or name == 'jump':
-                                command = name
-                            break
-            elif e.type==pygame.FINGERMOTION and e.finger_id in a.touch_aim:
-                ox,oy=a.touch_aim[e.finger_id]
-                if abs(e.x-ox)+abs(e.y-oy)>.015:a.manual_aim=a.octant((e.x-ox)*bounds.w,(e.y-oy)*bounds.h)
+                    name = a.touch_down(getattr(e, 'finger_id', 'mouse'), pos, bounds,
+                                        (e.x, e.y) if e.type == pygame.FINGERDOWN else None)
+                    if name not in a.held_keys or name == 'jump':
+                        command = name
+            elif e.type == pygame.FINGERMOTION:
+                if e.finger_id in a.touch_aim:
+                    a.drag_aim(e)
+                elif e.finger_id == a.move_pointer:
+                    a.touch_motion(e.finger_id, game.mobile_controls.event_position(e), bounds)
+            elif e.type == pygame.MOUSEMOTION and not getattr(e, 'touch', False):
+                pos = game.cursor_pos = config.window_to_game(e.pos)
+                if a.move_pointer == 'mouse':
+                    a.touch_motion('mouse', pos, bounds)
             elif e.type in (pygame.FINGERUP,pygame.MOUSEBUTTONUP):
-                if a.touch_aim.pop(getattr(e,'finger_id','mouse'),None) is not None:a.manual_aim=None
-                a.touches.pop(getattr(e,'finger_id','mouse'),None)
+                a.touch_up(getattr(e,'finger_id','mouse'))
             if command == 'leave':
                 lan.leave()
                 return
@@ -219,12 +268,15 @@ class SideView:
         target=window.subsurface((config.VIEW_OFFSET,config.VIEW_SIZE))
         teammates = [dict(p, x=points[p['slot']][0], y=points[p['slot']][1])
                      for p in state['players'] if p['slot'] != me['slot']]
-        draw_scene(a, target, teammates=teammates)
+        draw_scene(a, target, teammates=teammates, actor_scale=game.actor_scale_percent / 100)
         if overlay != 'playing' and game.exit_prompt is None:
-            from online.client.integrated import PAUSE_STATUS
-
             with menu_target(target):
-                draw_overlay(game, a, overlay, online=True, status=PAUSE_STATUS.get(state['pause_reason'], ''),
-                             room_code=lan.room_code)
-        lan.ui_state = (True, False)
+                if overlay == 'paused':
+                    from online.client.integrated import PAUSE_STATUS
+
+                    game._draw_pause_overlay(shade=82, status=PAUSE_STATUS.get(state['pause_reason'], ''),
+                                             room_code=lan.room_code)
+                else:
+                    draw_overlay(game, a, overlay, online=True)
+        lan.ui_state = (overlay == 'playing', overlay == 'paused' and game.exit_prompt is None)
         lan.drawn_to_window=True

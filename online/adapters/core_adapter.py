@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from collections import deque
 import math
 import os
+import time
 
 os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
 os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
@@ -26,6 +27,7 @@ from game_core.sprites import make_player_surface
 from online.shared.world import configure_world
 
 REVIVE_COSTS = {'easy': 50, 'medium': 75, 'hard': 100}
+SOUND_REPLAY_SECONDS = .4  # Keep 12 snapshots of recovery for dropped or coalesced frames.
 
 
 def fixed_world(orientation='landscape'):
@@ -146,7 +148,7 @@ class OnlineGame(Game):
         original = core_game.play_sound, core_orochi.play_sound, core_special_bosses.play_sound, core_entities.play_sound
         def capture(key):
             self._event_id += 1
-            self._events.append({'id': self._event_id, 'type': 'sound', 'key': key})
+            self._events.append((time.monotonic(), {'id': self._event_id, 'type': 'sound', 'key': key}))
         core_game.play_sound = core_orochi.play_sound = core_special_bosses.play_sound = core_entities.play_sound = capture
         try:
             yield
@@ -210,6 +212,8 @@ class OnlineGame(Game):
                 projectile._player_hits.pop(slot, None)
         if self.ice_field_slot == slot:
             self.ice_field_slot = 0
+        if self.salvage and self.salvage.get('holder_slot') == slot:
+            self.salvage['holder_slot'], self.salvage['hold_since'] = 0, None
         self.set_input(slot, 0, 0, False)
         self._update_party_difficulty()
 
@@ -600,6 +604,14 @@ class OnlineGame(Game):
         with self._for_player(target):
             super()._apply_water_heal(target, now)
 
+    def _heal_salvage_team(self, now):
+        injured = [p for p in self.players if p.hp < p.max_hp]
+        for player in injured:
+            player.hp += 1
+            self.water_heal_effects.append((player, now))
+        self._legacy_sync()
+        return len(injured)
+
     def _heal_player(self, amount, increase_max=False, temporary_ms=0):
         # Passive/gift heals prefer the living water character, otherwise the
         # most wounded living teammate. Never resurrect.
@@ -783,6 +795,9 @@ class OnlineGame(Game):
                         'upgrade_level': self.player.character_upgrades.get(k, 0),
                         'upgrade_cost': self._character_upgrade_cost(k)} for k, d in config.CHARACTER_DEFS.items()]
         stage = {GameState.LEVEL_TRANSITION: 'transition', GameState.BOSS_FIGHT: 'boss'}.get(self.state, self.phase)
+        cutoff = time.monotonic() - SOUND_REPLAY_SECONDS
+        while self._events and self._events[0][0] < cutoff:
+            self._events.popleft()
         return {'tick': self.tick, 'phase': self.phase, 'paused': self.paused,
                 'orientation': self.orientation, 'world_size': list(self.world_size),
                 'whale_phase': self.finale_whale.phase if self.finale_whale else None,
@@ -798,4 +813,4 @@ class OnlineGame(Game):
                 'boss_remaining_ms': (max(0, core_game.BACKGROUND_SCROLL_TICKS - self.background_scroll_ticks)
                                       * 1000 // config.FPS if self.state == GameState.PLAYING else 0),
                 'catalog': {'weapons': weapons, 'characters': characters},
-                'events': list(self._events), 'world': encode_world(self)}
+                'events': [event for _, event in self._events], 'world': encode_world(self)}

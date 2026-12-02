@@ -1,6 +1,9 @@
 """Pack the shared Pygbag renderer for the main site or the online preview."""
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import errno
+from functools import partial
 import gzip
 import hashlib
 from io import BytesIO
@@ -188,7 +191,8 @@ DEFAULT_ASSET_SCALE = 0.75
 def prepare_image(path, target_images, hd_images):
     from PIL import Image
 
-    background = re.fullmatch(r'bg[0-9]+|background|trench-boss-(wide|portrait)|whale-(eye-wide|eye-portrait|swim|mouth(-closed)?|belly)', path.stem)
+    evacuation = path.stem.startswith('evacuation-')
+    background = evacuation or re.fullmatch(r'bg[0-9]+|background|trench-boss-(wide|portrait)|whale-(eye-wide|eye-portrait|swim|mouth(-closed)?|belly)', path.stem)
     atlas = path.stem.startswith('anim_')
     # UI icons are small on both tiers. A single copy also keeps the startup title shared.
     limits = {'enemies': 512, 'players': 512, 'bosses': 1024, 'effects': 768,
@@ -203,7 +207,7 @@ def prepare_image(path, target_images, hd_images):
         original = source.convert('RGB' if background else 'RGBA')
         if background:
             max_size = (1600, 2400) if source.height > source.width else (2160, 2160)
-            if path.stem == 'whale-swim':
+            if evacuation or path.stem == 'whale-swim':
                 max_size = source.size
         elif atlas:
             columns, rows, edge = _atlas_layout(source, path.stem)
@@ -227,7 +231,8 @@ def prepare_image(path, target_images, hd_images):
             previous_size = image.size
             directory.mkdir(parents=True, exist_ok=True)
             target = directory / name
-            if path.stem == 'anim_boss_shieldfish' or path.stem.startswith('anim_enemy_trench_'):
+            if (path.stem == 'anim_boss_shieldfish' or path.stem.startswith('anim_enemy_trench_')
+                    or (path.stem.startswith('anim_player') and columns == 4)):
                 # Decode just the visible pose on first use, including on the boss entrance frame.
                 frames = directory / path.stem
                 frames.mkdir(exist_ok=True)
@@ -263,6 +268,15 @@ def prepare_game_images(staging):
         prepare_image(path, target_images / category, hd_images / category)
 
 
+def prepare_sound_effects(staging):
+    from game_core.sounds import _SOUND_BUILDERS, effect_pcm
+
+    directory = staging / 'assets' / 'sounds'
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in (*_SOUND_BUILDERS, 'kill'):
+        (directory / (name + '.pcm')).write_bytes(effect_pcm(name))
+
+
 def prepare_sources(target):
     staging = target.staging
     # Windows can keep the staging directory open even when its contents can be removed.
@@ -288,6 +302,7 @@ def prepare_sources(target):
         )
     (staging / 'online' / '__init__.py').touch()
     prepare_game_images(staging)
+    prepare_sound_effects(staging)
     if target.offline:
         shutil.copytree(HOME_ART_SOURCE, staging / 'assets' / HOME_ART_SOURCE.name)
     for source in CUTSCENE_SOURCES:
@@ -500,15 +515,48 @@ def finalize_webroot(target, pygbag_output, manifest):
     target.manifest.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding='utf-8')
 
 
+@contextmanager
+def _build_lock(work_dir):
+    work_dir.mkdir(parents=True, exist_ok=True)
+    # All builders open the same persistent file. Closing the descriptor (also
+    # on process exit) releases its OS lock; deleting it could split waiters.
+    with (work_dir / '.build.lock').open('a+b') as handle:
+        handle.seek(0)
+        if sys.platform == 'win32':
+            import msvcrt
+            acquire = partial(msvcrt.locking, handle.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            acquire = partial(fcntl.flock, handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        waiting = False
+        while True:
+            try:
+                acquire()
+                break
+            except OSError as error:
+                if error.errno not in (errno.EACCES, errno.EAGAIN):
+                    raise
+                if not waiting:
+                    print(f'正在等待同一目录的网页构建完成：{work_dir}', flush=True)
+                    waiting = True
+                time.sleep(.25)
+        yield
+
+
 def build_web(target, *, force=False):
-    manifest = source_manifest(target)
-    if not force and (target.webroot / 'index.html').is_file() and target.manifest.is_file():
-        try:
-            cached_manifest = json.loads(target.manifest.read_text(encoding='utf-8'))
-        except (OSError, json.JSONDecodeError):
-            cached_manifest = None
-        if cached_manifest == manifest:
-            print('复用已构建的离线网页包。')
-            return
-    prepare_sources(target)
-    finalize_webroot(target, build_pygbag(target), manifest)
+    with _build_lock(target.work_dir):
+        manifest = source_manifest(target)
+        if not force and (target.webroot / 'index.html').is_file() and target.manifest.is_file():
+            try:
+                cached_manifest = json.loads(target.manifest.read_text(encoding='utf-8'))
+            except (OSError, json.JSONDecodeError):
+                cached_manifest = None
+            if cached_manifest == manifest:
+                print('复用已构建的离线网页包。')
+                return
+        prepare_sources(target)
+        output = build_pygbag(target)
+        # An interrupted publish must not leave the previous manifest blessing
+        # a partially replaced webroot, even on a forced build of the same inputs.
+        target.manifest.unlink(missing_ok=True)
+        finalize_webroot(target, output, manifest)

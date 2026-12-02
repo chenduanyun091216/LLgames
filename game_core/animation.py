@@ -84,8 +84,8 @@ def _signature_pose(signature, now):
 
 def frame(name, index):
     path = sprite_sheet_path(name)
-    if name.startswith('enemy_trench_'):
-        pose = web_atlas_frame(path, index)
+    if name.startswith(('enemy_trench_', 'player')):
+        pose = web_atlas_frame(path, index % 4 if name.startswith('player') else index)
         if pose is not None:
             return pose
     sheet = image_asset(path)

@@ -182,6 +182,35 @@ def _draw_field_icon(surface, field, x, y, color):
                                       (x - 1, y + 7), (x + 5, y - 2), (x + 1, y - 2)))
 
 
+@lru_cache(maxsize=1)
+def _wave_buffer(size):
+    return pygame.Surface(size, pygame.SRCALPHA)
+
+
+def _wave_bands(bounds, center, outer, inner):
+    """Disjoint strips covering the ring; its transparent interior stays untouched."""
+    if inner <= 0:
+        yield bounds
+        return
+    cx, cy = center
+    for top in range(bounds.top, bounds.bottom, 32):
+        bottom = min(top + 32, bounds.bottom)
+        nearest = max(0, top - cy, cy - bottom)
+        if nearest > outer:
+            continue
+        span = math.isqrt(outer * outer - nearest * nearest) + 1
+        left, right = max(bounds.left, cx - span), min(bounds.right, cx + span + 1)
+        farthest = max(abs(top - cy), abs(bottom - cy))
+        if farthest < inner:
+            gap = math.isqrt(inner * inner - farthest * farthest)
+            end = min(right, cx - gap)
+            if left < end:
+                yield pygame.Rect(left, top, end - left, bottom - top)
+            left = max(left, cx + gap)
+        if left < right:
+            yield pygame.Rect(left, top, right - left, bottom - top)
+
+
 def draw_air_wave(surface, wave, now):
     if wave is None:
         return
@@ -198,7 +227,18 @@ def draw_air_wave(surface, wave, now):
     visible = visible.clip((0, 0, width, height))
     if not visible:
         return
-    layer = effect_layer(surface, visible.size)
+    if not isinstance(surface, RenderSurface):
+        surface = RenderSurface(surface, (width, height), (width, height), (0, 0))
+    pixels = surface.length(visible.w), surface.length(visible.h)
+    dest = surface.point(visible.topleft)
+    bounds = pygame.Rect(dest, pixels).clip(surface.surface.get_clip())
+    if not bounds:
+        return
+    # The ring expands every frame. A single viewport-sized scratch avoids an
+    # allocation per radius and also clips zoomed effects to the actual display.
+    buffer = _wave_buffer(surface.surface.get_size())
+    buffer.set_clip(bounds)
+    layer = RenderSurface(buffer, visible.size, pixels, dest)
     cx, cy = center = (x - visible.x, y - visible.y)
     fade = (1 - progress) ** .7
     if progress < .3:
@@ -218,4 +258,8 @@ def draw_air_wave(surface, wave, now):
         Draw.line(layer, (195, 147, 255, round(160 * fade)),
                   (cx + dx * trail, cy + dy * trail), end, 2 + i % 2)
         Draw.circle(layer, (241, 248, 255, round(247 * fade)), end, 2 + i % 2)
-    blit_effect(surface, layer, visible.topleft)
+    # The innermost stroke is at radius - 44. Early frames also have a central flash.
+    inner = layer.length(max(0, radius - 48)) - 2 if progress >= .3 else 0
+    for band in _wave_bands(bounds, layer.point(center), layer.length(radius + 26) + 2, inner):
+        surface.blit_pixels(buffer, band.topleft, band)
+        buffer.fill((0, 0, 0, 0), band)

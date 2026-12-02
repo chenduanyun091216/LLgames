@@ -49,7 +49,7 @@ test('installed app starts offline and uses its native connection for the suppli
     await tick();
     assert.equal(transport.joinResult, 'join');
     assert.equal(connections[0].url, 'ws://192.168.1.42:50123/ws');
-    assert.deepEqual(sent[0], {type: 'hello', version: 2, code: '0042', extra_modes: {run_gun: 1}});
+    assert.deepEqual(sent[0], {type: 'hello', version: 2, code: '0042', extra_modes: {run_gun_loadouts2: 1}});
     assert.equal(transport.code, '0042');
 });
 

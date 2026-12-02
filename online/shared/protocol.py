@@ -7,6 +7,8 @@ from game_core.modes.run_gun import TITLE as RUN_GUN_TITLE
 VERSION = 1
 UNIFIED_VERSION = 2
 COOP_MODES = {'run_gun': RUN_GUN_TITLE}
+# The host and clients use the same evacuation routes and loadout rules.
+COOP_WIRE_IDS = {'run_gun': 'run_gun_loadouts2'}
 MAX_MESSAGE = 2048
 ACTIONS = frozenset(('skill1', 'skill2', 'laser', 'dart', 'shop_open', 'shop_close', 'revive', 'weapon', 'character', 'restart', 'suspend', 'resume', 'pause', 'unpause', 'continue', 'rage', 'upgrade', 'add_gold'))
 

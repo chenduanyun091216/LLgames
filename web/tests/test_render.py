@@ -10,6 +10,68 @@ from game_core.visuals import _glow, draw_glow, draw_water_drift
 
 
 class RenderTests(unittest.TestCase):
+    def test_busy_frames_finish_started_bands_across_a_reduction_without_opening_whole_images(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from PIL import Image
+        from game_core import asset_loader, background
+        from game_core.main import _CampaignPreload
+
+        pygame.display.set_mode((64, 64))
+        old, reduced = (96, 80), (48, 40)
+        preload = _CampaignPreload(None)
+        background.clear_background_cache()
+        self.addCleanup(background.clear_background_cache)
+        with TemporaryDirectory() as temp:
+            directory = Path(temp) / 'backgrounds' / 'bg7-bands'
+            directory.mkdir(parents=True)
+            (directory / 'size.txt').write_text('96 155 64', encoding='ascii')
+            for y in (0, 64, 128):
+                Image.new('RGB', (96, min(64, 155 - y)), (y, 0, 0)).save(directory / f'{y}.jpg')
+            with patch.object(asset_loader, 'ASSET_DIR', temp), patch.object(background, 'image_variant', return_value=''), \
+                 patch.object(asset_loader, 'image_variant', return_value=''), \
+                 patch.object(pygame.image, 'load', wraps=pygame.image.load) as decode, \
+                 patch.object(background, 'cover_image_asset', side_effect=AssertionError('whole image decode')):
+                preload.advance(7, old, browser_ready=True)
+                background.set_web_panorama_reduction(old, reduced)
+                for _ in range(7):
+                    preload.advance(7, reduced, browser_ready=False, busy_band_interval=8)
+                self.assertEqual(decode.call_count, 1)
+                for _ in range(9):
+                    preload.advance(7, reduced, browser_ready=False, busy_band_interval=8)
+                self.assertEqual([Path(c.args[0]).name for c in decode.call_args_list], ['0.jpg', '64.jpg', '128.jpg'])
+                self.assertEqual(background.scrolling_background_art(7, reduced, 0).get_size(), reduced)
+                # A missing band manifest and the whale's custom assets wait for an idle frame.
+                with patch('game_core.bosses.whale_scene.background', side_effect=AssertionError('whale decode')):
+                    for level in (8, 12):
+                        for _ in range(16):
+                            preload.advance(level, reduced, browser_ready=False, busy_band_interval=1)
+
+    def test_automatic_downscale_reuses_only_a_loaded_panorama_of_the_same_level_and_pack(self):
+        from game_core import asset_loader, background
+
+        old, new = (40, 28), (20, 14)
+        original = pygame.Surface((40, 64))
+        original.fill('orange', (0, 0, 40, 32))
+        original.fill('blue', (0, 32, 40, 32))
+        background.clear_background_cache()
+        self.addCleanup(background.clear_background_cache)
+        with patch.object(asset_loader, '_BROWSER', True), \
+             patch.object(background, 'cover_image_asset', return_value=original.copy()) as decode:
+            large = background.load_panorama(3, old, 'images-hd')
+            background.set_web_panorama_reduction(old, new)
+            small = background.load_panorama(3, new, 'images-hd')
+            self.assertEqual(decode.call_count, 1)
+            self.assertEqual(small.get_size(), (20, 32))
+            self.assertEqual(small.get_at((0, 0)), large.get_at((0, 0)))
+            self.assertEqual(small.get_at((0, 31)), large.get_at((0, 63)))
+            # A cold level or different texture pack goes straight to its requested size.
+            background.load_panorama(4, new, 'images-hd')
+            background.load_panorama(3, new, '')
+            self.assertEqual([(call.args[0], call.args[1], call.kwargs['variant']) for call in decode.call_args_list],
+                             [('backgrounds/bg3', old, 'images-hd'), ('backgrounds/bg4', new, 'images-hd'),
+                              ('backgrounds/bg3', new, '')])
+
     def test_prepared_panorama_decodes_one_band_per_step_including_the_last_partial_band(self):
         from pathlib import Path
         from tempfile import TemporaryDirectory

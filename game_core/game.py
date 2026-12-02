@@ -8,7 +8,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Callable
-from . import asset_loader, config, menu_dialogs, menu_ui
+from . import asset_loader, config, menu_dialogs, menu_ui, salvage
 from .render import Draw, RenderSurface, blit_effect, effect_layer, trim_transparent, scaled_surface
 from .asset_loader import image_asset, scale_surface_cached
 from .background import scrolling_background_art, trench_boss_art
@@ -49,6 +49,7 @@ from .bosses.trench import (ShieldfishBoss, TrenchBolt, TrenchSpire, cannon_shot
                      enemy_shots as trench_enemy_shots, wave_key as trench_wave_key)
 from .bosses.special import CrescentWave, NiuBoss, NiuShieldShard, ReturningAxe, ZongBomb, ZongBoss, ZongReflectBullet
 from .character_fields import delay_boss_actions, draw_air_wave, draw_player_fields, is_flying_enemy_shot
+from .ocean_skills import OCEAN_SHOT_RANGE, make_ocean_shots, rush_endpoint
 
 class GameState:
     DIFFICULTY_SELECT = 0; MENU = 1; PLAYING = 2; SHOP = 3
@@ -238,6 +239,8 @@ class Game:
         self.enemies = []; self.bullets = []; self.coins = []; self.particles = []
         self.gift_boxes = []
         self.gift_boats = []
+        self.salvage_at = None
+        self.salvage = None
         self.explosions = []
         self.fire_walls = []; self.ice_floors = []; self.skill_projectiles = []
         self.magnetic_storms = []; self.radiation_lasers = []; self.lightnings = []
@@ -274,6 +277,7 @@ class Game:
         self.large_enemy_slots = set()
         self.last_spawn_was_elite = False
         self.enemy_volley_times = []
+        self.next_ocean_skill_at = 0
         self.gift_fire_until = 0; self.gift_ice_until = 0; self.gift_lightning_remaining = 0; self.gift_lightning_next = 0; self.gift_lightning_icon_until = 0
         self.rage_banner_until = 0; self.next_gift_time = 0
         self.level_transition_end = 0
@@ -382,6 +386,10 @@ class Game:
     def resize_view(self, previous_area=None):
         self._desktop_fonts.clear()
         self._desktop_label.cache_clear()
+        arena_changed = previous_area and previous_area != (
+            config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT, config.GAME_AREA_BOTTOM)
+        if arena_changed and self.salvage is not None:
+            salvage.place_targets(self.salvage, self.chapter if self.infinite_mode else self.current_level)
         if previous_area and not self.infinite_mode:
             old_left, old_right, old_bottom = previous_area
             horizontal_scale = (config.GAME_AREA_RIGHT - config.GAME_AREA_LEFT) / (old_right - old_left)
@@ -406,6 +414,8 @@ class Game:
             self._clamp_player_x(player)
             player.y = max(80, min(player.bottom_limit(self._player_visual_scale(player)), player.y))
         for enemy in self.enemies:
+            if arena_changed:
+                self._interrupt_ocean_skill(enemy, config.game_ticks())
             if enemy.temple_kind == 'rift':
                 self._size_temple_rift(enemy)
                 low, high = self._temple_rift_y_range(enemy, enemy.temple_side or -1)
@@ -417,9 +427,7 @@ class Game:
             enemy.x = max(config.GAME_AREA_LEFT + half_width,
                           min(config.GAME_AREA_RIGHT - right_half_width, enemy.x))
         if self.boss:
-            if (previous_area and previous_area != (config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT,
-                                                    config.GAME_AREA_BOTTOM)
-                    and isinstance(self.boss, (MechaLizardBoss, AncientWhaleBoss, ShieldfishBoss))):
+            if arena_changed and isinstance(self.boss, (MechaLizardBoss, AncientWhaleBoss, ShieldfishBoss)):
                 # A telegraph belongs to the arena in which it was announced.
                 # On solo rotation, cancel only these new attacks and give a
                 # full recovery interval instead of stretching a live hitbox
@@ -938,21 +946,7 @@ class Game:
             if resume.collidepoint(pos): self.state = self.pause_prev_state
             elif exit_run.collidepoint(pos): self.request_exit(self.reset)
             else:
-                (quieter, louder), (zoom_out, zoom_in) = self._pause_settings_rects()
-                if quieter.collidepoint(pos):
-                    set_music_volume_percent(music_volume_percent() - 10)
-                elif louder.collidepoint(pos):
-                    set_music_volume_percent(music_volume_percent() + 10)
-                elif zoom_out.collidepoint(pos) or zoom_in.collidepoint(pos):
-                    delta = ACTOR_SCALE_STEP if zoom_in.collidepoint(pos) else -ACTOR_SCALE_STEP
-                    self.actor_scale_percent = max(ACTOR_SCALE_MIN, min(ACTOR_SCALE_MAX, self.actor_scale_percent + delta))
-                    if config.MOBILE_LANDSCAPE_VIEW:
-                        self._clamp_player_x(self.player)
-                elif self.desktop_controls and not self.web:
-                    for quality, rect in zip((2, 4), self._pause_quality_rects()):
-                        if rect.collidepoint(pos):
-                            self.desktop_quality = quality
-                            break
+                self._handle_pause_settings(pos)
         elif s == GameState.PAID_REVIVE:
             revive, _ = self._choice_rects()
             if revive.collidepoint(pos): self._paid_revive()
@@ -1207,7 +1201,9 @@ class Game:
 
     def _start_infinite_chapter(self, now):
         self.finale_whale = None
+        self.next_ocean_skill_at = 0
         self._clear_character_fields()
+        self._schedule_salvage(now)
         if self._boss_starts_immediately():
             self._trigger_infinite_boss()
         else:
@@ -1342,10 +1338,12 @@ class Game:
         self.last_attack_gift = None
         self.level_spawn_count = 0
         self.large_enemy_slots = self._campaign_large_enemy_slots()
+        self.next_ocean_skill_at = 0
         self.last_spawn_was_elite = False
         self.enemy_volley_times = []
         self.water_passive_kills = 0
         self.next_gift_time = now + 18000
+        self._schedule_salvage(now)
         start_music(n)
         if checkpoint and not self.infinite_mode:
             self._save_level_checkpoint(now)
@@ -1414,6 +1412,7 @@ class Game:
         if self.boss:
             self._settle_boss_if_killed()
             return
+        self.salvage_at = self.salvage = None
         bdef = self._campaign_boss_definition(self.current_level)
         self.boss = self._make_boss(bdef)
         self.warned_boss_shots.clear()
@@ -1461,6 +1460,7 @@ class Game:
                 + chapters_past_first_round * progression['boss_hp_per_chapter']) * self.enemy_hp_mult
 
     def _trigger_infinite_boss(self):
+        self.salvage_at = self.salvage = None
         boss_number = self.infinite_boss_index
         rounds, index = divmod(boss_number, len(LEVEL_CONFIGS))
         bdef = BOSS_DEFS[LEVEL_CONFIGS[index]['boss_idx']]
@@ -1614,6 +1614,7 @@ class Game:
         self.state = self.infinite_resume_state
 
     def _level_complete(self):
+        self.salvage_at = self.salvage = None
         self.gift_boats.clear()
         self.explosions.clear()
         self._burst_remaining_enemies()
@@ -1943,6 +1944,49 @@ class Game:
         self.player_invincible_until = max(self.player_invincible_until, now + (2000 if self.infinite_mode else 800))
         self.water_heal_effects.append((target, now))
 
+    def _schedule_salvage(self, now):
+        self.salvage = None
+        self.salvage_at = None if self._boss_starts_immediately() else now + salvage.SPAWN_DELAY_MS
+
+    def _heal_salvage_team(self, now):
+        if self.player_hp >= self.max_player_hp:
+            return 0
+        self._heal_player(1)
+        self.water_heal_effects.append((self.player, now))
+        return 1
+
+    def _update_salvage(self, now):
+        if self.salvage_at is not None and now >= self.salvage_at:
+            chapter = self.chapter if self.infinite_mode else self.current_level
+            self.salvage = salvage.new_event(self.salvage_at, chapter, self.infinite_mode)
+            self.salvage_at = None
+        event = self.salvage
+        if event is None:
+            return
+        if now >= event['expires_at']:
+            self.salvage = None
+            return
+        if event['result']:
+            return
+        choice = salvage.check_targets(event, self.players, now)
+        if choice is None:
+            return
+        if choice == 'pearl':
+            play_sound('coin')
+            return
+        event.update(result=choice, expires_at=now + salvage.FEEDBACK_MS)
+        if choice == 'pearls':
+            self._grant_team_haste(now, salvage.PEARL_BUFF_MS)
+            return
+        if choice == 'rescue':
+            event['healed'] = self._heal_salvage_team(now)
+            coins = 0 if event['healed'] else salvage.FULL_HEALTH_GOLD
+        else:
+            coins = event['gold']
+        self.player.gold += coins
+        event.update(reward_gold=coins, hold_since=None, holder_slot=0)
+        play_sound('coin' if coins else 'water_cast')
+
     def _schedule_next_gift(self, now):
         self.next_gift_time = now + random.randint(GIFT_DROP_MIN_MS, GIFT_DROP_MAX_MS)
 
@@ -2017,9 +2061,12 @@ class Game:
             self._heal_player(1)
             play_sound('coin')
         elif box.kind == 'haste':
-            for p in self.players:
-                p.apply_fire_speed_buff('gift_speed_until', now, GIFT_BUFF_MS)
-            play_sound('level_up')
+            self._grant_team_haste(now, GIFT_BUFF_MS)
+
+    def _grant_team_haste(self, now, duration):
+        for player in self.players:
+            player.apply_fire_speed_buff('gift_speed_until', now, duration)
+        play_sound('level_up')
 
     def _nearby_lightning_targets(self, x, y):
         targets = self.enemies[:]
@@ -2133,6 +2180,7 @@ class Game:
         for fr in wall_rects:
             if er.colliderect(fr):
                 e.y = fr.top - e.h
+                self._interrupt_ocean_skill(e, config.game_ticks())
                 return
 
     def _pull_projectiles_to_storms(self, projectiles):
@@ -2198,8 +2246,11 @@ class Game:
                 half_width = e.w // 2
                 min_x = max(30, config.GAME_AREA_LEFT + half_width)
                 max_x = min(config.SCREEN_WIDTH - 30, config.GAME_AREA_RIGHT - (e.w + 1) // 2)
+                previous = e.x, e.y
                 e.x = max(min_x, min(max_x, e.x + dx * force))
                 e.y = max(-e.h, min(config.GAME_AREA_BOTTOM - e.h, e.y + dy * force))
+                if (e.x, e.y) != previous:
+                    self._interrupt_ocean_skill(e, now)
                 e.apply_slow(now, 900, 0.45)
             self._spawn_hit_effect(ex, ey, color, e.is_large, element='radiation')
             if e.is_killed('pistol'):
@@ -2235,7 +2286,10 @@ class Game:
                     if self._show_immune(e, now):
                         continue
                     if e.temple_kind != 'rift' and now >= self.enemy_freeze_until and ms.can_pull(now):
+                        previous = e.x, e.y
                         ms.pull(e)
+                        if (e.x, e.y) != previous:
+                            self._interrupt_ocean_skill(e, now)
                     if damage_now:
                         e.hit_by('pistol', 0.5 * multiplier)
                         self._spawn_hit_effect(*e.rect().center, (165, 255, 90), e.is_large, element='radiation')
@@ -2701,7 +2755,7 @@ class Game:
     def _update_radiation_lasers(self, now):
         self._expire_radiation_lasers(now)
         for laser in self.radiation_lasers[:]:
-            lr = laser.rect()
+            lr = laser.rect(now)
             multiplier = self._attack_damage_mult(laser.owner, now)
             for e in self.enemies[:]:
                 if lr.colliderect(e.rect()) and laser.can_damage(e, now):
@@ -2927,18 +2981,49 @@ class Game:
         for e in self.enemies[:]:
             target = self._nearest_player(e.x, e.y) if e.chase_color is not None or e.temple_kind == 'worm' else None
             previous_burn_hits = e.burn_hits
-            e.update(target, speed_multiplier=speed_multiplier, field_frozen=frozen)
+            ocean_skill = config.OCEAN_WAVE_SKILLS.get(e.edef['key'])
+            holding = ocean_skill and (e.special_attack_at or e.rush_target)
+            if holding and (self.boss or e.frozen):
+                self._interrupt_ocean_skill(e, now)
+                holding = False
+            e.update(target, speed_multiplier=0 if holding else speed_multiplier, field_frozen=frozen)
             if e.burn_hits > previous_burn_hits:
                 self._spawn_hit_effect(*e.rect().center, (255, 130, 35), e.is_large, element='fire')
                 self._play_skill_hit_sound(now)
             if frozen:
                 continue
+            if e.rush_target:
+                self._step_ocean_rush(e, ocean_skill, now, fire_wall_rects)
             self._block_enemy_with_fire_walls(e, fire_wall_rects)
             if self._enemy_can_attack(e, now):
                 self.enemy_projectiles.extend(self._enemy_shots(e, now))
             if e.reached_bottom() and self._resolve_leak(e, now):
                 return True
         return False
+
+    @staticmethod
+    def _interrupt_ocean_skill(enemy, now):
+        if (enemy.special_attack_at or enemy.rush_target) and enemy.edef['key'] in config.OCEAN_WAVE_SKILLS:
+            enemy.special_attack_at = 0
+            enemy.rush_target = None
+            enemy.last_attack_time = now
+
+    @staticmethod
+    def _step_ocean_rush(enemy, skill, now, walls):
+        dx = enemy.rush_target[0] - enemy.x
+        dy = enemy.rush_target[1] - (enemy.y + enemy.h // 2)
+        distance = math.hypot(dx, dy)
+        step = skill['speed'] * (enemy.slow_mult if now < enemy.slowed_until else 1)
+        fraction = min(1, step / distance) if distance else 1
+        next_x, next_y = enemy.x + dx * fraction, enemy.y + dy * fraction
+        box = enemy.rect()
+        box.midtop = (round(next_x), round(next_y))
+        if any(box.colliderect(wall) for wall in walls):
+            enemy.rush_target = None
+            return
+        enemy.x, enemy.y = next_x, next_y
+        if fraction == 1:
+            enemy.rush_target = None
 
     def _update_enemy_projectiles(self, now, fire_wall_rects):
         self._pull_projectiles_to_storms(self.enemy_projectiles)
@@ -2994,6 +3079,7 @@ class Game:
         keys = pygame.key.get_pressed()
         self._move_player_from_controls(self.player, keys, now)
         self._expire_water_temp_hp(now)
+        self._update_salvage(now)
         if (self._mobile_fire_active() or self._key_pressed(keys, 'p1_shoot')) and self.player.can_shoot(now):
             self._shoot(now, self.player)
         if now - self.last_spawn_time >= self.spawn_interval:
@@ -4078,7 +4164,7 @@ class Game:
         enemy.attack_interval = (4500, 3800, 3200)[tier] + math.ceil(enemy.h / enemy.speed * 1000 / 60)
         enemy.last_attack_time = config.game_ticks()
         skill = self._special_enemy_attack(enemy)
-        if skill:
+        if skill and 'opening_ms' in skill:
             enemy.attack_interval = skill['opening_ms']
         self.enemies.append(enemy)
         return enemy
@@ -4276,7 +4362,12 @@ class Game:
 
     def _special_enemy_attack(self, enemy):
         skill = config.CAMPAIGN_SPECIAL_ENEMY_ATTACKS.get(enemy.edef['key'])
-        return skill if skill and (self.infinite_mode or self.current_level >= skill['level']) else None
+        if not skill:
+            return None
+        if 'motion' in skill:
+            chapter = self.infinite_boss_index + 1 if self.infinite_mode else self.current_level
+            return skill if self.state == GameState.PLAYING and not self.boss and chapter >= skill['level'] else None
+        return skill if self.infinite_mode or self.current_level >= skill['level'] else None
 
     def _enemy_shots(self, enemy, now):
         if not enemy.factory_kind:
@@ -4289,11 +4380,13 @@ class Game:
                 enemy.special_attack_at = 0
                 enemy.last_attack_time = now
                 enemy.attack_interval = random.randint(enemy.attack_interval_min, enemy.attack_interval_max)
-                shots = [BossProjectile(enemy.x, enemy.y + enemy.h - 8, enemy.special_aim + offset,
-                                        skill['speed']) for offset in skill['angles']]
-                for shot in shots:
-                    shot.tint = skill['color']
-                return shots
+                if 'motion' in skill:
+                    tier = 1 if self.infinite_mode else self._campaign_tier()
+                    self.next_ocean_skill_at = now + config.OCEAN_SKILL_GAP_MS[tier]
+                if skill.get('motion') == 'rush':
+                    enemy.rush_target = rush_endpoint(enemy, enemy.special_aim, skill['rush_distance'])
+                    return []
+                return make_ocean_shots(enemy, skill)
             if key in config.TRENCH_ATTACKS:
                 return trench_enemy_shots(enemy, target, now, tier)
             if key in config.CAMPAIGN_TEMPLE_FAN_ENEMIES:
@@ -4315,28 +4408,60 @@ class Game:
             shots.append(missile)
         return shots
 
+    def _waiting_for_enemy_skill(self, enemy, skill, now):
+        if enemy.frozen or enemy.y < Enemy.ENTRY_END_Y:
+            return True
+        if enemy.special_attack_at:
+            return now < enemy.special_attack_at
+        motion = skill.get('motion')
+        if motion and now < self.next_ocean_skill_at:
+            return False  # Use the ordinary volley while the shared skill is on cooldown.
+        if any(other.special_attack_at or other.rush_target for other in self.enemies):
+            return not motion  # The original puffer and anglerfish wait for their own pattern.
+        if enemy.y + enemy.h >= config.GAME_AREA_BOTTOM - 55:
+            return True
+        origin_y = enemy.rect().centery if motion == 'rush' else enemy.y + enemy.h - 8
+        if motion and not skill['aimed']:
+            # A fixed fan can threaten any living teammate in front of its muzzle.
+            targets = (player.rect() for player in self.players)
+            target = min((rect for rect in targets if rect.bottom > origin_y),
+                         key=lambda rect: math.hypot(rect.centerx - enemy.x, rect.centery - origin_y),
+                         default=None)
+            if target is None:
+                return False
+        else:
+            target = self._nearest_player(enemy.x, enemy.y).rect()
+        dx, dy = target.centerx - enemy.x, target.centery - origin_y
+        reach = skill.get('rush_distance') or OCEAN_SHOT_RANGE.get(motion)
+        if reach and math.hypot(dx, dy) > reach + target.w / 2:
+            return False
+        if skill['aimed']:
+            enemy.special_aim = math.degrees(math.atan2(dx, dy if motion else max(1, dy)))
+        enemy.special_attack_at = now + skill['warning_ms']
+        return True
+
     def _enemy_can_attack(self, enemy, now):
         if enemy.temple_kind or enemy.chase_color is not None or not enemy.should_attack(now):
             return False
-        skill = self._special_enemy_attack(enemy)
-        if skill:
-            if enemy.frozen or enemy.y < Enemy.ENTRY_END_Y:
-                return False
-            if not enemy.special_attack_at:
-                if enemy.y + enemy.h >= config.GAME_AREA_BOTTOM - 55:
-                    return False
-                if skill['aimed']:
-                    target = self._nearest_player(enemy.x, enemy.y)
-                    enemy.special_aim = math.degrees(math.atan2(
-                        target.x - enemy.x, max(1, target.rect().centery - (enemy.y + enemy.h - 8))))
-                enemy.special_attack_at = now + skill['warning_ms']
-                return False
-            if now < enemy.special_attack_at:
-                return False
-        self.enemy_volley_times[:] = [t for t in self.enemy_volley_times if now - t < 1000]
         cap = 1 if self.boss else 2 if self.infinite_mode else (1, 2, 2)[self._campaign_tier()]
-        if len(self.enemy_volley_times) >= cap:
-            enemy.last_attack_time += 180
+        skill = self._special_enemy_attack(enemy)
+        if skill and self._waiting_for_enemy_skill(enemy, skill, now):
+            if enemy.special_attack_at and len(self.enemy_volley_times) >= cap:
+                # Announce a release time that already-fired volleys can accommodate.
+                earliest = self.enemy_volley_times[-cap] + 1000
+                enemy.special_attack_at = max(enemy.special_attack_at, earliest)
+            return False
+        self.enemy_volley_times[:] = [t for t in self.enemy_volley_times if now - t < 1000]
+        full = len(self.enemy_volley_times) >= cap
+        if not full and not enemy.special_attack_at:
+            # Only spend a slot now if the advertised attack can still fire on time.
+            release = next((e.special_attack_at for e in self.enemies if e.special_attack_at), 0)
+            if release and release < now + 1000:
+                cutoff = max(now, release) - 1000
+                full = sum(t > cutoff for t in self.enemy_volley_times) + 1 >= cap
+        if full:
+            if not enemy.special_attack_at:
+                enemy.last_attack_time += 180
             return False
         self.enemy_volley_times.append(now)
         return True
@@ -4390,7 +4515,7 @@ class Game:
         e.attack_interval_min, e.attack_interval_max = (ms - attack_reduction for ms in config.INFINITE_ENEMY_ATTACK_MS)
         e.attack_interval = random.randint(e.attack_interval_min, e.attack_interval_max)
         skill = self._special_enemy_attack(e)
-        if skill:
+        if skill and 'opening_ms' in skill:
             e.last_attack_time = config.game_ticks()
             e.attack_interval = skill['opening_ms'] - progression['enemy_special_opening_reduction_ms']
         self.enemies.append(e)
@@ -4759,7 +4884,7 @@ class Game:
         mobile_solo = self.mobile_web and not self.online_view
         for e in self.enemies:
             enemy_scale = actor_scale * 1.10 if mobile_solo and e.edef['key'] == 'octopus' else actor_scale
-            e.draw(self._combat_surface(e.rect().center, actor=True), visual_scale=enemy_scale)
+            e.draw(self._combat_surface(e.rect().center, actor=True), visual_scale=enemy_scale, warning_surface=config.SCR)
             if freeze_until > e.frozen_until and now < freeze_until + 420:
                 bounds = e.rect()
                 draw_ice_status(self._combat_surface(bounds.center, actor=True), *bounds.center, bounds.w, bounds.h, now,
@@ -4776,6 +4901,8 @@ class Game:
         for c in self.coins: c.draw(config.SCR)
         for boat in self.gift_boats: boat.draw(config.SCR)
         for box in self.gift_boxes: box.draw(config.SCR)
+        if self.salvage and not self.salvage['result']:
+            self._draw_salvage_items(now)
         for b in self.bullets: self._draw_combat_entity(b)
         for ep in self.enemy_projectiles: self._draw_combat_entity(ep)
         for p in self.particles: self._draw_combat_entity(p)
@@ -4798,7 +4925,7 @@ class Game:
             if not lt.is_expired(): self._draw_combat_entity(lt)
         for bp in self.boss_projectiles:
             previous = getattr(bp, 'lightning_previous', None)
-            if previous in self.boss_projectiles:
+            if previous is not None and previous in self.boss_projectiles:
                 draw_electric_arc(config.SCR, (previous.x, previous.y), (bp.x, bp.y),
                                   (255, 190, 75), 230, now, bp.angle, visual_scale=self._combat_zoom())
         for bp in self.boss_projectiles: self._draw_combat_entity(bp)
@@ -4877,6 +5004,8 @@ class Game:
                                obstacles=(*badge_obstacles, *water_badges) if water_badges else badge_obstacles)
             self._draw_player_label(player, f'P{i}')
         self._draw_water_heal_effects()
+        if self.salvage:
+            self._draw_salvage_labels(now)
         ZongBoss.draw_snow(config.SCR, slow_until, self.font_small,
                            50 if self.infinite_mode else (15, 20, 25)[self._campaign_tier()])
         self._draw_level_title()
@@ -4891,6 +5020,82 @@ class Game:
         if self.boss:
             self._draw_boss_hud()
         self._ui_labels = ui_labels
+
+    def _draw_salvage_items(self, now):
+        target = config.SCR
+        event = self.salvage
+        if event['kind'] == 'pearls':
+            collected = event['collected']
+            items = [(position, 'salvage_pearl', 54 if i == collected else 32)
+                     for i, position in enumerate(event['pearl_positions']) if i >= collected]
+        else:
+            items = [(event['rescue_pos'], 'salvage_rescue', 60),
+                     (event['chest_pos'], 'salvage_cache', 60)]
+        for (x, y), asset, size in items:
+            image = image_asset(f'props/{asset}.png')
+            if image is None:
+                continue
+            slot = pygame.Rect(0, 0, size, size)
+            slot.center = (x, y + round(2 * math.sin(now / 360)))
+            rect = image.get_rect().fit(slot)
+            if isinstance(target, RenderSurface):
+                target.blit(image, rect.topleft, logical_size=rect.size, static=True)
+            else:
+                target.blit(scale_surface_cached(image, rect.size), rect.topleft)
+
+    def _draw_salvage_labels(self, now):
+        event = self.salvage
+        teal, gold = (158, 253, 232), (255, 219, 139)
+
+        def caption(text, x, y, width, color):
+            box = pygame.Rect(0, 0, width, 22)
+            box.center = (x, y)
+            Draw.rect(config.SCR, (12, 35, 49), box, border_radius=6)
+            self._draw_text_fit(text, self.font_tiny, color, box.inflate(-6, -2), align='center')
+
+        result = event['result']
+        seconds = max(0, math.ceil((event['expires_at'] - now) / 1000))
+        timer_color = gold if seconds <= 3 else WHITE
+        if event['kind'] == 'pearls':
+            positions = event['pearl_positions']
+            pearl_color = (239, 210, 255)
+            if result:
+                x, y = positions[-1]
+                caption('集齐三珠 · 全队射速提升 4 秒', x, y - 47, 195, pearl_color)
+                return
+            caption(f'潮汐寻珠 · 集齐提射速 · {seconds}秒',
+                    positions[1][0], min(y for _, y in positions) - 50, 210, timer_color)
+            for i, (x, y) in enumerate(positions):
+                if i == event['collected']:
+                    caption(f'靠近采珠 · {i + 1}/3', x, y + 40, 108, pearl_color)
+                elif i > event['collected']:
+                    caption(str(i + 1), x, y + 25, 25, pearl_color)
+            return
+
+        rescue_x, rescue_y = event['rescue_pos']
+        chest_x, chest_y = event['chest_pos']
+        if result:
+            x, y = event[result + '_pos']
+            if event['healed']:
+                message = '救援成功 · 生命 +1'
+            elif result == 'rescue':
+                message = f"全员满血 · 金币 +{event['reward_gold']}"
+            else:
+                message = f"打捞成功 · 金币 +{event['reward_gold']}"
+            caption(message, x, y - 47, 148, teal if result == 'rescue' else gold)
+            return
+
+        caption(f'深海打捞 · 二选一 · {seconds}秒', (rescue_x + chest_x) / 2,
+                min(rescue_y, chest_y) - 50, 174, timer_color)
+        caption('触碰急救 · 生命 +1', rescue_x, rescue_y + 40, 130, teal)
+        holding = event['hold_since'] is not None
+        label = '打捞中' if holding else f'停留 {salvage.HOLD_MS / 1000:g} 秒'
+        caption(f"{label} · {event['gold']}金", chest_x, chest_y + 40, 132, gold)
+        if holding:
+            progress = max(0, min(1, (now - event['hold_since']) / salvage.HOLD_MS))
+            bar = pygame.Rect(chest_x - 46, chest_y + 51, 92, 5)
+            Draw.rect(config.SCR, (16, 37, 48), bar)
+            Draw.rect(config.SCR, gold, (*bar.topleft, round(bar.w * progress), bar.h))
 
     def _draw_boss_hud(self):
         boss = self.boss
@@ -5363,9 +5568,27 @@ class Game:
     def _pause_quality_rects(self):
         return menu_dialogs.native_quality_buttons(menu_dialogs.pause_layout(self)[3])
 
-    def _draw_pause_overlay(self, *, shade=145):
+    def _handle_pause_settings(self, pos, *, visual_only=False):
+        (quieter, louder), (zoom_out, zoom_in) = self._pause_settings_rects()
+        if quieter.collidepoint(pos):
+            set_music_volume_percent(music_volume_percent() - 10)
+        elif louder.collidepoint(pos):
+            set_music_volume_percent(music_volume_percent() + 10)
+        elif zoom_out.collidepoint(pos) or zoom_in.collidepoint(pos):
+            delta = ACTOR_SCALE_STEP if zoom_in.collidepoint(pos) else -ACTOR_SCALE_STEP
+            self.actor_scale_percent = max(ACTOR_SCALE_MIN, min(ACTOR_SCALE_MAX, self.actor_scale_percent + delta))
+            if config.MOBILE_LANDSCAPE_VIEW and not visual_only:
+                self._clamp_player_x(self.player)
+        elif self.desktop_controls and not self.web:
+            for quality, rect in zip((2, 4), self._pause_quality_rects()):
+                if rect.collidepoint(pos):
+                    self.desktop_quality = quality
+                    break
+
+    def _draw_pause_overlay(self, *, shade=145, status=None, room_code=None):
         menu_dialogs.draw_pause(self, shade=shade, paid=self.state == GameState.PAID_REVIVE,
-                                scale_bounds=(ACTOR_SCALE_MIN, ACTOR_SCALE_MAX))
+                                scale_bounds=(ACTOR_SCALE_MIN, ACTOR_SCALE_MAX),
+                                status=status, room_code=room_code)
 
     def _game_over_choice_rects(self):
         return menu_dialogs.results_actions()
