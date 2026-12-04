@@ -11,6 +11,8 @@ HERO_GRIPS = {
     'water': {'idle': (243 / 356, .91, .488), 'run': (293 / 349, .91, .490), 'low': (259 / 324, .91, .573)},
     'radiation': {'idle': (241 / 355, .91, .483), 'run': (290 / 348, .91, .496), 'low': (288 / 321, .91, .568)},
 }
+CLIMB_POSES = ('climb0', 'climb1', 'climb2', 'climb3')
+CLIMB_GRIP = (184 / 260, .87, .39)
 
 
 @dataclass(frozen=True)
@@ -35,17 +37,26 @@ GUN_ART = {
 def hero_asset(character, pose):
     if character == 'water' and pose == 'idle':
         return 'props/water_idle.png'
+    if pose in CLIMB_POSES:
+        return f"modes/run_gun/climb/{character or 'fisher'}_{CLIMB_POSES.index(pose)}.png"
     return f"modes/run_gun/{character or 'fisher'}_{pose}.png"
 
 
-def armed_pose(tick, crouching, moving, grounded):
+def climb_pose(feet):
+    # Use travelled height so a stopped climber holds the same rung and pose.
+    return CLIMB_POSES[math.floor(-feet / 11) % len(CLIMB_POSES)]
+
+
+def armed_pose(tick, crouching, moving, grounded, *, climb_y=None):
+    if climb_y is not None:
+        return climb_pose(climb_y)
     if crouching:
         return 'low'
     return 'run' if not grounded or (moving and (tick // 8) % 2 == 0) else 'idle'
 
 
 def hand_position(x, feet, character, pose, facing):
-    ratio, px, py = HERO_GRIPS[character or 'fisher'][pose]
+    ratio, px, py = CLIMB_GRIP if pose in CLIMB_POSES else HERO_GRIPS[character or 'fisher'][pose]
     height = 43 if pose == 'low' else 65
     return x + facing * (px - .5) * height * ratio, feet - (1 - py) * height
 

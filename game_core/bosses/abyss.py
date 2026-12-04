@@ -55,12 +55,14 @@ EMP_DASH_MS = 360
 EMP_RETURN_MS = 480
 EMP_ORB_COUNT = 8
 EMP_ORB_ASSET = 'bosses/mecha_lizard/effects/mecha_emp_iron_ball.png'
+WHALE_HEAD_ASSET = 'bosses/ancient_whale/whale-head.png'
 BOSS_EFFECT_IMAGES = {
     'boss_mecha_lizard': (EFFECT_ASSETS['guided_missile'], EFFECT_ASSETS['molten_burst'],
                           EMP_ORB_ASSET, 'bosses/mecha_lizard/anim_boss_mecha_lizard.png'),
     'boss_ancient_whale': (EFFECT_ASSETS['tidal_crescent'], EFFECT_ASSETS['rune_geyser'],
                            EFFECT_ASSETS['ancient_pearl'], EFFECT_ASSETS['pearl_fragment'],
-                           EFFECT_ASSETS['fluke_wave'], EFFECT_ASSETS['whale_ember'], 'enemies/enemy_ancient_rift.png'),
+                           EFFECT_ASSETS['fluke_wave'], EFFECT_ASSETS['whale_ember'],
+                           WHALE_HEAD_ASSET, 'enemies/enemy_ancient_rift.png'),
 }
 
 

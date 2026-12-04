@@ -1,5 +1,6 @@
 """Camera framing and effects for the campaign whale. Positions match the painted plates."""
 import math
+import sys
 from functools import lru_cache
 
 import pygame
@@ -10,12 +11,11 @@ from ..visuals import draw_glow
 from . import whale_motion
 
 
-# Each landmark ties the position on the painting to the whale's position in the arena.
-SWIM_MARKS = ((.182, .455, .45, .52), (.50, .52, .57, .52), (.847, .334, .59, .37))
+# Each landmark ties the full-body painting to the whale's position in the arena.
+SWIM_MARKS = ((.245, .454, .45, .52), (.48, .59, .57, .52), (.84, .372, .59, .37))
 MOUTH = (.625, .30, .5, .32)
-PANORAMA_SIZE = (2172, 724)
-EYE_PATCH = pygame.Rect(224, 126, 270, 188)
-BLINK_ART = 'bosses/ancient_whale/whale-blink.png'
+OVERVIEW_CENTER_Y = .40
+CAMERA_PERIOD_MS = 11000
 
 
 def swim_mark(elapsed, wake_age=None):
@@ -36,6 +36,25 @@ def arena_point(mark):
     return mark[2] * config.SCREEN_WIDTH, mark[3] * config.SCREEN_HEIGHT
 
 
+def _wide_amount(elapsed, swallow):
+    t = elapsed % CAMERA_PERIOD_MS
+    approach = whale_motion.ease((t - 1600) / 1850)
+    retreat = whale_motion.ease((t - 7600) / 2000)
+    return (1 - approach + retreat) * (1 - whale_motion.ease(swallow / .36))
+
+
+def actor_scale(whale, now):
+    if whale is None or whale.phase not in ('outside', 'inhaling'):
+        return 1.
+    swallow = whale.swallow_progress(now) if whale.swallowing else 0.
+    return 1 - .24 * _wide_amount(whale.swim_time(now), swallow)
+
+
+@lru_cache(maxsize=4)
+def _open_water(size, variant):
+    return asset_loader.cover_image_asset('backgrounds/whale-water', size, variant=variant)
+
+
 def _camera_scale(source_size, size, arena, mark):
     """Cover all four viewport edges while pinning this landmark to its room coordinate."""
     u, v, x, y = mark
@@ -45,65 +64,38 @@ def _camera_scale(source_size, size, arena, mark):
                anchor_y / (v * sh), (size[1] - anchor_y) / ((1 - v) * sh))
 
 
-def _crop(size, arena, mark, image_size):
-    u, v, x, y = mark
-    left = round(u * image_size[0] - (arena.x + x * arena.w))
-    top = round(v * image_size[1] - (arena.y + y * arena.h))
-    return pygame.Rect(left, top, *size).clamp((0, 0, *image_size))
-
-
-@lru_cache(maxsize=12)
-def _swim_layout(size, room_size):
+def _swim_placement(size, room_size, painting_size, elapsed, phases, wake_age, swallow, turn):
     arena = pygame.Rect(0, 0, *room_size).fit((0, 0, *size))
-    scale = max(_camera_scale(PANORAMA_SIZE, size, arena, mark) for mark in SWIM_MARKS)
-    height = math.ceil(PANORAMA_SIZE[1] * scale)
-    return arena, (height * 3, height)
-
-
-@lru_cache(maxsize=2)
-def _swim_panorama(image_size, variant):
-    source = asset_loader.load_background_source('backgrounds/whale-swim', variant)
-    return pygame.transform.smoothscale(source, image_size) if source is not None else None
-
-
-def blink_frame(elapsed):
-    age = (elapsed - 1120) % 3620
-    if age >= 450:
-        return 0
-    return min(6, math.ceil(min(age / 145, (450 - age) / 200) * 6))
-
-
-@lru_cache(maxsize=1)
-def _swim_frame(panorama, bounds):
-    return panorama.subsurface(bounds)
-
-
-def _swim_crop(size, arena, image_size, elapsed, wake_age, swallow=0.):
     u, v, x, y = swim_mark(elapsed, wake_age)
     if swallow:
-        turn = whale_motion.ease(swallow / whale_motion.TURN_END)
-        u, v, x, y = (a + (b - a) * turn for a, b in zip((u, v, x, y), SWIM_MARKS[0]))
-    # Keep the landmark in place as the fin flexes.
-    art_w, art_h = PANORAMA_SIZE
-    posed_y = whale_motion.landmark_y(u * art_w, v * art_h, whale_motion.cycles(elapsed), wake_age)
-    return _crop(size, arena, (u, posed_y / art_h, x, y), image_size)
+        head = whale_motion.ease(swallow / whale_motion.TURN_END)
+        u, v, x, y = (a + (b - a) * head for a, b in zip((u, v, x, y), SWIM_MARKS[0]))
+    w, h = size
+    aspect = painting_size[1] / painting_size[0]
+    wide = _wide_amount(elapsed, swallow)
+    wide_web_controls = w >= h and sys.platform in ('emscripten', 'wasi')
+    far_span = .60 if wide_web_controls else .75 if w >= h else .79
+    far_width = min(w * far_span, h * 1.9)
+    close_width = max(w * 2.05, h * 2.55)
+    far_sway = -w * (.018 if wide_web_controls else .036) * math.sin(math.tau * elapsed / CAMERA_PERIOD_MS)
+    far_bob = h * .015 * math.sin(math.tau * elapsed / 6300)
+    far_left = (w - far_width) / 2 + far_sway
+    far_top = h * OVERVIEW_CENTER_Y - far_width * aspect / 2 + far_bob
+    posed_v = v + whale_motion.body_lift(u, phases[1], wake_age, turn)
+    close_left = arena.x + x * arena.w - u * close_width
+    close_top = arena.y + y * arena.h - posed_v * close_width * aspect
+    width = max(1, round(close_width + (far_width - close_width) * wide))
+    return pygame.Rect(round(close_left + (far_left - close_left) * wide),
+                       round(close_top + (far_top - close_top) * wide), width, max(1, round(width * aspect)))
 
 
-@lru_cache(maxsize=12)
-def _eyelid(sheet, blink):
-    w, h = sheet.get_width() // 3, sheet.get_height() // 2
-    col, row = (blink - 1) % 3, (blink - 1) // 3
-    return sheet.subsurface((col * w, row * h, w, h))
-
-
-def draw_motion(target, whale, *, room_size=None):
+def draw_motion(target, whale, *, room_size=None, blank_layer=False):
     if whale is None or whale.phase not in ('outside', 'inhaling'):
         return
     now = config.game_ticks()
     elapsed = whale.swim_time(now)
     wake_age = whale.wake_age(now)
-    swallowing = whale.phase == 'inhaling'
-    progress = whale.swallow_progress(now) if swallowing else 0.
+    progress = whale.swallow_progress(now) if whale.swallowing else 0.
     if isinstance(target, RenderSurface):
         surface = target.surface.subsurface((target.point((0, 0)), target.view_size))
     else:
@@ -111,44 +103,28 @@ def draw_motion(target, whale, *, room_size=None):
     size = surface.get_size()
     room_size = tuple(room_size or size)
     variant = asset_loader.image_variant()
+    drawn = None
     if progress >= whale_motion.TURN_END:
         gape = whale_motion.jaw_open(progress)
         if gape < 1 and _draw_jaws(surface, size, room_size, variant, gape):
-            if isinstance(target, RenderSurface):
-                target.mark(surface.get_rect(topleft=target.point((0, 0))))
-        return
-    arena, image_size = _swim_layout(size, room_size)
-    panorama = _swim_panorama(image_size, variant)
-    if panorama is None:
-        return
-    crop = _swim_crop(size, arena, image_size, elapsed, wake_age, progress)
-    turn = math.sin(math.pi * whale_motion.ease(progress / whale_motion.TURN_END))
-    drawn = whale_motion.draw_fins(surface, panorama, crop, whale_motion.cycles(elapsed), wake_age, turn)
+            drawn = surface.get_rect()
+    else:
+        painting = asset_loader.image_asset('ui/leviathan.png')
+        if painting is not None:
+            phases = whale_motion.cycles(elapsed)
+            turn = math.sin(math.pi * whale_motion.ease(progress / whale_motion.TURN_END))
+            placement = _swim_placement(size, room_size, painting.get_size(), elapsed, phases, wake_age, progress, turn)
+            # On a clear foreground the columns can copy RGBA without blending with water.
+            flags = pygame.BLEND_RGBA_MAX if blank_layer else 0
+            drawn = whale_motion.draw_swim(surface, painting, placement, phases, wake_age, turn, blit_flags=flags)
+        if progress > .16:
+            jaws = jaw_layers(size, room_size, variant)
+            if jaws:
+                closed = jaws[0]
+                closed.set_alpha(round(255 * whale_motion.ease((progress - .16) / (whale_motion.TURN_END - .16))))
+                drawn = surface.blit(closed, (0, 0))
     if drawn and isinstance(target, RenderSurface):
         target.mark(drawn.move(target.point((0, 0))))
-    if swallowing and progress > .16:
-        jaws = jaw_layers(size, room_size, variant)
-        if jaws:
-            closed = jaws[0]
-            alpha = round(255 * whale_motion.ease((progress - .16) / (whale_motion.TURN_END - .16)))
-            closed.set_alpha(alpha)
-            surface.blit(closed, (0, 0))
-            if isinstance(target, RenderSurface):
-                target.mark(surface.get_rect(topleft=target.point((0, 0))))
-        return
-    blink = 0 if turn else blink_frame(elapsed)
-    if not blink:
-        return
-    scale = image_size[0] / PANORAMA_SIZE[0]
-    eye = pygame.Rect(*(round(value * scale) for value in EYE_PATCH))
-    if eye.colliderect(crop):
-        sheet = asset_loader.image_asset(BLINK_ART)
-        if sheet is not None:
-            lid = _eyelid(sheet, blink)
-            eye.move_ip(-crop.x, -crop.y)
-            area = surface.blit(asset_loader.scale_surface_cached(lid, eye.size), eye)
-            if isinstance(target, RenderSurface):
-                target.mark(area.move(target.point((0, 0))))
 
 
 def _plate_crop(source_size, size, room_size, mark):
@@ -214,18 +190,13 @@ def _draw_jaws(surface, size, room_size, variant, gape):
     return True
 
 
-def background(phase, size, variant=None, *, elapsed=0, room_size=None, wake_age=None, swallow=1., gate=1):
+def background(phase, size, variant=None, *, room_size=None, swallow=1., gate=1):
     size, room_size = tuple(size), tuple(room_size or size)
     variant = asset_loader.image_variant() if variant is None else variant
-    if phase != 'outside' and not (phase == 'inhaling' and swallow < whale_motion.TURN_END):
-        name = 'mouth' if phase == 'inhaling' else 'belly'
-        return _interior_plate(name, size, room_size, variant, max(1, gate) if name == 'belly' else 1)
-    arena, image_size = _swim_layout(size, room_size)
-    panorama = _swim_panorama(image_size, variant)
-    if panorama is None:
-        return None
-    crop = _swim_crop(size, arena, image_size, elapsed, wake_age, swallow if phase == 'inhaling' else 0.)
-    return _swim_frame(panorama, tuple(crop))
+    if phase in ('intro', 'outside') or (phase == 'inhaling' and swallow < whale_motion.TURN_END):
+        return _open_water(size, variant)
+    name = 'mouth' if phase == 'inhaling' else 'belly'
+    return _interior_plate(name, size, room_size, variant, max(1, gate) if name == 'belly' else 1)
 
 
 def draw_water(surface, whale, now):

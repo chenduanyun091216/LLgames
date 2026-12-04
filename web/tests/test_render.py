@@ -1,5 +1,5 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pygame
 
@@ -80,6 +80,16 @@ class RenderTests(unittest.TestCase):
         from web.build import prepare_image
 
         pygame.display.set_mode((64, 64))
+        browser_format = pygame.Surface((1, 1), depth=32, masks=(0xff, 0xff00, 0xff0000, 0))
+        load_image = pygame.image.load
+
+        def load_browser_image(path):
+            image = load_image(path)
+            decoded = Mock(wraps=image)
+            # Web's display stores red and blue in the opposite order from a plain 32-bit surface.
+            decoded.convert.side_effect = lambda target=browser_format: image.convert(target)
+            return decoded
+
         background.clear_background_cache()
         self.addCleanup(background.clear_background_cache)
         with TemporaryDirectory() as temp:
@@ -87,26 +97,28 @@ class RenderTests(unittest.TestCase):
             source = root / 'bg7.png'
             image = Image.new('RGB', (96, 155))
             for y in range(155):
-                image.paste((y, y, y), (0, y, 96, y + 1))
+                image.paste((y, 80, 200), (0, y, 96, y + 1))
             image.save(source)
             assets = root / 'images'
             prepare_image(source, assets / 'backgrounds', root / 'images-hd/backgrounds')
-            with patch.object(asset_loader, 'ASSET_DIR', str(assets)):
+            with patch.object(asset_loader, 'ASSET_DIR', str(assets)), \
+                 patch.object(pygame.image, 'load', side_effect=load_browser_image) as load:
                 key = (7, (96, 80), '')
                 reference = background.load_panorama(*key)
                 background.load_panorama.cache_clear()
-                with patch.object(pygame.image, 'load', wraps=pygame.image.load) as load:
-                    steps = background.prepare_web_panorama(*key)
-                    for count in range(1, 4):
-                        next(steps)
-                        self.assertEqual(load.call_count, count)
-                    with self.assertRaises(StopIteration):
-                        next(steps)
-                    prepared = background.load_panorama(*key)
-                    self.assertEqual(load.call_count, 3)
+                load.reset_mock()
+                steps = background.prepare_web_panorama(*key)
+                for count in range(1, 4):
+                    next(steps)
+                    self.assertEqual(load.call_count, count)
+                with self.assertRaises(StopIteration):
+                    next(steps)
+                prepared = background.load_panorama(*key)
+                self.assertEqual(load.call_count, 3)
                 self.assertEqual(prepared.get_size(), reference.get_size())
                 for y in range(reference.get_height()):
-                    self.assertAlmostEqual(prepared.get_at((48, y)).r, reference.get_at((48, y)).r, delta=1)
+                    for actual, expected in zip(prepared.get_at((48, y)), reference.get_at((48, y))):
+                        self.assertAlmostEqual(actual, expected, delta=3)
 
     def test_scroll_reuses_filtered_rows_across_nearby_frames(self):
         from game_core import background

@@ -24,12 +24,17 @@ CDN_URL = f'https://pygame-web.github.io/cdn/{PYGBAG_VERSION}/'
 CDN_RAW_URL = f'https://raw.githubusercontent.com/pygame-web/cdn/{CDN_COMMIT}/'
 PYGBAG_SOURCE_COMMIT = 'df678453b3c9090f1ba659a0a8f740b4437ad8d3'
 PYGBAG_RAW_URL = f'https://raw.githubusercontent.com/pygame-web/pygbag/{PYGBAG_SOURCE_COMMIT}/'
-FONT_URL = 'https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf'
-FONT_LICENSE_URL = 'https://raw.githubusercontent.com/notofonts/noto-cjk/main/Sans/LICENSE'
 WEB_SOURCE = ROOT / 'web'
 GAME_SOURCE = ROOT / 'game_core'
 IMAGE_SOURCE = ROOT / 'assets' / 'images'
 HOME_ART_SOURCE = ROOT / 'assets' / 'home'
+FONT_SOURCE = ROOT / 'assets' / 'fonts'
+FONT_FACES = (
+    ('NotoSansSC-Regular.otf', 'TTgames UI', 400),
+    ('NotoSansSC-Medium.otf', 'TTgames UI', 500),
+    ('SmileySans-Oblique.otf', 'TTgames Title', 400),
+    ('TTgamesNumbers-SemiBold.ttf', 'TTgames Numbers', 600),
+)
 APP_ICON_SOURCE = ROOT / 'assets' / 'icons' / 'app.png'
 CUTSCENE_SOURCES = tuple(ROOT / 'assets' / name for name in ('opening', 'ending'))
 MODE_PACKAGES = GAME_SOURCE / 'modes'
@@ -113,7 +118,8 @@ def _standard_images():
 def source_manifest(target):
     entries = []
     paths = [*_python_files(target), *target.shell_files, Path(__file__), APP_ICON_SOURCE,
-             ROOT / 'requirements.txt', *target.early_scripts, *target.deferred_scripts, *_standard_images()]
+             ROOT / 'requirements.txt', *target.early_scripts, *target.deferred_scripts, *_standard_images(),
+             *sorted(path for path in FONT_SOURCE.iterdir() if path.is_file())]
     if target.offline:
         paths.extend(sorted(HOME_ART_SOURCE.glob('*.png')))
     for source in CUTSCENE_SOURCES:
@@ -192,7 +198,9 @@ def prepare_image(path, target_images, hd_images):
     from PIL import Image
 
     evacuation = path.stem.startswith('evacuation-')
-    background = evacuation or re.fullmatch(r'bg[0-9]+|background|trench-boss-(wide|portrait)|whale-(eye-wide|eye-portrait|swim|mouth(-closed)?|belly)', path.stem)
+    background = evacuation or re.fullmatch(
+        r'bg[0-9]+|background|trench-boss-(wide|portrait)|whale-(eye-wide|eye-portrait|overview|water|swim|mouth(-closed)?|belly)',
+        path.stem)
     atlas = path.stem.startswith('anim_')
     # UI icons are small on both tiers. A single copy also keeps the startup title shared.
     limits = {'enemies': 512, 'players': 512, 'bosses': 1024, 'effects': 768,
@@ -308,21 +316,22 @@ def prepare_sources(target):
     for source in CUTSCENE_SOURCES:
         shutil.copytree(source, staging / 'assets' / source.name)
     font_dir = staging / 'assets' / 'fonts'
-    cached_font_dir = target.resources / 'fonts'
-    download(FONT_URL, cached_font_dir / 'NotoSansCJKsc-Regular.otf', 1_000_000)
-    download(FONT_LICENSE_URL, cached_font_dir / 'OFL.txt', 500)
-    shutil.copytree(cached_font_dir, font_dir, dirs_exist_ok=True)
+    shutil.copytree(FONT_SOURCE, font_dir)
     from fontTools import subset
-    # Include all source characters plus basic Latin used by dynamic HUD numbers.
-    font_sources = (*_python_files(target), *target.early_scripts, *target.deferred_scripts)
+    # The shared menu labels and browser dialogs draw from the same subset.
+    font_sources = (*_python_files(target), *target.early_scripts, *target.deferred_scripts,
+                    *target.shell_files, Path(__file__))
     text = ''.join(path.read_text(encoding='utf-8') for path in font_sources)
+    text += ''.join(chr(code) for code in range(32, 127))
     options = subset.Options()
-    font = subset.load_font(str(font_dir / 'NotoSansCJKsc-Regular.otf'), options)
-    subsetter = subset.Subsetter(options=options)
-    subsetter.populate(text=text + ''.join(chr(code) for code in range(32, 127)))
-    subsetter.subset(font)
-    subset.save_font(font, str(font_dir / 'NotoSansCJKsc-Regular.otf'), options)
-    font.close()
+    for name, family, _ in FONT_FACES:
+        if family == 'TTgames UI':
+            path = str(font_dir / name)
+            with subset.load_font(path, options) as font:
+                subsetter = subset.Subsetter(options=options)
+                subsetter.populate(text=text)
+                subsetter.subset(font)
+                subset.save_font(font, path, options)
     template = target.resources / 'default.tmpl'
     download(CDN_RAW_URL + f'{PYGBAG_VERSION}/default.tmpl', template, 10_000)
     shutil.copy2(template, staging / 'default.tmpl')
@@ -372,6 +381,27 @@ def package_runtime(target):
         '\n        from urllib.parse import urljoin\n'
         f'        os.environ["PYGPI"] = urljoin(str(window.location.href), "{RUNTIME_PATH}/")'),
         encoding='utf-8')
+
+
+def package_browser_fonts(target):
+    directory = target.webroot / 'fonts'
+    directory.mkdir()
+    staged = target.staging / 'assets' / 'fonts'
+    rules, files = [], []
+    for name, family, weight in FONT_FACES:
+        source = staged / name
+        data = source.read_bytes()
+        digest = hashlib.sha256(data).hexdigest()[:16]
+        filename = f'{source.stem}-{digest}{source.suffix}'
+        (directory / filename).write_bytes(data)
+        url = f'fonts/{filename}'
+        files.append(url)
+        rules.append(f'@font-face {{ font-family: "{family}"; font-weight: {weight}; '
+                     f'src: url("{url}"); font-display: swap; }}')
+    for source in sorted(staged.glob('*-OFL.txt')):
+        shutil.copy2(source, directory)
+        files.append(f'fonts/{source.name}')
+    return ('\n'.join(rules) + '\n').encode(), files
 
 
 def finalize_webroot(target, pygbag_output, manifest):
@@ -434,9 +464,12 @@ def finalize_webroot(target, pygbag_output, manifest):
                         '<span class="loading-percent">约 0%</span></div></div>')
 
     html = html.replace('platform.document.body.style.background = "#7f7f7f"', 'pass')
+    font_css, font_files = package_browser_fonts(target)
     shell_names = {}
     for path in (style, shell):
         payload = path.read_bytes()
+        if path == style:
+            payload = font_css + payload
         name = f'{path.stem}-{hashlib.sha256(payload).hexdigest()[:16]}{path.suffix}'
         (webroot / name).write_bytes(payload)
         shell_names[path.suffix] = name
@@ -492,7 +525,7 @@ def finalize_webroot(target, pygbag_output, manifest):
         if path.suffix in ('.wasm', '.data', '.js', '.py'):
             path.with_name(path.name + '.gz').write_bytes(gzip.compress(path.read_bytes(), compresslevel=6, mtime=0))
     precache = [
-        './', 'favicon.png', favicon, touch_icon, *startup_files, *shell_names.values(),
+        './', 'favicon.png', favicon, touch_icon, *startup_files, *shell_names.values(), *font_files,
         *deferred_names, f'ttgames-{digest}.tar.gz',
         f'{RUNTIME_PATH}/{PACKAGE_INDEX}', f'{RUNTIME_PATH}/{PYGAME_WHEEL}',
         *(cdn + name for name in ('pythons.js', 'browserfs.min.js', 'cpythonrc.py', 'empty.ogg',

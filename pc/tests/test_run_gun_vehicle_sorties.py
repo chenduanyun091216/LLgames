@@ -2,8 +2,10 @@ import json
 import unittest
 from types import SimpleNamespace
 
+from game_core.modes.run_gun.sorties import SortieInput
 from game_core.modes.run_gun.vehicle_sorties import (
-    ArmoredLaunch, GantryCrane, HARBOR_EXIT, LIFTS, LOCKS, NETS, ROOFS, YARDS, make,
+    ArmoredLaunch, GantryCrane, HARBOR_EXIT, LAUNCH_MISSILE_RELOAD, LIFTS, LOCKS, NETS, ROOFS,
+    YARDS, make,
 )
 
 
@@ -110,6 +112,32 @@ class VehicleSortiesTest(unittest.TestCase):
             boat.step(SimpleNamespace(dx=1,dy=0,shoot=True,use=True,jump=False))
         self.assertEqual(boat.lock, 0)
         self.assertEqual(boat.bolts, [0,3])
+
+    def test_guided_missile_damages_the_nearby_lock_and_reloads_in_the_room_snapshot(self):
+        boat = ArmoredLaunch()
+        gate, (upper, lower) = LOCKS[0]
+        boat.phase = 'canal'
+        boat.x, boat.y = gate - 180, upper + 35
+        held = SortieInput(jump=True)
+        boat.step(held)
+        self.assertEqual(len(boat.missiles), 1)
+        ready_at = boat.missile_ready_at
+        self.assertEqual(ready_at, boat.clock + LAUNCH_MISSILE_RELOAD)
+
+        resumed = ArmoredLaunch()
+        vars(resumed).update(json.loads(json.dumps(vars(boat))))
+        for _ in range(20):
+            resumed.step(held)
+        self.assertEqual(resumed.bolts, [1, 3])
+        self.assertEqual(resumed.missile_spark[:2], [gate, upper])
+        self.assertEqual(resumed.missile_ready_at, ready_at)
+        self.assertFalse(resumed.missiles)
+
+        # The other lock stays out of the launch lane until the boat moves.
+        resumed.y = lower
+        for _ in range(ready_at - resumed.clock + 20):
+            resumed.step(held)
+        self.assertEqual(resumed.bolts, [1, 1])
 
     def test_snapshot_during_lift_keeps_load_and_collision(self):
         crane = make(1)

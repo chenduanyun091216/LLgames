@@ -1,4 +1,5 @@
 """Factory/temple campaign integration shared by the PC and browser entrypoints."""
+import math
 import os
 import random
 import unittest
@@ -11,10 +12,11 @@ import pygame
 from game_core import config, sounds
 from game_core.entities import Bullet, Enemy
 from game_core.game import BACKGROUND_SCROLL_TICKS, Game, GameState
+from game_core.bosses import whale_scene
 from game_core.bosses.abyss import MechaLizardBoss, AncientWhaleBoss
 from game_core.bosses.leviathan import LeviathanBoss
 from game_core.bosses.orochi import OrochiBoss
-from game_core.bosses.trench import ShieldfishBoss, TrenchBolt, draw_cannon_charge
+from game_core.bosses.trench import ShieldfishBoss, TrenchBolt, draw_whale_cannon
 
 
 class NewCampaignTests(unittest.TestCase):
@@ -45,7 +47,7 @@ class NewCampaignTests(unittest.TestCase):
 
     def trigger_whale_trial(self, whale):
         whale.hp = whale.max_hp * whale.THRESHOLDS[whale.gate] + 1
-        whale.on_minion_defeated(config.game_ticks())
+        whale.on_minion_defeated(config.game_ticks(), 3)
 
     def test_salvage_chest_requires_an_uninterrupted_hold_and_pays_once(self):
         game = self.game()
@@ -219,7 +221,8 @@ class NewCampaignTests(unittest.TestCase):
             for shot, offset in zip(shots, offsets):
                 self.assertAlmostEqual(shot.angle - shots[1].angle, offset)
 
-        for key, delay, count in (('puffer', 650, 5), ('anglerfish', 800, 1)):
+        for key, count in (('puffer', 5), ('anglerfish', 1)):
+            delay = config.CAMPAIGN_SPECIAL_ENEMY_ATTACKS[key]['warning_ms']
             game.enemy_volley_times.clear()
             enemy = Enemy(definitions[key])
             enemy.y, enemy.last_attack_time, enemy.attack_interval = 100, 0, 1000
@@ -279,65 +282,225 @@ class NewCampaignTests(unittest.TestCase):
                 self.assertEqual(whale.hp, whale.max_hp)
         game._kill_enemy(game.spawn_enemy())
         game._spawn_whale_minions(config.game_ticks())
-        escaped, defeated = game.enemies
+        escaped, defeated, boosted = game.enemies
         game._resolve_leak(escaped, config.game_ticks())
         self.assertEqual(whale.hp, whale.max_hp)
         game._kill_enemy(defeated)
         game._kill_enemy(defeated)
-        self.assertAlmostEqual(whale.hp, whale.max_hp * .95)
+        self.assertEqual(whale.hp, whale.max_hp - defeated.max_hp)
+        game.damage_bonus_percent = 20
+        before = whale.hp
+        game._kill_enemy(boosted)
+        self.assertAlmostEqual(before - whale.hp, boosted.max_hp * 1.2)
 
-    def test_whale_cannons_alternate_two_visible_muzzles_per_side(self):
+    def test_whale_enters_first_trial_after_100_hp_of_minions(self):
+        game = self.game()
+        game._start_level(12)
+        config.campaign_time_ms = game.level_title_until
+        game.update()
+        whale = game.boss
+        whale.hp = whale.max_hp = 400
+        for kills in range(1, 21):
+            if not game.enemies:
+                config.campaign_time_ms += config.WHALE_MINIONS['batch_steps_ms'][0]
+                game._spawn_whale_minions(config.game_ticks())
+            enemy = game.enemies[0]
+            enemy.max_hp = 5
+            enemy.y = Enemy.ENTRY_END_Y
+            enemy.hit_by('rifle', 10)
+            self.assertTrue(enemy.is_killed('rifle'))
+            game._kill_enemy(enemy)
+            self.assertEqual(whale.hp, 400 - 5 * kills)
+            self.assertEqual(whale.gate, int(kills == 20))
+            self.assertEqual(whale.phase, 'inhaling' if kills == 20 else 'outside')
+
+    def test_whale_heads_alternate_fire_and_ice_from_one_mouth_per_side(self):
         for size in ((960, 720), (844, 390), (390, 844)):
             with self.subTest(size=size):
                 config.update_mobile_view(size)
                 game = self.game()
                 game._start_level(12)
                 game._trigger_boss()
-                start = config.game_ticks()
-                game._update_boss_actor(start + 4200)
-                self.assertFalse(game.boss_projectiles)
-                game._update_trench_cannons(game.trench_cannon_at - 1)
-                self.assertFalse(game.enemy_projectiles)
-                origins = []
-                for side, element in enumerate(('fire', 'ice')):
-                    canvas = pygame.Surface((config.SCREEN_WIDTH, config.SCREEN_HEIGHT))
-                    now = game.trench_cannon_at
-                    draw_cannon_charge(canvas, now, now, side, whale=True)
-                    config.campaign_time_ms = now
-                    game._update_trench_cannons(now)
-                    shots = game.enemy_projectiles[:]
-                    game.enemy_projectiles.clear()
-                    self.assertEqual(len(shots), 6)
-                    self.assertTrue(all(isinstance(s, TrenchBolt) and s.kind == element for s in shots))
-                    muzzles = {(s.origin_x, s.origin_y) for s in shots}
-                    self.assertEqual(len(muzzles), 2)
-                    self.assertTrue(all((x > config.SCREEN_WIDTH / 2) == bool(side) for x, _ in muzzles))
-                    for x, y in muzzles:
-                        self.assertLess(y, config.SCREEN_HEIGHT / 3)
-                        self.assertNotEqual(canvas.get_at((round(x), round(y)))[:3], (0, 0, 0))
-                    origins.extend(muzzles)
-                self.assertEqual(len(set(origins)), 4)
+                whale = game.finale_whale
+                for phase in ('outside', 'inside'):
+                    with self.subTest(phase=phase):
+                        self.assertEqual(whale.phase, phase)
+                        self.assertEqual(game.trench_cannon_at, whale.phase_at + config.TRENCH_CANNON['opening'])
+                        game._update_trench_cannons(game.trench_cannon_at - 1)
+                        self.assertFalse(game.enemy_projectiles)
+                        for side, (element, skill) in enumerate((('fire', 'whale_ember'), ('ice', 'whale_frost'))):
+                            self.assertEqual(game.trench_cannon_side, side)
+                            canvas = pygame.Surface((config.SCREEN_WIDTH, config.SCREEN_HEIGHT), pygame.SRCALPHA)
+                            now = game.trench_cannon_at
+                            idle = now - config.TRENCH_CANNON['warning'] - 1
+                            draw_whale_cannon(canvas, idle, now, side, game.enemy_projectiles)
+                            self.assertFalse(canvas.get_bounding_rect())
+                            draw_whale_cannon(canvas, now - 100, now, side, game.enemy_projectiles)
+                            warning = canvas.get_bounding_rect()
+                            config.campaign_time_ms = now
+                            game._update_trench_cannons(now)
+                            shots = game.enemy_projectiles[:]
+                            game.enemy_projectiles.clear()
+                            self.assertEqual(len(shots), 6)
+                            self.assertTrue(all(isinstance(s, TrenchBolt) and (s.kind, s.skill) == (element, skill)
+                                                for s in shots))
+                            (x, y), = {(s.origin_x, s.origin_y) for s in shots}
+                            self.assertEqual(x > config.SCREEN_WIDTH / 2, bool(side))
+                            self.assertLess(y, config.SCREEN_HEIGHT * .34)
+                            angles = [abs(shot.angle) for shot in shots]
+                            self.assertTrue(all((shot.angle < 0) == bool(side) for shot in shots))
+                            self.assertEqual(angles, sorted(set(angles)))
+                            self.assertEqual(angles[-1] - angles[0], 35 if size[0] < size[1] else 50)
+                            mouth = (round(x), round(y))
+                            self.assertTrue(warning.collidepoint(mouth))
+                            self.assertLessEqual(warning.width, 51)
+                            canvas.fill((0, 0, 0, 0))
+                            draw_whale_cannon(canvas, now, game.trench_cannon_at, game.trench_cannon_side, shots)
+                            head = canvas.get_bounding_rect()
+                            self.assertTrue(head.collidepoint(mouth))
+                            self.assertGreater(head.width, warning.width)
+                            self.assertTrue(head.left >= canvas.get_width() / 2 if side
+                                            else head.right <= canvas.get_width() / 2)
+                            canvas.fill((0, 0, 0, 0))
+                            draw_whale_cannon(canvas, now + 500, game.trench_cannon_at, game.trench_cannon_side, shots)
+                            self.assertFalse(canvas.get_bounding_rect())
+
+                        if phase == 'outside':
+                            self.trigger_whale_trial(whale)
+                            game.update()
+                            game._update_trench_cannons(game.trench_cannon_at)
+                            self.assertFalse(game.enemy_projectiles)
+                            config.campaign_time_ms = whale.phase_at + 1550
+                            with patch('game_core.bosses.leviathan.random') as draw:
+                                draw.choice.return_value = 1
+                                game.update()
 
     def test_whale_reinforcements_fill_and_replenish_each_difficulty(self):
-        for difficulty, interval, cap in (('easy', 1150, 10), ('medium', 950, 12), ('hard', 800, 14)):
+        for difficulty, interval, cap in (('easy', 1200, 12), ('medium', 1100, 16), ('hard', 1000, 20)):
             with self.subTest(difficulty=difficulty):
                 game = self.game(difficulty=difficulty)
                 game._start_level(12)
                 game._trigger_boss()
+                config.campaign_time_ms += 6400 - interval
                 game.last_spawn_time = config.game_ticks()
-                for batch in range(1, cap // 2 + 2):
+                for batch in range(1, math.ceil(cap / 3) + 2):
                     config.campaign_time_ms += interval
                     game.update()
-                    self.assertEqual(len(game.enemies), min(2 * batch, cap))
+                    self.assertEqual(len(game.enemies), min(3 * batch, cap))
                     if batch == 1:
-                        left, right = game.enemies
-                        self.assertLess(left.x, game.boss.x)
-                        self.assertGreater(right.x, game.boss.x)
-                        self.assertTrue(all(e.whale_summoned and e.y > 0 for e in game.enemies))
+                        self.assertTrue(all(e.whale_summoned and e.y < 0 for e in game.enemies))
                 game._kill_enemy(game.enemies[0])
                 config.campaign_time_ms += interval
                 game.update()
                 self.assertEqual(len(game.enemies), cap)
+
+    def test_whale_appears_after_the_centered_campaign_title(self):
+        game = Game(desktop_controls=True)
+        game._start_game('easy', 12)
+        size = config.SCR.get_size()
+        water = whale_scene.background('outside', size)
+        self.assertIsNotNone(water)
+        self.assertIs(game.scrolling_background(size), water)
+
+        with patch.object(whale_scene, 'draw_motion', wraps=whale_scene.draw_motion) as swim:
+            config.campaign_time_ms = game.level_title_until - 1
+            game.update()
+            self.assertIsNone(game.boss)
+            labels = []
+            with patch.object(game, '_draw_panel', wraps=game._draw_panel) as panel:
+                game.draw(labels)
+            self.assertEqual(pygame.Rect(*panel.call_args.args).center, config.SCR.get_rect().center)
+            self.assertIn('第12关', {row[0] for row in labels})
+            swim.assert_not_called()
+
+            config.campaign_time_ms = game.level_title_until
+            game.update()
+            self.assertIsInstance(game.boss, LeviathanBoss)
+            labels.clear()
+            game.draw(labels)
+            self.assertNotIn('第12关', {row[0] for row in labels})
+            swim.assert_called_once_with(config.SCR, game.boss, blank_layer=False)
+
+    def test_whale_gradually_adds_minions_from_the_top_after_the_intro(self):
+        game = self.game()
+        game._start_level(12)
+        config.campaign_time_ms = game.level_title_until
+        game.update()
+        start = config.game_ticks()
+        steps = ((0, 0), (1799, 0), (1800, 1), (2899, 1), (2900, 2),
+                 (4000, 4), (5100, 6), (6200, 8), (7300, 11))
+        for elapsed, count in steps:
+            with self.subTest(elapsed=elapsed):
+                previous = set(game.enemies)
+                config.campaign_time_ms = start + elapsed
+                game.update()
+                self.assertEqual(len(game.enemies), count)
+                for enemy in set(game.enemies) - previous:
+                    self.assertTrue(enemy.whale_summoned)
+                    self.assertLess(enemy.y, 0)
+
+    def test_whale_summon_descends_at_reduced_speed_and_fires_its_warned_skill(self):
+        from game_core.ocean_skills import OceanSkillShot
+
+        game = self.game()
+        game._start_level(12)
+        game._trigger_boss()
+        game.level_enemy_defs = [e for e in game.level_enemy_defs if e['key'] == 'jellyfish']
+        config.campaign_time_ms += 1800
+        game.update()
+        enemy = game.enemies[0]
+        game.player.x, game.player.y = enemy.x, 316
+        self.assertLess(enemy.y, 0)
+
+        start = config.game_ticks()
+        fastest_step = 0
+        warned_y = None
+        for frame in range(1, 181):
+            previous_y = enemy.y
+            config.campaign_time_ms = start + round(frame * 1000 / config.FPS)
+            game.update()
+            if previous_y >= Enemy.ENTRY_END_Y:
+                fastest_step = max(fastest_step, enemy.y - previous_y)
+            if enemy.special_attack_at:
+                if warned_y is None:
+                    warned_y = enemy.y
+                self.assertEqual(enemy.y, warned_y)
+            if any(isinstance(shot, OceanSkillShot) for shot in game.enemy_projectiles):
+                break
+        else:
+            self.fail('the summoned jellyfish did not fire its skill')
+        self.assertGreater(fastest_step, 1.5)
+        self.assertLess(fastest_step, 1.9)
+        self.assertIsNotNone(warned_y)
+        self.assertLess(config.game_ticks() - start, 2300)
+
+    def test_whale_trial_crab_fights_without_summoning_minions(self):
+        game = self.game()
+        game._start_level(12)
+        config.campaign_time_ms = game.level_title_until
+        game.update()
+        whale = game.finale_whale
+        config.campaign_time_ms += 4000
+        game.update()
+        self.assertEqual(len(game.enemies), 2)
+        whale.hp = whale.max_hp * .75 + 1
+        game._kill_enemy(game.enemies[0])
+        self.assertTrue(whale.swallowing)
+        self.assertEqual(len(game.enemies), 1)
+        game.update()
+        self.assertFalse(game.enemies)
+        config.campaign_time_ms += 1550
+        with patch('game_core.bosses.leviathan.random') as draw:
+            draw.choice.return_value = 2
+            game.update()
+        echo = game.boss
+        self.assertEqual((whale.phase, echo.bdef['key']), ('inside', 'boss_crab'))
+
+        for age in (3000, 5200, 11000):
+            config.campaign_time_ms = echo.fight_start_time + age
+            game.update()
+            self.assertFalse(game.enemies)
+        self.assertTrue(game.boss_projectiles)
 
     def test_rifle_defeats_a_summon_and_triggers_a_nonlethal_swallow(self):
         for desktop, difficulty in ((True, 'easy'), (False, 'medium'), (True, 'hard')):
@@ -456,14 +619,15 @@ class NewCampaignTests(unittest.TestCase):
         game = self.game()
         game._begin_infinite_run(11)
         game.spawn_enemy()
-        enemy, = game.enemies
-        first_y = enemy.y
+        first, partner = game.enemies
+        first_y = first.y
         game.background_scroll_ticks = BACKGROUND_SCROLL_TICKS - 1
         game.update()
         self.assertEqual(game.state, GameState.BOSS_FIGHT)
-        self.assertEqual(game.enemies, [enemy])
+        self.assertEqual(game.enemies, [first, partner])
         game.update()
-        self.assertGreater(enemy.y, first_y)
+        self.assertGreater(first.y, first_y)
+        self.assertGreater(partner.y, first_y)
 
     def test_infinite_rollover_increases_difficulty_in_desktop_and_web_controls(self):
         for desktop in (True, False):
@@ -485,7 +649,7 @@ class NewCampaignTests(unittest.TestCase):
                 wave_interval, enemy_speed = game.spawn_interval, game._enemy_speed_multiplier()
                 game.boss.gate = len(game.boss.THRESHOLDS)
                 game.boss.hp = 1
-                game.boss.on_minion_defeated(config.game_ticks())
+                game.boss.on_minion_defeated(config.game_ticks(), 3)
                 self.assertTrue(game._settle_boss_if_killed())
                 self.assertEqual((game.chapter, game.infinite_background_level, game.state),
                                  (13, 1, GameState.PLAYING))
@@ -537,7 +701,7 @@ class NewCampaignTests(unittest.TestCase):
                 self.assertEqual(final_hp, game._infinite_boss_hp())
                 whale.gate = len(whale.THRESHOLDS)
                 whale.hp = 1
-                whale.on_minion_defeated(config.game_ticks())
+                whale.on_minion_defeated(config.game_ticks(), 3)
                 self.assertTrue(game._settle_boss_if_killed())
                 self.assertEqual((game.chapter, game.infinite_background_level), (25, 1))
                 game.background_scroll_ticks = BACKGROUND_SCROLL_TICKS - 1
@@ -709,9 +873,10 @@ class NewCampaignTests(unittest.TestCase):
         from game_core.bosses import whale_motion as motion
 
         # Hold the camera still and track painted points, independent of scrolling.
-        plate = pygame.Surface((1086, 362))
-        landmarks = ((330, 145), (766, 261), (1000, 190), (1030, 308))
-        for point in landmarks:
+        plate = pygame.Surface((1086, 362), pygame.SRCALPHA)
+        landmarks = ((225, 145), (646, 261), (1000, 150), (1030, 308))
+        pygame.draw.rect(plate, (20, 32, 48), (640, 124, 16, 139))
+        for point in landmarks[:3]:
             pygame.draw.circle(plate, 'white', point, 3)
 
         def track(frame):
@@ -719,21 +884,61 @@ class NewCampaignTests(unittest.TestCase):
                                                (255, 255, 255), (10, 10, 10)).centroid()[1] for x, _ in landmarks]
 
         def positions(elapsed, wake_age=None):
-            frame = plate.copy()
+            frame = pygame.Surface(plate.get_size())
+            pygame.draw.circle(frame, 'white', landmarks[3], 3)
             phases = motion.cycles(elapsed)
-            motion.draw_fins(frame, plate, plate.get_rect(), phases, wake_age)
+            motion.draw_swim(frame, plate, plate.get_rect(), phases, wake_age)
             return track(frame)
 
         lifted, lowered = positions(950), positions(2260)
-        fixed = track(plate)[0::3]
+        reference = plate.convert()
+        pygame.draw.circle(reference, 'white', landmarks[3], 3)
+        fixed = track(reference)[0::3]
         self.assertEqual(lifted[0::3], fixed)
         self.assertEqual(lowered[0::3], fixed)
-        self.assertGreater(lifted[1] - lowered[1], 45)
-        self.assertGreater(lifted[2] - lowered[2], 20)
+        self.assertGreater(lifted[1] - lowered[1], 24)
+        self.assertGreater(lifted[2] - lowered[2], 16)
         for release in motion.WAKE_RELEASES:
             windup, strike = positions(2380, release - 240), positions(2380, release)
-            self.assertGreater(strike[2] - windup[2], 18)
-            self.assertEqual(windup[1], strike[1])
+            self.assertGreater(strike[2] - windup[2], 30)
+            self.assertEqual(windup[0::3], strike[0::3])
+
+    def test_whale_camera_cycles_while_actors_keep_their_world_positions(self):
+        from game_core.bosses import whale_scene
+        from game_core.render import RenderSurface
+
+        game = self.game()
+        game._start_level(12)
+        game._trigger_boss()
+        whale = game.finale_whale
+        start = config.game_ticks()
+        anchor = game.player.x, game.player.y
+        bounds = game.player.rect()
+        size = config.SCREEN_WIDTH, config.SCREEN_HEIGHT
+        config.SCR = RenderSurface(pygame.Surface(size), size, size, (0, 0))
+        near, wide = [], []
+        for elapsed in (0, 2500, 5000, 8600, 10100, 14000, 16000, 21100):
+            config.campaign_time_ms = start + elapsed
+            target = game._combat_surface(anchor, actor=True)
+            self.assertEqual(target.point(anchor), config.SCR.point(anchor))
+            self.assertEqual(game.player.rect(), bounds)
+            self.assertIs(game._combat_surface(anchor), config.SCR)
+            self.assertAlmostEqual(target.scale, whale_scene.actor_scale(whale, config.game_ticks()))
+            if elapsed in (0, 10100, 21100):
+                wide.append(target.scale)
+            elif elapsed in (5000, 16000):
+                near.append(target.scale)
+            else:
+                self.assertGreater(target.scale, .76)
+                self.assertLess(target.scale, 1)
+        self.assertEqual(wide, [.76] * 3)
+        self.assertEqual(near, [1] * 2)
+
+        config.campaign_time_ms = start + 21100
+        self.trigger_whale_trial(whale)
+        self.assertEqual(whale_scene.actor_scale(whale, config.game_ticks()), .76)
+        config.campaign_time_ms += 600
+        self.assertEqual(whale_scene.actor_scale(whale, config.game_ticks()), 1)
 
     def test_whale_turns_before_drawing_the_player_into_the_open_jaws(self):
         from game_core.bosses import whale_motion
@@ -781,12 +986,11 @@ class NewCampaignTests(unittest.TestCase):
         candidates = []
         for gate, level in enumerate((1, 6, 10, 11)):
             with self.subTest(gate=gate, level=level):
-                for _ in range((5, 5, 7, 5)[gate] - 1):
-                    whale.on_minion_defeated(config.game_ticks())
-                self.assertEqual(whale.phase, 'outside')
-                whale.on_minion_defeated(config.game_ticks())
-                whale.on_minion_defeated(config.game_ticks())
                 floor = whale.max_hp * (.75, .50, .25, .01)[gate]
+                for _ in range(math.ceil((whale.hp - floor) / 5) - 1):
+                    whale.on_minion_defeated(config.game_ticks(), 5)
+                self.assertEqual(whale.phase, 'outside')
+                whale.on_minion_defeated(config.game_ticks(), 5)
                 self.assertEqual((whale.phase, whale.gate, whale.hp), ('inhaling', gate + 1, floor))
                 game.update()
                 config.campaign_time_ms += 1600
@@ -808,7 +1012,8 @@ class NewCampaignTests(unittest.TestCase):
                     self.assertEqual(echo.hp, echo.max_hp - 5)
                 self.assertEqual(whale.deadline - config.game_ticks(), 30000)
                 self.assertEqual(whale.phase, 'inside')
-                game._update_trench_cannons(game.trench_cannon_at)
+                self.assertEqual(game.trench_cannon_side, 0)
+                self.assertEqual(game.trench_cannon_at, config.game_ticks() + config.TRENCH_CANNON['opening'])
                 self.assertFalse(game.enemy_projectiles)
                 late = gate in (1, 3)
                 config.campaign_time_ms = whale.deadline + int(late)
@@ -842,9 +1047,10 @@ class NewCampaignTests(unittest.TestCase):
                     self.assertEqual((game.chapter, game.score), (chapter, 0))
         self.assertEqual(candidates, [(1, 2, 3, 4, 5, 6), (2, 3, 4, 5, 6),
                                       (7, 8, 9, 10, 11), (7, 8, 9, 11)])
-        whale.on_minion_defeated(config.game_ticks())
+        for _ in range(math.ceil(whale.hp / 5) - 1):
+            whale.on_minion_defeated(config.game_ticks(), 5)
         self.assertGreater(whale.hp, 0)
-        whale.on_minion_defeated(config.game_ticks())
+        whale.on_minion_defeated(config.game_ticks(), 5)
         game.update()
         if chapter:
             self.assertEqual((game.state, game.chapter, game.score), (GameState.PLAYING, chapter + 1, 100))

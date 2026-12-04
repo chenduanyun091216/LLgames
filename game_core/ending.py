@@ -26,7 +26,7 @@ class Ending(Opening):
             self.close()
             self.started_at = pygame.time.get_ticks() - self.cuts[-1]
 
-    def _draw_details(self, image, index, elapsed):
+    def _draw_details(self, image, index, elapsed, artwork):
         # The five illustrated scenes already include the party.
         pass
 

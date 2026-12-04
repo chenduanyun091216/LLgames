@@ -6,8 +6,9 @@ import math
 import random
 from functools import lru_cache
 import pygame
-from .render import Draw, RenderSurface, blit_effect, effect_layer, scale_rect, scaled_surface
+from .render import Draw, RenderSurface, blit_effect, effect_layer, scale_rect, scaled_surface, trim_transparent
 from . import config
+from .minion_warning_art import draw_bubble, draw_minion_burst, draw_minion_ring, draw_minion_wake
 from .visuals import blit_label, draw_electric_arc, draw_glow, draw_missile_trail
 from .bosses.skills import BOSS_COLORS, DRAGON_FIREBALL_IMAGE, SIGNATURES, draw_bubble_crab
 from .asset_loader import image_asset, image_asset_supersampled, scale_surface_cached
@@ -93,11 +94,13 @@ class Player:
         self.fire_shield_until = 0
         self.fire_shield_hits = 0
         self.radiation_field_until = 0
+        self.radiation_field_damage_multiplier = 1
         self.gift_speed_until = 0
         self.rage_until = 0
         self.fire_speed_layers = {}
         self.snow_slow_until = 0
         self.niu_freeze_until = 0
+        self.clear_ocean_effects()
         self.geyser_lift_until = 0
         self.geyser_lift_y = 0
         self.niu_slow_until = 0
@@ -156,6 +159,15 @@ class Player:
             left, right = max(left, radius), max(right, radius)
         return max(40, config.GAME_AREA_LEFT + left), min(config.SCREEN_WIDTH - 40, config.GAME_AREA_RIGHT - right)
 
+    def clear_ocean_effects(self):
+        self.ocean_grip = None
+        self.ocean_grip_until = self.ocean_blind_until = self.ocean_grace_until = 0
+        self.ocean_push = None
+
+    def ocean_move_locked(self, now):
+        return (getattr(self, 'ocean_push', None) is not None
+                or now < getattr(self, 'ocean_grip_until', 0))
+
     def move(self, dx, dy=0, *, visual_scale=config.ACTOR_BASE_SCALE, horizontal_scale=None):
         previous = (self.x, self.y)
         min_x, max_x = self.horizontal_limits(horizontal_scale)
@@ -193,7 +205,8 @@ class Player:
     def _temporary_fire_bonus(self, now):
         bonuses = []
         for timer, bonus in (('water_boost_until', 0.20 if self.campaign else 0.50),
-                             ('gift_speed_until', 0.50)):
+                             ('gift_speed_until', 0.50),
+                             ('swift_field_until', config.CHARACTER_FIELDS['water']['fire_speed_bonus'])):
             if now < getattr(self, timer):
                 bonuses.append(bonus)
                 bonuses.extend(bonus for end in self.fire_speed_layers.get(timer, ()) if now < end)
@@ -223,7 +236,7 @@ class Player:
         return now - self.last_shot_time >= delay
 
     def damage_multiplier(self, now):
-        return config.CHARACTER_FIELDS['radiation']['damage'] if now < self.radiation_field_until else 1
+        return self.radiation_field_damage_multiplier if now < self.radiation_field_until else 1
 
     def block_with_fire_shield(self, amount, now):
         if amount <= 0 or now >= self.fire_shield_until or self.fire_shield_hits <= 0:
@@ -287,6 +300,13 @@ class Player:
                         accent, 245 if boosted else 140,
                         source=sprite or asset, logical_size=(bsw, bsh),
                         breathing_size=(sw * size_scale, sh * size_scale))
+        if (downed_age is None and getattr(self, 'ocean_grip', None) == 'bubble'
+                and now < self.ocean_grip_until):
+            visible, dx, dy = trim_transparent(image)
+            half_width = max(-dx, dx + visible.get_width()) * bsw / image.get_width()
+            half_height = max(-dy, dy + visible.get_height()) * bsh / image.get_height()
+            radius = math.ceil(math.hypot(half_width, half_height)) + 7
+            draw_bubble(surf, (self.x, y), radius, config.OCEAN_WAVE_SKILLS['goldfish']['color'], 230)
 
 
 @lru_cache(maxsize=4)
@@ -352,9 +372,16 @@ class Enemy:
         self.slow_mult = 1.0
         self.haste_pending = False
         self.haste_until = 0
+        self.ocean_opening_at = 0
         self.special_attack_at = 0
         self.special_aim = 0
-        self.rush_target = None
+        self.special_target = None
+        self.ocean_burst_at = self.ocean_burst_left = 0
+        self.ocean_dash = self.ocean_dash_target = None
+        self.ocean_action_until = self.ocean_guard_until = 0
+        self.trench_partner = None
+        self.trench_guard_until = 0
+        self.trench_comb_group = None
         self.infected = False
         self.infected_weapon = 'pistol'
         self.infected_owner = None
@@ -408,7 +435,7 @@ class Enemy:
     def rect(self):
         return pygame.Rect(int(self.x - self.w // 2), int(self.y), self.w, self.h)
 
-    def update(self, target=None, *, speed_multiplier=1.0, field_frozen=False):
+    def update(self, target=None, *, speed_multiplier=1.0, field_frozen=False, burn_damage_mult=1.0):
         now = config.game_ticks()
         if self.frozen:
             if now >= self.frozen_until:
@@ -423,7 +450,8 @@ class Enemy:
                 multiplier = self.burn_owner.damage_multiplier(now) if self.burn_owner else 1
                 if field_frozen:
                     multiplier *= config.CHARACTER_FIELDS['ice']['damage']
-                self.burn_hits += (0.5 if self.y < self.ENTRY_END_Y else 1) * multiplier
+                self.burn_hits += ((0.5 if self.y < self.ENTRY_END_Y else 1) * multiplier * burn_damage_mult
+                                   * self._incoming_damage_multiplier(now))
                 self._clamp_factory_health()
                 self.last_burn_tick = now
         if field_frozen:
@@ -440,6 +468,9 @@ class Enemy:
             self.x += dx * step
             self.y += dy * step
         elif self.factory_kind == 'mini_boss':
+            if self.y < self.ENTRY_END_Y:
+                self.y = min(self.ENTRY_END_Y, self.y + max(2.8, self.speed * 2) * move_mult)
+                return
             left = config.GAME_AREA_LEFT + self.w / 2
             right = config.GAME_AREA_RIGHT - self.w / 2
             self.x += self.factory_patrol_direction * self.speed * move_mult
@@ -471,7 +502,8 @@ class Enemy:
         elif target is not None:
             left = config.GAME_AREA_LEFT + self.w / 2
             right = config.GAME_AREA_RIGHT - self.w / 2
-            gap = self.w + 8
+            gap = (max(self.w, self.chase_partner.w) * 1.42 + 12
+                   if self.chase_partner else self.w)
             center = max(left + gap / 2, min(right - gap / 2, target.x))
             target_x = center + self.chase_side * gap / 2 if self.chase_partner else target.x
             dx, dy = target_x - self.x, target.rect().centery - (self.y + self.h / 2)
@@ -485,7 +517,25 @@ class Enemy:
             self.y += dy * step
 
     def movement_speed(self, now):
+        if self.trench_shielded(now):
+            return self.speed * .7
         return self.speed * (config.CAMPAIGN_ENEMY_HASTE['speed'] if now < self.haste_until else 1)
+
+    def trench_shielded(self, now):
+        return getattr(self, 'trench_partner', None) is not None and now < self.trench_guard_until
+
+    def contact_rect(self, now):
+        if self.temple_kind == 'rift':
+            return None
+        if self.edef['key'] in config.ELITE_MINION_SKILLS:
+            if self.ocean_dash or now < self.ocean_action_until:
+                return None
+        return self.rect()
+
+    def _incoming_damage_multiplier(self, now):
+        if self.trench_shielded(now):
+            return 0
+        return .5 if now < self.ocean_guard_until else 1
 
     def hit_by(self, weapon_name, amount=1.0):
         if self.y + self.h <= 0:
@@ -493,6 +543,9 @@ class Enemy:
         if self.y < self.ENTRY_END_Y:
             amount *= 0.5
         now = config.game_ticks()
+        amount *= self._incoming_damage_multiplier(now)
+        if not amount:
+            return
         if self.frozen and now < self.frozen_until:
             amount *= 2.0 if self.max_hp is None else 1.25
         if self.max_hp is None:
@@ -574,9 +627,16 @@ class Enemy:
         if self.is_zongzong:
             if random.random() > 0.42:
                 return []
-            return [BossProjectile(self.x, self.y + self.h - 10, a, 3.0,
-                                   homing=True, damage=1, bomb=True)
-                    for a in (-22, 0, 22)]
+            spacing = 43
+            center = max(config.GAME_AREA_LEFT + spacing + 16,
+                         min(config.GAME_AREA_RIGHT - spacing - 16, self.x))
+            bombs = []
+            for lane in (-1, 0, 1):
+                bomb = BossProjectile(center + lane * spacing, self.y + self.h - 10, lane * 24, 3.0,
+                                      homing=True, damage=1, bomb=True)
+                bomb.minion_bomb_lane = lane * spacing
+                bombs.append(bomb)
+            return bombs
         if fan_angles is not None:
             aim = math.degrees(math.atan2(target_x - self.x, config.GAME_AREA_BOTTOM - self.y))
             return [BossProjectile(self.x, self.y + self.h - 8, aim + offset, 3.2)
@@ -693,9 +753,16 @@ class Enemy:
             bsw, bsh = (max(1, round(value * scale)) for value in (sw, sh))
             action = None
             asset = self.sprite_asset
-            if trench:
-                delay = config.TRENCH_ATTACKS[self.edef['key']][0]
-                casting = 0 <= now - self.last_attack_time < delay and self.y >= self.ENTRY_END_Y
+            key = self.edef['key']
+            dash = getattr(self, 'ocean_dash', None)
+            recent_action = now < getattr(self, 'ocean_action_until', 0)
+            if key == 'ancient_nautilus' and (dash or self.special_attack_at):
+                asset = 'effects/ocean/ancient_nautilus_tucked.png'
+                action = image_asset(asset)
+            elif trench:
+                delay = config.TRENCH_ATTACKS[key][0]
+                casting = ((self.special_attack_at or recent_action or 0 <= now - self.last_attack_time < delay)
+                           and self.y >= self.ENTRY_END_Y)
                 key = f'enemy_{self.edef["key"]}'
                 index = 0 if self.frozen else age // (68 if casting else 115) % 6
                 action = animation.frame(key, index)
@@ -704,11 +771,19 @@ class Enemy:
                 if casting and not self.frozen:
                     draw_glow(surf, (self.x, self.y + self.h * .72), max(5, self.w // 3), (246, 192, 96), 86)
             elif (self.edef['key'] in config.ENEMY_ACTION_KEYS and not self.frozen
-                  and (self.special_attack_at or age % 3600 >= 3100)):
+                  and (self.special_attack_at or dash or recent_action or age % 3600 >= 3100)):
                 action_asset = f'animations/enemies/enemy_{self.edef["key"]}_action.png'
                 action = image_asset(action_asset)
                 if action is not None:
                     asset = action_asset
+            if dash:
+                sx, sy, tx, ty, _, _ = dash
+                direction = pygame.Vector2(tx - sx, ty - sy)
+                length = max(1, direction.length())
+                distance = min(self.w * 1.48, math.hypot(self.x - sx, self.y - sy))
+                center = pygame.Vector2(self.rect().center)
+                color = config.REGIONAL_MINION_SKILLS[key]['color']
+                draw_minion_wake(surf, center - direction * (distance / length), center, color, self.w * .23)
             projected = isinstance(surf, RenderSurface)
             source = (action or image_asset(self.sprite_asset)) if projected else None
             if projected and not surf.desktop_ui and source is None:
@@ -732,13 +807,27 @@ class Enemy:
                       (x + tip, y - 7), (x + 4, y), (x + 2, y + 2)))
         self._draw_ice_status(surf, now)
         if now < self.haste_until:
-            for dx in (-.24, 0, .24):
-                x, y = self.x + self.w * dx, self.y + self.h * (.10 if dx else 0)
-                _line(surf, (107, 242, 255, 200), (x, y - self.h * .40), (x, y), 2)
-        if self.special_attack_at:
-            from .ocean_skills import draw_ocean_warning
-            skill = config.CAMPAIGN_SPECIAL_ENEMY_ATTACKS[self.edef['key']]
-            draw_ocean_warning(surf if warning_surface is None else warning_surface, self, skill, now)
+            draw_minion_wake(surf, (self.x, self.y - self.h * .48), (self.x, self.y + self.h * .10),
+                             (107, 242, 255), self.w * .20)
+        if self.special_attack_at or now < getattr(self, 'ocean_action_until', 0):
+            from .ocean_skills import draw_ocean_release, draw_ocean_warning
+            key = self.edef['key']
+            skill = config.CAMPAIGN_SPECIAL_ENEMY_ATTACKS.get(key) or config.REGIONAL_MINION_SKILLS.get(key)
+            if skill:
+                cue_surface = surf if warning_surface is None else warning_surface
+                if self.special_attack_at:
+                    draw_ocean_warning(cue_surface, self, skill, now)
+                else:
+                    draw_ocean_release(cue_surface, self, skill, now)
+        shielded = self.trench_shielded(now)
+        guard_until = getattr(self, 'ocean_guard_until', 0)
+        if now < guard_until or shielded:
+            tint = (112, 237, 242) if shielded else (139, 255, 187)
+            radius = round(max(self.w, self.h) * .65 * visual_scale)
+            center = self.rect().center
+            remaining = (self.trench_guard_until if shielded else guard_until) - now
+            opacity = 205 + round(40 * math.sin(now / 44)) if remaining < 450 else 225
+            draw_minion_ring(surf, center, radius, 4, tint, now / 210, opacity, electric=shielded)
         if now < self.slowed_until and now >= self.snowflake_until and not self.frozen:
             _circle(surf, (120, 210, 255, 100), (int(self.x), int(self.y + self.h // 2)),
                     max(round(14 * self.size_scale), self.w // 3), max(1, round(2 * self.size_scale)))
@@ -1199,6 +1288,11 @@ class Explosion:
 
     def draw(self, surf):
         t = self.age / self.life
+        if self.element in ('minion_bomb', 'pearl'):
+            radius = self.shockwave_radius if self.element == 'minion_bomb' else 33
+            draw_minion_burst(surf, (self.x, self.y), radius, self.color, t,
+                              sparks=4 if self.element == 'pearl' else 10)
+            return
         alpha = max(0, int(210 * (1 - t)))
         if self.heavy:
             shockwave_radius = getattr(self, 'shockwave_radius', None)
@@ -2097,6 +2191,10 @@ class BossProjectile:
             self.x += math.sin(rad) * self.speed
             self.y += math.cos(rad) * self.speed
         elif self.bomb and target_x is not None and target_y is not None:
+            if hasattr(self, 'minion_bomb_lane'):
+                margin = 43 + self.r
+                target_x = max(config.GAME_AREA_LEFT + margin,
+                               min(config.GAME_AREA_RIGHT - margin, target_x)) + self.minion_bomb_lane
             dx = target_x - self.x
             dy = target_y - self.y
             dist = max(1, math.hypot(dx, dy))
@@ -2141,7 +2239,10 @@ class BossProjectile:
             Draw.arc(surf, (*self.tint, 150), bounds, phase, phase + math.pi * 1.15, 2)
         if self.bomb:
             now = config.game_ticks()
-            _circle(surf, (255, 210, 80, 55), (int(self.x), int(self.y)), self.r + 10, 2)
+            if hasattr(self, 'minion_bomb_lane'):
+                draw_minion_ring(surf, (self.x, self.y), self.r + 6, 3, (255, 158, 86), now / 140, 173)
+            else:
+                _circle(surf, (255, 210, 80, 55), (int(self.x), int(self.y)), self.r + 10, 2)
             _circle(surf, (22, 20, 28, 235), (int(self.x), int(self.y)), self.r)
             _circle(surf, (70, 68, 82, 235), (int(self.x - 5), int(self.y - 6)), max(4, self.r // 3))
             _line(surf, (35, 30, 25), (self.x + 7, self.y - 12), (self.x + 18, self.y - 23), 3)

@@ -10,7 +10,7 @@ from ... import config
 from ...asset_loader import cover_image_asset, image_variant
 from ...menu_dialogs import _caption, _heading, _stats, action_pair, centered_panel, results_panel
 from ...menu_style import BRASS, DANGER, DANGER_EDGE, EDGE, GOLD, INK, MUTED, PAPER
-from ...menu_ui import _button, _panel, _shade_menu_scene, _text
+from ...menu_ui import _button, _hold_button, _panel, _shade_menu_scene, _text
 from ...render import Draw, RenderSurface
 from . import BACKDROPS, FISHER_NAME, TITLE
 from .stage import BRIEFINGS, STAGES
@@ -89,7 +89,7 @@ def draw_entry(game, title, options, selected, panel, rows):
     else:
         title_area = pygame.Rect(x, y, panel.w - 40, 42)
         caption = title_area.move(0, 38)
-    _text(game, title, title_area, font=game.font_med, color=GOLD)
+    _text(game, title, title_area, font=game.font_heading, color=GOLD)
     _text(game, f'从{STAGES[0][0]}到{STAGES[-1][0]}，共 {len(STAGES)} 幕。', caption,
           font=game.font_tiny, color=MUTED)
     if wide:
@@ -147,7 +147,7 @@ def draw_picker(game, actor):
     game._draw_scrim(157)
     _button(game, back, '返回', hint='Esc', style='ghost', font=game.font_tiny)
     title = pygame.Rect(back.right + 14, back.y, min(128, footer.right - back.right - 14), back.h)
-    _text(game, '撤离路线', title, font=game.font_med, color=GOLD)
+    _text(game, '撤离路线', title, font=game.font_heading, color=GOLD)
     if not game.mobile_web:
         hint = pygame.Rect(title.right + 6, back.y, footer.right - title.right - 6, back.h)
         _text(game, '↑ ↓ ← → / WASD', hint, font=game.font_tiny, color=MUTED)
@@ -164,7 +164,7 @@ def draw_picker(game, actor):
             Draw.rect(screen, GOLD, number, border_radius=4)
         else:
             _panel(game, number, fill=PAPER, radius=4)
-        _text(game, f'{index + 1:02}', number, font=game.font_tiny,
+        _text(game, f'{index + 1:02}', number, font=game.font_countdown,
               color=PAPER if active else GOLD, align='center')
         label_x = number.right + 6 if compact else card.x + 8
         label = pygame.Rect(label_x, card.centery - 11 if compact else card.bottom - 28,
@@ -177,7 +177,7 @@ def draw_picker(game, actor):
     info.h = min(info.h, 195)
     info.bottom = detail.bottom - 9
     heading = pygame.Rect(info.x, info.y, info.w, min(38, info.h // 4))
-    _text(game, f'第 {selected + 1} 幕 · {STAGES[selected][0]}', heading, font=game.font_med, color=GOLD)
+    _text(game, f'第 {selected + 1} 幕 · {STAGES[selected][0]}', heading, font=game.font_heading, color=GOLD)
     line_y = heading.bottom + 2
     Draw.line(screen, EDGE, (info.x, line_y), (info.right, line_y))
     supply = CREW_SUPPLIES[selected]
@@ -204,7 +204,7 @@ def draw_picker(game, actor):
 
 def overlay_layout(state):
     panel = centered_panel(430, 177) if state == 'departed' else results_panel()
-    left, right = action_pair(panel)
+    left, right = action_pair(panel, hold=state == 'departed')
     return panel, left, right
 
 
@@ -215,7 +215,7 @@ def draw_overlay(game, actor, state, *, online=False):
         _panel(game, panel, fill=PAPER, edge=DANGER_EDGE, radius=14)
         _heading(game, '队友已离开', panel, color=DANGER)
         _caption(game, panel, '可以独自完成这次撤离。')
-        _button(game, left, '退出本局', style='danger', hint='N')
+        _hold_button(game, left, '退出本局')
         _button(game, right, '单人继续', primary=True, hint='Enter')
         return
 

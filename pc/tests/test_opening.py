@@ -52,13 +52,24 @@ class OpeningTests(unittest.TestCase):
         game._start_selected_campaign()
         self.assertEqual((game.state, game.current_level), (GameState.PLAYING, 2))
 
-    def test_viewport_keeps_sixteen_by_nine_centered_on_wide_and_tall_screens(self):
-        for size, expected in (((1920, 1080), (0, 0, 1920, 1080)),
-                               ((1920, 720), (320, 0, 1280, 720)),
-                               ((960, 720), (0, 90, 960, 540)),
-                               ((720, 1280), (0, 438, 720, 405))):
-            with self.subTest(size=size):
-                self.assertEqual(opening_viewport(size), pygame.Rect(expected))
+    def test_opening_fills_wide_and_tall_viewports_at_the_artwork_aspect_ratio(self):
+        opening = Opening()
+        self.addCleanup(opening.close)
+        cases = (((1920, 1080), (0, 0, 1920, 1080)),
+                 ((1920, 720), (0, -180, 1920, 1080)),
+                 ((960, 720), (-160, 0, 1280, 720)),
+                 ((720, 1280), (-778, 0, 2276, 1280)),
+                 ((401, 239), (-12, 0, 425, 239)))
+        with patch.object(opening, 'elapsed', return_value=FADE_MS):
+            for size, expected in cases:
+                with self.subTest(size=size):
+                    target = pygame.Surface(size)
+                    opening.draw(target)
+                    width, height = size
+                    for x in (0, width - 1):
+                        for y in (0, height - 1):
+                            self.assertNotEqual(target.get_at((x, y))[:3], (0, 0, 0))
+                    self.assertEqual(opening_viewport(size), pygame.Rect(expected))
 
     def test_first_scene_fades_in_from_black(self):
         opening = Opening()

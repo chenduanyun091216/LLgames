@@ -5,6 +5,7 @@ import pygame
 
 from game_core.modes.run_gun.game import RunGun
 from game_core.modes.run_gun.hostile_fire import Round
+from game_core.modes.run_gun.pose import CLIMB_POSES, armed_pose
 from game_core.modes.run_gun.stage import STAGES
 
 
@@ -15,9 +16,14 @@ class TerrainCrossingsTests(unittest.TestCase):
         game.support = None
         game.safe_until = 1000
         game.keys = {pygame.K_w, pygame.K_j}
+        poses = set()
         for _ in range(20):
             game.step()
+            self.assertTrue(game.climbing)
+            poses.add(armed_pose(game.tick, False, False, False, climb_y=game.y))
+        self.assertEqual(poses, set(CLIMB_POSES))
         midway = game.y
+        held_pose = armed_pose(game.tick, False, False, False, climb_y=midway)
         self.assertAlmostEqual(midway, 418)
         self.assertTrue(any(event[2] == 'shoot_pistol' for event in game.encounter.events))
         for keys in ({pygame.K_j}, {pygame.K_LCTRL, pygame.K_d, pygame.K_w, pygame.K_j}):
@@ -25,6 +31,7 @@ class TerrainCrossingsTests(unittest.TestCase):
             for _ in range(10):
                 game.step()
             self.assertEqual((game.x, game.y), (728, midway))
+            self.assertEqual(armed_pose(game.tick, False, False, False, climb_y=game.y), held_pose)
         game.keys = {pygame.K_w, pygame.K_j}
         for _ in range(30):
             game.step()

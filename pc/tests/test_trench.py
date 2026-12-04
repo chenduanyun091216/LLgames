@@ -50,9 +50,10 @@ class TrenchTests(unittest.TestCase):
         for _ in range(12):
             game.spawn_enemy()
         names = [enemy.edef['key'] for enemy in game.enemies]
-        self.assertEqual(len(names), 12)
+        self.assertEqual(len(names), 13)
+        self.assertEqual(names.count('trench_hermit'), 2)
         self.assertEqual(set(names), set(config.TRENCH_ENEMY_KEYS))
-        for name in names:
+        for name in set(names):
             with self.subTest(enemy=name):
                 frames = [animation.frame('enemy_' + name, i) for i in range(6)]
                 self.assertTrue(all(max(frame.get_bounding_rect(min_alpha=100).size) >= 384 for frame in frames))

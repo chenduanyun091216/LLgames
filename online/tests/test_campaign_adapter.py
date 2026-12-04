@@ -103,7 +103,7 @@ class CampaignAdapterTests(unittest.TestCase):
         game = self.boss_game(24, mode='infinite')
         whale = game.boss
         whale.hp = whale.max_hp * .76
-        whale.on_minion_defeated(config.game_ticks())
+        whale.on_minion_defeated(config.game_ticks(), 5)
         with patch('game_core.bosses.leviathan.random') as draw:
             draw.choice.return_value = 6
             for _ in range(96):
@@ -480,7 +480,7 @@ class CampaignAdapterTests(unittest.TestCase):
                 third.x, third.y = c
                 game.step()
                 self.assertEqual((event['collected'], event['result']), (3, 'pearls'))
-                deadline = config.game_ticks() + 4000
+                deadline = config.game_ticks() + 10000
                 game.step()
                 self.assertEqual(game.gold, gold)
                 self.assertEqual(departed.gift_speed_until, 0)

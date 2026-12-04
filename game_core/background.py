@@ -92,7 +92,8 @@ def prepare_web_panorama(level, size, variant):
     shade = pygame.Surface((size[0], math.ceil(band_height * dest_height / height) + 1), pygame.SRCALPHA)
     shade.fill((20, 39, 48, 76))
     for top in range(0, height, band_height):
-        band = pygame.image.load(str(directory / f'{top}.jpg')).convert()
+        # smoothscale writes channels in source order, so both surfaces must use the same masks.
+        band = pygame.image.load(str(directory / f'{top}.jpg')).convert(panorama)
         source = band.subsurface(((width - crop_width) // 2, 0, crop_width, band.get_height()))
         y = round(top * dest_height / height)
         h = round((top + band.get_height()) * dest_height / height) - y

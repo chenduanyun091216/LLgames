@@ -23,7 +23,7 @@ class RunGunRoom:
     def start_stage(self, stage):
         self.stage = stage
         previous = self._actors_by_slot
-        self.actors = [RunGun(stage, player=previous[slot].player if slot in previous else None)
+        self.actors = [RunGun(stage, player=previous[slot].player if slot in previous else None, auto_fire=False)
                        for slot in self.player_slots]
         self._actors_by_slot = dict(zip(self.player_slots, self.actors))
         for slot, actor in self._actors_by_slot.items():
@@ -96,7 +96,7 @@ class RunGunRoom:
         previous = self._actors_by_slot.get(slot)
         teammate = max((actor for actor in self.party if actor is not previous),
                        key=lambda actor: (actor.state == 'playing', actor.marker_index, actor.x), default=None)
-        actor = RunGun(self.stage, player=previous.player if previous is not None else None)
+        actor = RunGun(self.stage, player=previous.player if previous is not None else None, auto_fire=False)
         actor.slot = slot
         if previous is not None:
             actor.support_ammo = previous.support_ammo
@@ -191,7 +191,7 @@ class RunGunRoom:
         players=[dict(slot=slot,x=a.x,y=a.y,hp=a.hp,alive=a.state=='playing',
                       character=a.player.character,weapon=a.player.current_weapon,moving=abs(a.vx)>5,
                       cooldowns=a.cast_ready,aim=getattr(a,"aim",None),skill=a.player.animation_skill,cast=a.player.animation_skill_at,shot=a.player.last_shot_time,
-                      facing=a.facing,crouching=getattr(a,'crouching',False),grounded=a.grounded,
+                      facing=a.facing,crouching=getattr(a,'crouching',False),grounded=a.grounded,climbing=a.climbing,
                       boost=a.player.water_boost_until, guard=a.safe_until, rescue=self.rescue[slot], marker=a.marker_index,
                       support_ammo=a.support_ammo,
                       shield=(a.player.fire_shield_until, a.player.fire_shield_hits),

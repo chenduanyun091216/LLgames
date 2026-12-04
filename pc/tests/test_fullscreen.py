@@ -161,7 +161,7 @@ class FullscreenTests(unittest.IsolatedAsyncioTestCase):
         opacity = PropertyMock(side_effect=order.opacity)
         def make_game(**kwargs):
             game = Game(**kwargs)
-            game.handle_events = lambda events: not events
+            game.handle_events = lambda events, **_: not events
             game.update = Mock()
             game.draw = order.draw
             return game
@@ -203,7 +203,7 @@ class FullscreenTests(unittest.IsolatedAsyncioTestCase):
                 def events():
                     return batches.pop(0)
 
-                def record(events):
+                def record(events, **_):
                     received.extend(events)
                     frames.append(pygame.display.get_surface().get_size())
                     return not any(event.type == pygame.QUIT for event in events)
@@ -222,7 +222,7 @@ class FullscreenTests(unittest.IsolatedAsyncioTestCase):
                     ui_state = (False, False)
                     def __init__(self, transport): pass
                     def home(self): pass
-                    def frame(self, game, events, *args): return record(events)
+                    def frame(self, game, events, *args, **kwargs): return record(events, **kwargs)
 
                 try:
                     with patch('pygame._sdl2.Window', Mock(from_display_module=Mock(return_value=native))), \

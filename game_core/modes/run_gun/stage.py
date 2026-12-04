@@ -1,5 +1,7 @@
 """Campaign routes, their sectors and the population of each battlefield."""
 
+from .sorties import STATIONS
+
 
 STAGES = (
     ('港口货轮', 27800, (2320, 4680, 7100, 9900, 12480, 15250, 17200, 19700, 22200, 24700, 26700)),
@@ -188,6 +190,40 @@ FORMATIONS = {
     'caisson': ('sentry', 'turret', 'prism', 'bulwark', 'sapper', 'skimmer'),
 }
 
+# Fill the gaps between the existing formations. The first three stages have
+# hand-placed patrols around the early pickups and the rig's rail-cart route.
+INTRO_PATROLS = (
+    (('stinger', 1840), ('rusher', 2390), ('spitter', 3910), ('rusher', 5180)),
+    (('rusher', 1480), ('stinger', 1920), ('spitter', 4400), ('rusher', 6290)),
+    (('stinger', 1880), ('rusher', 2390), ('spitter', 3860), ('spitter', 6180)),
+)
+PATROL_FORMATIONS = (
+    ('rusher', 'stinger', 'spitter'),
+    ('spitter', 'rusher', 'stinger'),
+    ('stinger', 'spitter', 'rusher'),
+    ('rusher', 'spitter', 'stinger'),
+    ('stinger', 'rusher', 'spitter'),
+    ('rusher', 'spitter', 'stinger'),
+    ('stinger', 'rusher', 'spitter'),
+    ('spitter', 'rusher', 'stinger'),
+    ('stinger', 'spitter', 'rusher'),
+    ('rusher', 'stinger', 'spitter'),
+)
+
+
+def patrols(stage, cutoff):
+    route = CHAPTERS[stage]
+    station = STATIONS[stage]
+    group = PATROL_FORMATIONS[stage]
+    if stage < len(INTRO_PATROLS):
+        yield from INTRO_PATROLS[stage]
+    for i, (start, _, _) in enumerate(route):
+        stop = route[i + 1][0] if i + 1 < len(route) else STAGES[stage][1] - 1750
+        for j, position in enumerate((.19, .49, .81)):
+            x = round(start + (stop - start) * position)
+            if x > max(cutoff, 980) and not (station.x - 180 <= x <= station.exit_x + 100):
+                yield group[(i + j) % len(group)], x
+
 
 def populate(stage):
     route = CHAPTERS[stage]
@@ -213,10 +249,10 @@ def populate(stage):
             elif theme in ('reef', 'basin', 'culvert', 'grotto', 'sanctum', 'caisson'):
                 hazards.append(('surge', x + 170))
             tanks.append((x + 50, None))
-    return tuple(enemies), tuple(crabs), tuple(tanks), tuple(hazards)
+    return tuple(enemies), tuple(crabs), tuple(tanks), tuple(hazards), tuple(patrols(stage, cutoff))
 
 
-ENEMIES, CRABS, CANISTERS, HAZARDS = zip(*(populate(i) for i in range(len(STAGES))))
+ENEMIES, CRABS, CANISTERS, HAZARDS, PATROLS = zip(*(populate(i) for i in range(len(STAGES))))
 
 
 def stage_layout(stage, length):

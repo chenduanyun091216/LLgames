@@ -32,10 +32,10 @@ ACTORS = (
 
 
 def opening_viewport(size):
-    """Take the largest centered 16:9 rectangle inside the device viewport."""
+    """Center the 16:9 artwork so it covers the entire viewport."""
     width, height = size
-    unit = min(width // 16, height // 9)
-    rect = pygame.Rect(0, 0, unit * 16, unit * 9)
+    scale = max(width / 16, height / 9)
+    rect = pygame.Rect(0, 0, round(16 * scale), round(9 * scale))
     rect.center = (width // 2, height // 2)
     return rect
 
@@ -99,11 +99,11 @@ class Opening:
         self.scenes.move_to_end(index)
         return self.scenes[index]
 
-    def _draw_actors(self, image, index, elapsed):
-        width, height = image.get_size()
-        if self.sprite_size != (width, height):
+    def _draw_actors(self, image, index, elapsed, artwork):
+        width, height = artwork.size
+        if self.sprite_size != artwork.size:
             self.sprites.clear()
-            self.sprite_size = (width, height)
+            self.sprite_size = artwork.size
         for order, (character, x, y, scale) in enumerate(ACTORS[index]):
             motion = 'run' if index == 5 else 'idle'
             pose = 0 if index < 3 else (elapsed // 360 + order) % 4
@@ -124,25 +124,25 @@ class Opening:
             sprite = self.sprites[key]
             drift = min(.026, elapsed * .000004) if index == 5 or index == 3 and order == 0 else 0
             bob = sin(elapsed / 820 + order) * .003 if index >= 3 else 0
-            image.blit(sprite, sprite.get_rect(midbottom=(round(width * (x + drift)),
-                                                           round(height * (y + bob)))))
+            anchor = artwork.x + round(width * (x + drift)), artwork.y + round(height * (y + bob))
+            image.blit(sprite, sprite.get_rect(midbottom=anchor))
 
-    def _draw_particles(self, image, index, elapsed):
-        width, height = image.get_size()
+    def _draw_particles(self, image, index, elapsed, artwork):
+        width, height = artwork.size
         for x, y, depth in self.particles:
             if index < 2:
                 px = round(width * ((x - elapsed * .000023) % 1))
                 py = round(height * ((y + elapsed * (.00006 + depth * .00008)) % 1))
-                image.fill((86, 134, 163), (px, py, 1, max(1, height // 135)))
+                image.fill((86, 134, 163), (artwork.x + px, artwork.y + py, 1, max(1, height // 135)))
             else:
                 px = round(width * ((x + sin(elapsed / 2000 + y * 9) * .007) % 1))
                 py = round(height * ((y - elapsed * (.000013 + depth * .000022)) % 1))
-                pygame.draw.circle(image, (78, 137, 158), (px, py),
+                pygame.draw.circle(image, (78, 137, 158), (artwork.x + px, artwork.y + py),
                                    max(1, round(height * (.001 + depth * .002))), 1)
 
-    def _draw_details(self, image, index, elapsed):
-        self._draw_actors(image, index, elapsed)
-        self._draw_particles(image, index, elapsed)
+    def _draw_details(self, image, index, elapsed, artwork):
+        self._draw_actors(image, index, elapsed, artwork)
+        self._draw_particles(image, index, elapsed, artwork)
 
     def _frame(self, index, elapsed, size):
         duration = self.cuts[index + 1] - self.cuts[index]
@@ -151,10 +151,13 @@ class Opening:
         if key not in self.frames:
             background, scaled = scene = self._scene(index)
             if scaled is None or scaled.get_size() != size:
-                scaled = scene[1] = pygame.transform.smoothscale(background, size)
+                # Crop before scaling so only the visible pixels are rendered.
+                crop = pygame.Rect((0, 0), size).fit(background.get_rect())
+                crop.size = max(1, crop.width), max(1, crop.height)
+                scaled = scene[1] = pygame.transform.smoothscale(background.subsurface(crop), size)
             image = scaled.copy()
             frame_time = step * 1000 // FPS
-            self._draw_details(image, index, frame_time)
+            self._draw_details(image, index, frame_time, opening_viewport(size))
             self.frames[key] = image
             if len(self.frames) > 2:
                 self.frames.popitem(last=False)
@@ -168,7 +171,7 @@ class Opening:
                 self.entry = target.copy()
         else:
             self.entry = None
-        rect = opening_viewport(target.get_size())
+        size = target.get_size()
         target.fill((0, 0, 0))
         if elapsed < 0:
             if self.entry is not None:
@@ -177,23 +180,23 @@ class Opening:
         if self.pending_sound is not None:
             self.channel = self.pending_sound.play()
             self.pending_sound = None
-        if not rect.width:
+        if not all(size):
             return
         index = bisect_right(self.cuts, elapsed) - 1
         local_time = elapsed - self.cuts[index]
-        current = self._frame(index, local_time, rect.size)
+        current = self._frame(index, local_time, size)
         remaining = self.cuts[-1] - elapsed
         if self.fade_to_level and remaining < FADE_MS:
             current.set_alpha(round(255 * remaining / FADE_MS))
-        target.blit(current, rect.topleft)
+        target.blit(current, (0, 0))
         current.set_alpha(None)
         if elapsed < FADE_MS:
             self._draw_entry(target, 1 - elapsed / FADE_MS)
         if index and local_time < FADE_MS:
-            previous = self._frame(index - 1, self.cuts[index] - self.cuts[index - 1] - 1, rect.size)
+            previous = self._frame(index - 1, self.cuts[index] - self.cuts[index - 1] - 1, size)
             fraction = local_time / FADE_MS
             previous.set_alpha(round(255 * (1 - fraction * fraction * (3 - 2 * fraction))))
-            target.blit(previous, rect.topleft)
+            target.blit(previous, (0, 0))
             previous.set_alpha(None)
 
     def _draw_entry(self, target, opacity):

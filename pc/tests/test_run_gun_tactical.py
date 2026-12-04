@@ -51,7 +51,7 @@ class TacticalWeaponsTests(unittest.TestCase):
         self.assertEqual(sum(row[0] == 'arc_link' for row in rows), 2)
 
     def test_ice_saw_hits_a_pack_once_per_pass(self):
-        actor = RunGun(4)
+        actor = RunGun(4, auto_fire=False)
         world = self.empty_lane(actor)
         targets = [self.dummy(world, x, 370) for x in (240, 307)]
         actor.support_ammo = 1

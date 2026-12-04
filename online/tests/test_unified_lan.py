@@ -589,6 +589,50 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
 
 
 class LobbyOrientationTests(unittest.TestCase):
+    def test_owner_disbands_from_the_lobby_button_with_one_hold(self):
+        from types import SimpleNamespace
+        from unittest.mock import Mock, patch
+
+        import pygame
+
+        from game_core import config
+        from game_core.game import Game
+        from online.client.integrated import LAN
+        from online.server.app import Peer
+        from online.server.host import MatchRoom
+
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        window = pygame.display.set_mode((960, 540))
+        config.update_mobile_view(window.get_size())
+        game = Game(desktop_controls=True, web=True)
+        room = MatchRoom('a' * 32, 0)
+        room.orientation = 'landscape'
+        room.players = [Peer(slot=1, ws=object(), orientation='landscape')]
+        transport = SimpleNamespace(slot=1, error='', invite='', ended=False, send=Mock(), state=room.snapshot())
+        client = LAN(transport)
+        client.page = 'room'
+        client.leave = Mock()
+        press = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)
+        release = pygame.event.Event(pygame.KEYUP, key=pygame.K_ESCAPE)
+
+        def frame(*events):
+            self.assertTrue(client.frame(game, events, window, False, None))
+            self.assertIsNone(game.exit_prompt)
+
+        with patch.object(pygame.time, 'get_ticks', return_value=1000) as ticks:
+            frame(press, release)
+            ticks.return_value += config.EXIT_HOLD_MS
+            frame()
+            client.leave.assert_not_called()
+            frame(press)
+            ticks.return_value += config.EXIT_HOLD_MS - 1
+            frame()
+            client.leave.assert_not_called()
+            ticks.return_value += 1
+            frame()
+        client.leave.assert_called_once_with()
+
     def test_guest_sees_the_current_mode_when_the_host_changes_it(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -768,6 +812,13 @@ class IntegratedShopTests(unittest.TestCase):
         draw(clients[1], 'character:fire')
         draw(clients[0], 'character:water')
         self.assertEqual([p.character for p in room.game.all_players], ['water', 'fire'])
+        gold = room.game.player.gold
+        draw(clients[0], 'damage_upgrade')
+        draw(clients[1], 'damage_upgrade')
+        self.assertEqual((room.game.player.gold, room.game.damage_bonus_percent), (gold - 400, 20))
+        for client in clients:
+            self.assertEqual(draw(client), GameState.SHOP)
+            self.assertEqual(client.presentation.view.damage_bonus_percent, 20)
         room.players[0].suspended = True
         draw(clients[0], 'close')
         self.assertFalse(any(p.shop_open for p in room.game.all_players))
@@ -831,6 +882,19 @@ class IntegratedPauseTests(unittest.TestCase):
                 self.assertTrue(client.frame(game, (event,), window, False, None))
                 transport.send.assert_any_call({'type': 'action', 'action': 'unpause'})
 
+        client.leave = Mock()
+        press = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_n)
+        with patch.object(pygame.time, 'get_ticks', return_value=1000) as ticks:
+            self.assertTrue(client.frame(game, (press,), window, False, None))
+            self.assertEqual(client.ui_state, (False, True))
+            self.assertIsNone(game.exit_prompt)
+            ticks.return_value += config.EXIT_HOLD_MS - 1
+            self.assertTrue(client.frame(game, (), window, False, None))
+            client.leave.assert_not_called()
+            ticks.return_value += 1
+            self.assertTrue(client.frame(game, (), window, False, None))
+        client.leave.assert_called_once_with()
+
     def test_midmatch_route_reconnect_checks_the_hosts_catalog_before_drawing(self):
         from types import SimpleNamespace
         from unittest.mock import Mock
@@ -860,7 +924,7 @@ class IntegratedPauseTests(unittest.TestCase):
                 self.assertEqual(client.leave.call_count, int(should_leave))
                 self.assertEqual(client.side_view.frame.call_count, 0 if should_leave else 2)
 
-    def test_defeated_player_confirms_leaving_a_live_match(self):
+    def test_defeated_player_holds_to_leave_or_restart_a_live_match(self):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch
 
@@ -888,20 +952,23 @@ class IntegratedPauseTests(unittest.TestCase):
 
         def frame(*events):
             self.assertTrue(client.frame(game, events, window, False, None))
+            self.assertIsNone(game.exit_prompt)
 
         enter = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN)
+        release_enter = pygame.event.Event(pygame.KEYUP, key=pygame.K_RETURN)
         press = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_n)
         release = pygame.event.Event(pygame.KEYUP, key=pygame.K_n)
-        frame(enter)
-        self.assertEqual(client.presentation.view.state, GameState.GAME_OVER)
-        self.assertEqual(game.exit_prompt.label, '确认重开')
-        frame(enter)
-        self.assertIsNone(game.exit_prompt)
-        self.assertFalse(any(call.args[0].get('action') == 'restart' for call in transport.send.call_args_list))
-
         with patch.object(pygame.time, 'get_ticks', return_value=1000) as ticks:
-            frame(press)
-            self.assertEqual(game.exit_prompt.label, '确认离开')
+            frame(enter, release_enter)
+            self.assertEqual(client.presentation.view.state, GameState.GAME_OVER)
+            ticks.return_value += config.EXIT_HOLD_MS
+            frame()
+            self.assertFalse(any(call.args[0].get('action') == 'restart' for call in transport.send.call_args_list))
+            frame(enter)
+            ticks.return_value += config.EXIT_HOLD_MS
+            frame()
+            transport.send.assert_any_call({'type': 'action', 'action': 'restart'})
+
             frame(press, release)
             ticks.return_value += config.EXIT_HOLD_MS
             frame()
@@ -939,7 +1006,7 @@ class IntegratedPauseTests(unittest.TestCase):
             event = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)
             with patch.object(view, 'handle_local_events') as handle:
                 client.battle(game, state, [event], False, None, window)
-                handle.assert_called_once_with([event])
+                handle.assert_called_once_with([event], touch_active=None, interrupted=False)
             self.assertEqual(draw.call_count, 1)
             self.assertEqual(pygame.image.tobytes(window, 'RGB'), expected)
 
@@ -971,7 +1038,7 @@ class IntegratedPauseTests(unittest.TestCase):
         for confirming in (False, True):
             view.state = GameState.PAUSED
             if confirming:
-                view.request_exit(view.reset)
+                view.request_application_exit()
             prompt = view.exit_prompt
             with patch.object(view, '_draw_pause_overlay', wraps=view._draw_pause_overlay) as overlay, \
                     patch('game_core.menu_dialogs.draw_exit_confirmation') as exit_dialog:
@@ -1175,7 +1242,7 @@ class IllustratedHomeTests(unittest.TestCase):
 
         import pygame
 
-        from game_core import config, menu_dialogs, menu_ui
+        from game_core import config, menu_ui
         from game_core.game import Game, GameState
         from online.client.integrated import LAN
 
@@ -1197,8 +1264,10 @@ class IllustratedHomeTests(unittest.TestCase):
                 else:
                     self.assertEqual(layout['single'].left, layout['modes'].left)
                     self.assertGreater(layout['keys'].top, layout['modes'].bottom)
-                    self.assertEqual(layout['keys'].union(layout['quit']).width, layout['single'].width)
+                    self.assertEqual(layout['keys'].left, layout['single'].left)
+                    self.assertEqual(layout['quit'].right, layout['single'].right)
                 self.assertEqual(layout['keys'].top, layout['quit'].top)
+                self.assertEqual(layout['keys'].size, layout['quit'].size)
                 controls = list(layout.values())
                 for i, rect in enumerate(controls):
                     self.assertTrue(config.SCR.get_rect().contains(rect))
@@ -1216,7 +1285,7 @@ class IllustratedHomeTests(unittest.TestCase):
                     game = Game(desktop_controls=not web, web=web, mobile_web=web)
                     client = LAN(transport)
                     game.on_return_home = client.home
-                    client.draw_home(game, [click(rect)], window)
+                    client.draw_home(game, [] if action == 'quit' else [click(rect)], window)
                     self.assertTrue(client.drawn_to_window)
                     if action == 'single':
                         self.assertEqual(client.page, 'single')
@@ -1244,17 +1313,25 @@ class IllustratedHomeTests(unittest.TestCase):
                         self.assertEqual(game.state, GameState.KEY_SETTINGS)
                     elif action == 'quit':
                         self.assertEqual(client.page, 'home')
-                        self.assertTrue(game.confirming_application_exit)
-                        _, (cancel, confirm) = menu_dialogs.exit_layout()
+                        press = click(rect)
+                        release = pygame.event.Event(pygame.FINGERUP if web else pygame.MOUSEBUTTONUP, press.dict)
                         with patch.object(pygame.key, 'get_focused', return_value=True), \
-                                patch.object(pygame.time, 'get_ticks', return_value=1000) as ticks:
-                            self.assertTrue(client.frame(game, [click(cancel)], window, False, None))
-                            self.assertIsNone(game.exit_prompt)
-                            escape = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, mod=0)
-                            self.assertTrue(client.frame(game, [escape], window, False, None))
-                            self.assertTrue(game.confirming_application_exit)
-                            self.assertTrue(client.frame(game, [click(confirm)], window, False, None))
+                                patch.object(pygame.time, 'get_ticks', return_value=1000) as ticks, \
+                                patch.object(game, '_draw_text_fit', wraps=game._draw_text_fit) as text_draw:
+                            self.assertTrue(client.frame(game, [press, release], window, False, None))
+                            hint_label = f'长按 {config.EXIT_HOLD_MS / 1000:g} 秒'
+                            hint, = [call.args[3] for call in text_draw.call_args_list if call.args[0] == hint_label]
+                            self.assertEqual(hint.centerx, rect.centerx)
+                            self.assertGreaterEqual(hint.top, rect.bottom)
+                            self.assertTrue(config.SCR.get_rect().contains(hint))
+                            self.assertFalse(hint.colliderect(layout['web']))
                             ticks.return_value += config.EXIT_HOLD_MS
+                            self.assertTrue(client.frame(game, [], window, False, None))
+                            self.assertTrue(client.frame(game, [press], window, False, None))
+                            self.assertIsNone(game.exit_prompt)
+                            ticks.return_value += config.EXIT_HOLD_MS - 1
+                            self.assertTrue(client.frame(game, [], window, False, None))
+                            ticks.return_value += 1
                             self.assertFalse(client.frame(game, [], window, False, None))
                     elif action == 'web':
                         self.assertEqual(client.page, 'home')

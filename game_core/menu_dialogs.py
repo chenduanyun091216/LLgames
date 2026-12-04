@@ -7,7 +7,8 @@ import pygame
 from . import config
 from .controls import CONTROL_DEFS
 from .menu_style import BRASS, DANGER, DANGER_EDGE, EDGE, GOLD, INK, MUTED, PAPER, SIGNAL
-from .menu_ui import _button, _draw_entrance_scene, _keycap, _panel, _text
+from .menu_ui import (HOLD_HINT_SPACE, _art, _boss_art, _button, _draw_entrance_scene,
+                      _hold_button, _keycap, _panel, _text)
 from .render import Draw
 from .sounds import music_volume_percent
 
@@ -24,17 +25,19 @@ def centered_panel(width, height, screen_size=None):
     return panel
 
 
-def action_pair(panel):
+def action_pair(panel, *, hold=False):
     gap, margin = 10, 16
     width = (panel.w - 2 * margin - gap) // 2
-    y = panel.bottom - 54
-    return (pygame.Rect(panel.x + margin, y, width, 40),
-            pygame.Rect(panel.right - margin - width, y, width, 40))
+    height = 40
+    footer = HOLD_HINT_SPACE + 6 if hold else 14
+    y = panel.bottom - footer - height
+    return (pygame.Rect(panel.x + margin, y, width, height),
+            pygame.Rect(panel.right - margin - width, y, width, height))
 
 
 def _heading(game, title, panel, *, color=GOLD):
     _text(game, title, pygame.Rect(panel.x + 16, panel.y + 12, panel.w - 32, 40),
-          font=game.font_med, color=color)
+          font=game.font_heading, color=color)
     y = panel.y + 58
     Draw.line(config.SCR, EDGE, (panel.x + 16, y), (panel.right - 16, y))
 
@@ -45,36 +48,17 @@ def _caption(game, panel, label, *, y=71, color=MUTED):
 
 def exit_layout():
     panel = centered_panel(430, 204)
-    return panel, action_pair(panel)
+    return panel, action_pair(panel, hold=True)
 
 
 def draw_exit_confirmation(game):
     game._draw_scrim(165, (1, 13, 17))
     panel, (cancel, confirm) = exit_layout()
-    prompt = game.exit_prompt
     _panel(game, panel, fill=PAPER, edge=DANGER_EDGE, radius=14)
-    _heading(game, prompt.title, panel, color=DANGER)
-    _caption(game, panel, prompt.message, y=67)
+    _heading(game, '退出游戏？', panel, color=DANGER)
+    _caption(game, panel, game.exit_prompt, y=67)
     _button(game, cancel, '取消', primary=True, hint='Esc')
-    _draw_hold_hint(game, confirm, '确认')
-    _draw_hold_button(game, confirm, prompt.label, game.exit_hold_progress(pygame.time.get_ticks()))
-
-
-def _draw_hold_hint(game, button, action):
-    _text(game, f'长按 {config.EXIT_HOLD_MS / 1000:g} 秒{action}',
-          pygame.Rect(button.x, button.top - 28, button.w, 24),
-          font=game.font_tiny, color=MUTED, align='center')
-
-
-def _draw_hold_button(game, button, label, progress):
-    _button(game, button, label if progress is None else '', style='danger',
-            hint='N' if progress is None else '')
-    if progress is not None:
-        ring = pygame.Rect(0, 0, 26, 26)
-        ring.center = button.center
-        Draw.circle(config.SCR, DANGER_EDGE, ring.center, ring.w // 2, 2)
-        if progress > 0:
-            Draw.arc(config.SCR, DANGER, ring, math.pi / 2 - math.tau * progress, math.pi / 2, 3)
+    _hold_button(game, confirm, '确认退出')
 
 
 def _stats(game, area, entries, columns=2):
@@ -90,7 +74,7 @@ def _stats(game, area, entries, columns=2):
         _text(game, name, pygame.Rect(card.x + 10, card.y + 4, card.w - 20, card.h // 2 - 7),
               font=game.font_tiny, color=MUTED)
         _text(game, str(value), pygame.Rect(card.x + 10, card.centery - 2, card.w - 20, card.h // 2),
-              font=game.font_med, color=GOLD)
+              font=game.font_stat, color=GOLD)
 
 
 def key_settings_layout():
@@ -141,11 +125,11 @@ def draw_key_settings(game):
 def pause_layout(game, *, paid=False):
     if paid:
         panel = centered_panel(420, 278)
-        left, right = action_pair(panel)
+        left, right = action_pair(panel, hold=True)
         return panel, (right, left), (), None
 
     panel = centered_panel(518 if game.web else 452, 314 if game.web else 278 if game.desktop_controls else 222)
-    left, right = action_pair(panel)
+    left, right = action_pair(panel, hold=True)
     first_row = panel.y + 69
     quality_rect = None
     if game.web:
@@ -179,8 +163,7 @@ def draw_pause(game, *, shade, paid, scale_bounds, status=None, room_code=None):
         _stats(game, pygame.Rect(panel.x + 16, panel.y + 104, panel.w - 32, panel.h - 198),
                (('当前金币', game.player.gold), ('复活后剩余', game.player.gold - cost)))
         _button(game, first, '复活', primary=True, hint='Y')
-        _draw_hold_hint(game, second, '放弃')
-        _draw_hold_button(game, second, '放弃复活', game.exit_hold_progress(pygame.time.get_ticks()))
+        _hold_button(game, second, '放弃复活')
         return
 
     if status is None:
@@ -189,6 +172,12 @@ def draw_pause(game, *, shade, paid, scale_bounds, status=None, room_code=None):
         room_code = getattr(game, 'pause_room_code', '')
     _heading(game, '游戏暂停', panel)
     details = pygame.Rect(panel.x + 148, panel.y + 13, panel.w - 164, 38)
+    level = game.infinite_background_level if game.infinite_mode else game.current_level
+    if level == 12:
+        portrait = pygame.Rect(details.x, details.y, min(144, details.w // 2), details.h)
+        _art(_boss_art(level), portrait)
+        details.x += portrait.w + 8
+        details.w -= portrait.w + 8
     if room_code:
         code_rect = details.copy()
         if status:
@@ -204,7 +193,7 @@ def draw_pause(game, *, shade, paid, scale_bounds, status=None, room_code=None):
         _text(game, label, pygame.Rect(area.x, area.y, decrease.x - area.x - 10, area.h))
         _button(game, decrease, '-', style='normal' if value > minimum else 'disabled')
         _text(game, f'{value}%', pygame.Rect(decrease.right, area.y, increase.x - decrease.right, area.h),
-              color=GOLD, align='center')
+              font=game.font_number, color=GOLD, align='center')
         _button(game, increase, '+', style='normal' if value < maximum else 'disabled')
         y = area.bottom + 4
         Draw.line(config.SCR, EDGE, (area.x, y), (area.right, y))
@@ -218,7 +207,7 @@ def draw_pause(game, *, shade, paid, scale_bounds, status=None, room_code=None):
         y = quality.bottom + 5
         Draw.line(config.SCR, EDGE, (panel.x + 16, y), (panel.right - 16, y))
     _button(game, first, '继续游戏', primary=True, hint='Enter')
-    _button(game, second, '退出本局', style='danger', hint='N')
+    _hold_button(game, second, '退出本局')
 
 
 def results_panel(*, infinite=False):
@@ -226,28 +215,33 @@ def results_panel(*, infinite=False):
 
 
 def results_actions(*, infinite=False):
-    left, right = action_pair(results_panel(infinite=infinite))
+    left, right = action_pair(results_panel(infinite=infinite), hold=True)
     return right, left
 
 
-def draw_defeat(game, *, infinite=False):
+def draw_defeat(game, *, infinite=False, active_match=False):
     game._draw_scrim(185, (19, 9, 14))
     panel = results_panel(infinite=infinite)
     _panel(game, panel, fill=PAPER, edge=DANGER_EDGE, radius=14)
     _heading(game, '继续无限模式？' if infinite else '游戏结束', panel, color=DANGER)
     _caption(game, panel, game.game_over_reason, color=DANGER)
     entries = (('当前积分', game.score),) if infinite else (('击杀数', game.kill_count), ('金币', game.player.gold))
-    _stats(game, pygame.Rect(panel.x + 16, panel.y + 105, panel.w - 32,
-                             panel.h - (201 if infinite else 173)),
+    secondary, primary = action_pair(panel, hold=True)
+    stats_top = panel.y + 105
+    stats_bottom = primary.top - (42 if infinite else 14)
+    _stats(game, pygame.Rect(panel.x + 16, stats_top, panel.w - 32, stats_bottom - stats_top),
            entries, columns=len(entries))
-    secondary, primary = action_pair(panel)
     if not infinite:
-        _button(game, primary, '重玩本关', primary=True, hint='Enter')
-        _button(game, secondary, '返回首页', hint='N')
+        if active_match:
+            _hold_button(game, primary, '重玩本关', style='primary', hint='Enter')
+            _hold_button(game, secondary, '返回首页')
+        else:
+            _button(game, primary, '重玩本关', primary=True, hint='Enter')
+            _button(game, secondary, '返回首页', hint='N')
         return
 
     now = pygame.time.get_ticks()
-    progress = game.exit_hold_progress(now)
+    progress = game.exit_hold_progress(now, secondary)
     if game.infinite_continue_end is not None:
         seconds = math.ceil((game.infinite_continue_end - now) / 1000)
         if seconds > 0:
@@ -256,9 +250,8 @@ def draw_defeat(game, *, infinite=False):
             countdown = '松开后自动继续' if progress is not None else '正在复活…'
         _text(game, countdown, pygame.Rect(primary.x, primary.top - 28, primary.w, 24),
               font=game.font_tiny, color=GOLD, align='center')
-    _draw_hold_hint(game, secondary, '结束')
     _button(game, primary, '继续游戏', primary=True, hint='Enter')
-    _draw_hold_button(game, secondary, '结束游戏', progress)
+    _hold_button(game, secondary, '结束游戏')
 
 
 def draw_countdown(game):
@@ -267,7 +260,7 @@ def draw_countdown(game):
     panel = centered_panel(214, 174)
     _panel(game, panel, fill=PAPER, edge=BRASS, radius=14)
     _text(game, str(seconds), pygame.Rect(panel.x + 12, panel.y + 22, panel.w - 24, 79),
-          font=game.font_large, color=GOLD, align='center')
+          font=game.font_large_number, color=GOLD, align='center')
     _text(game, '准备继续', pygame.Rect(panel.x + 12, panel.y + 112, panel.w - 24, 31),
           color=SIGNAL, align='center')
 

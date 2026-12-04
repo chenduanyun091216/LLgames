@@ -294,9 +294,16 @@
 
     const ctx = canvas.getContext('2d');
     const buildVersion = document.getElementById('ttgames-version');
+    const fonts = {
+        regular: [400, 'TTgames UI'],
+        medium: [500, 'TTgames UI'],
+        title: [400, 'TTgames Title'],
+        number: [600, 'TTgames Numbers'],
+    };
     let previous = '';
     let previousLayout = '';
     let previousLabels = [];
+    let lastTextFrame;
     // The scene keeps its logical resolution; this separate layer draws glyphs at device resolution.
     window.ttgamesDrawUI = (frame, width, height, inBattle, paused, cutscene = '', home = false,
                             qualityX = 0, qualityY = 0, qualityWidth = 0, qualityHeight = 0) => {
@@ -322,9 +329,17 @@
         }
         canvas.style.transition = cutscene === 'ending' ? 'opacity 460ms ease-out' : '';
         canvas.style.opacity = cutscene ? '0' : '1';
-        if (cutscene) return;
+        if (cutscene) {
+            lastTextFrame = undefined;
+            return;
+        }
         if (!ctx) return;
         prepareCache();
+        lastTextFrame = [frame, width, height];
+        drawLabels(frame, width, height);
+    };
+
+    function drawLabels(frame, width, height) {
         const dpr = Math.min(3, window.devicePixelRatio || 1);
         const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
         const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
@@ -345,10 +360,10 @@
         previousLayout = layout;
         previousLabels = JSON.parse(frame);
         ctx.textBaseline = 'middle';
-        const family = 'system-ui, "PingFang SC", "Noto Sans CJK SC", sans-serif';
-        for (const [label, size, bold, color, x, y, rw, rh, align] of previousLabels) {
+        for (const [label, size, face, color, x, y, rw, rh, align] of previousLabels) {
             ctx.textAlign = align;
-            ctx.font = `${bold ? 700 : 500} ${Math.min(size, rh)}px ${family}`;
+            const [weight, family] = fonts[face] ?? fonts.regular;
+            ctx.font = `${weight} ${Math.min(size, rh)}px "${family}", "TTgames UI", system-ui, sans-serif`;
             ctx.fillStyle = 'rgba(1, 9, 18, .85)';
             const tx = x + (align === 'center' ? rw / 2 : align === 'right' ? rw : 0);
             const ty = y + rh / 2;
@@ -356,5 +371,14 @@
             ctx.fillStyle = `rgb(${color.join(',')})`;
             ctx.fillText(label, tx, ty, rw);
         }
-    };
+    }
+
+    if (document.fonts) {
+        const loadingFonts = Object.values(fonts).map(([weight, family]) => document.fonts.load(`${weight} 16px "${family}"`));
+        // A static menu may have painted once before the faces finished loading.
+        Promise.allSettled(loadingFonts).then(() => {
+            previous = '';
+            if (lastTextFrame) drawLabels(...lastTextFrame);
+        });
+    }
 })();

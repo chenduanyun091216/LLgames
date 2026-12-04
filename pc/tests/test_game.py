@@ -9,7 +9,7 @@ os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 import pygame
 
 from game_core import config, menu_dialogs
-from game_core.entities import BossProjectile, Bullet, Enemy
+from game_core.entities import BossProjectile, Bullet, Enemy, Lightning, SkillProjectile
 from game_core.game import Game, GameState
 from game_core.render import Draw, RenderSurface
 from run import main
@@ -97,6 +97,67 @@ class DesktopGameTests(unittest.TestCase):
                 self.assertEqual(game.player.weapon_upgrades[weapon], level)
                 self.assertEqual(game.player.gold, 0)
             self.assertNotIn(f'upgrade:{weapon}', game._mobile_shop_rects())
+
+    def test_shop_damage_upgrade_repeats_and_follows_the_level_checkpoint(self):
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        pygame.display.set_mode((960, 540))
+        config.update_mobile_view((960, 540))
+        game = Game(desktop_controls=True)
+        game._start_game('medium')
+        game.player.gold = 599
+        game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_b, mod=0)])
+        self.assertEqual(game.state, GameState.SHOP)
+        rect = game._mobile_shop_rects()['damage_upgrade']
+        for gold, bonus in ((399, 10), (199, 20), (199, 20)):
+            game.handle_events([pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=rect.center)])
+            self.assertEqual((game.player.gold, game.damage_bonus_percent), (gold, bonus))
+        self.assertIn('还差 1', game.shop_notice)
+
+        game._close_shop()
+        game._start_level(2)
+        game.player.gold += 1
+        game._open_shop()
+        game._handle_click(rect.center)
+        self.assertEqual((game.player.gold, game.damage_bonus_percent), (0, 30))
+        game._retry_level()
+        self.assertEqual((game.player.gold, game.damage_bonus_percent), (199, 20))
+        game._begin_infinite_run()
+        self.assertEqual((game.player.gold, game.damage_bonus_percent), (0, 0))
+
+    def test_damage_upgrade_scales_shots_skill_caps_burn_and_gift_lightning(self):
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        pygame.display.set_mode((960, 540))
+        config.update_mobile_view((960, 540))
+        game = Game()
+        game._start_game('medium')
+        game.damage_bonus_percent = 20
+        now = 5000
+        with patch.object(config, 'game_ticks', return_value=now):
+            bullet = Bullet(480, 320, config.WEAPON_DEFS['pistol'], 'pistol')
+            self.assertAlmostEqual(game._bullet_damage(bullet, now), 1.2)
+
+            enemy = game.spawn_enemy()
+            enemy.y = 100
+            fireball = SkillProjectile(480, 100, 0, 0, 'fireball', owner=game.player)
+            fireball.cast_damage = {enemy: 4}
+            self.assertAlmostEqual(game._skill_projectile_damage(fireball, enemy, now), .6)
+
+            enemy.burning = enemy.burn_damage = True
+            enemy.burn_owner = game.player
+            enemy.burn_start = enemy.last_burn_tick = now - 500
+            enemy.burn_duration = 1500
+            game._update_enemies(now, [])
+            self.assertAlmostEqual(enemy.burn_hits, 1.2)
+
+            game._trigger_boss()
+            game.boss.y = 100
+            bolt = Lightning(480, 320, [game.boss], 3, gift=True)
+            bolt.spawn_time -= bolt.TRAVEL_MS
+            game.lightnings.append(bolt)
+            game._update_lightnings(now)
+            self.assertAlmostEqual(game.boss.max_hp - game.boss.hp, 2.4)
 
     def test_rage_banner_shows_forge_panel_and_duration_until_expiry(self):
         pygame.init()
@@ -346,24 +407,19 @@ class DesktopGameTests(unittest.TestCase):
         pygame.display.set_mode((960, 720))
         config.update_mobile_view((960, 720))
         game = Game(desktop_controls=True)
-        escape = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, mod=0)
-        enter = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN, mod=0)
-        press = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_n, mod=0)
-        release = pygame.event.Event(pygame.KEYUP, key=pygame.K_n, mod=0)
+        press = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, mod=0)
+        release = pygame.event.Event(pygame.KEYUP, key=pygame.K_ESCAPE, mod=0)
 
         self.assertEqual(game.state, GameState.MENU)
-        self.assertTrue(game.handle_events([escape]))
-        self.assertTrue(game.confirming_application_exit)
-        self.assertTrue(game.handle_events([enter]))
-        self.assertIsNone(game.exit_prompt)
-        self.assertTrue(game.handle_events([escape]))
         with patch.object(pygame.time, 'get_ticks', return_value=1000) as ticks:
             self.assertTrue(game.handle_events([press, release]))
             ticks.return_value = 3000
-            repeat = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_n, mod=0, repeat=True)
+            repeat = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE, mod=0, repeat=True)
             self.assertTrue(game.handle_events([repeat]))
             ticks.return_value = 5000
+            self.assertTrue(game.handle_events([]))
             self.assertTrue(game.handle_events([press]))
+            self.assertIsNone(game.exit_prompt)
             ticks.return_value = 7000
             self.assertTrue(game.handle_events([pygame.event.Event(pygame.WINDOWFOCUSLOST)]))
             self.assertTrue(game.handle_events([press]))
@@ -760,14 +816,19 @@ class DesktopGameTests(unittest.TestCase):
         self.assertEqual(game.state, GameState.PLAYING)
         press(pygame.K_h)
         press(pygame.K_n)
-        self.assertIsNotNone(game.exit_prompt)
+        self.assertIsNone(game.exit_prompt)
         press(pygame.K_ESCAPE)
-        self.assertIsNone(game.exit_prompt)
-        self.assertEqual(game.state, GameState.PAUSED)
-        press(pygame.K_n)
-        press(pygame.K_RETURN)
-        self.assertIsNone(game.exit_prompt)
-        self.assertEqual(game.state, GameState.PAUSED)
+        self.assertEqual(game.state, GameState.PLAYING)
+        game.handle_events([pygame.event.Event(pygame.KEYUP, key=pygame.K_n)])
+        press(pygame.K_h)
+        with patch.object(pygame.time, 'get_ticks', return_value=1000) as ticks:
+            press(pygame.K_n)
+            ticks.return_value += config.EXIT_HOLD_MS - 1
+            self.assertTrue(game.handle_events([]))
+            self.assertEqual(game.state, GameState.PAUSED)
+            ticks.return_value += 1
+            self.assertTrue(game.handle_events([]))
+        self.assertEqual(game.state, GameState.MENU)
 
     def test_infinite_fps_is_inside_status_panel_beside_elapsed_time(self):
         pygame.init()
@@ -783,14 +844,18 @@ class DesktopGameTests(unittest.TestCase):
 
         with patch.object(game, '_draw_text_fit', wraps=game._draw_text_fit) as draw_text:
             game.draw()
-        score = next(call for call in draw_text.call_args_list if call.args[0] == '积分 150')
+        score_label = next(call for call in draw_text.call_args_list if call.args[0] == '积分')
+        score = next(call for call in draw_text.call_args_list
+                     if call.args[:2] == ('150', game.font_countdown))
         deaths = next(call for call in draw_text.call_args_list if call.args[0] == '死亡次数 1')
-        self.assertEqual(score.args[3].left, 17)
+        self.assertEqual(score_label.args[3].left, 17)
+        self.assertEqual(score_label.args[3].right, score.args[3].left)
         self.assertEqual(score.args[3].centery, deaths.args[3].centery)
         self.assertLessEqual(score.args[3].right, deaths.args[3].left)
         self.assertEqual(deaths.kwargs['align'], 'right')
         fps = next(call for call in draw_text.call_args_list if call.args[0].startswith('FPS '))
-        elapsed = next(call for call in draw_text.call_args_list if call.args[0].startswith('用时 '))
+        elapsed = next(call for call in draw_text.call_args_list
+                       if call.args[1] is game.font_countdown and ':' in call.args[0])
         fps_rect, elapsed_rect = fps.args[3], elapsed.args[3]
         self.assertTrue(pygame.Rect(8, 8, 162, 110).contains(fps_rect))
         self.assertEqual(fps_rect.centery, elapsed_rect.centery)
@@ -854,9 +919,9 @@ class DesktopGameTests(unittest.TestCase):
         click(joystick, pygame.MOUSEBUTTONUP)
         self.assertEqual(game.mobile_controls.axis, (0.0, 0.0))
 
-        self.assertFalse(game._mobile_fire_active())
-        click(buttons['auto_fire'])
         self.assertTrue(game._mobile_fire_active())
+        click(buttons['auto_fire'])
+        self.assertFalse(game._mobile_fire_active())
         click(buttons['shop'])
         self.assertEqual(game.state, GameState.SHOP)
         click(game._mobile_shop_rects()['close'].center)
@@ -903,6 +968,7 @@ class DesktopGameTests(unittest.TestCase):
         config.update_mobile_view((960, 540))
         game = Game(desktop_controls=True)
         game._start_game('medium')
+        game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_t, mod=0)])
         for boss_fight in (False, True):
             with self.subTest(boss_fight=boss_fight):
                 if boss_fight:
@@ -1010,9 +1076,9 @@ class DesktopGameTests(unittest.TestCase):
         draw = Game.draw
         draw_home = LAN.draw_home
 
-        def record_home(client, game, events, window):
+        def record_home(client, game, events, window, **options):
             homes.append(game.state)
-            return draw_home(client, game, events, window)
+            return draw_home(client, game, events, window, **options)
 
         def record_frame(game, *args, **kwargs):
             if game.state == GameState.DIFFICULTY_SELECT:

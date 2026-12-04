@@ -7,6 +7,7 @@ import pygame
 from ...asset_loader import image_asset
 from ...arcade import flipped
 from ...render import Draw
+from .effect_art import effect_beam, effect_sprite
 from .hud import AMBER, DANGER, MINT, TEXT, bar, panel, text
 from .summit_sorties import (CALLS, CHANNELS, CONFIRM_TICKS, FINISH, FORKS, GATE_X, HARBOR,
                              LANES, SCOUTS, SIGNAL_RADIUS, SLED, cave_floor)
@@ -45,29 +46,9 @@ def ice_sheet(w, h, cave):
     return tile
 
 
-@lru_cache(maxsize=64)
-def icy_outcrop(width, height, lit):
-    shape = pygame.Surface((width,height),pygame.SRCALPHA)
-    outline = [(0,height-1),(width*.08,height*.71),(width*.28,height*.45),
-               (width*.54,1),(width*.65,height*.14),(width*.82,height*.57),(width-1,height-1)]
-    pygame.draw.polygon(shape,'white',outline)
-    name = 'terrain_ice' if lit else 'terrain_rock'
-    grain = image_asset('modes/run_gun/'+name+'.png',(width,height))
-    if grain is not None:
-        shape.blit(grain,(0,0),special_flags=pygame.BLEND_RGBA_MULT)
-    pygame.draw.lines(shape,ICE if lit else (151,187,201),False,outline[:5],max(1,width//21))
-    return shape
-
-
-@lru_cache(maxsize=12)
-def icicle(width,height):
-    return pygame.transform.flip(icy_outcrop(width,height,True),False,True)
-
-
 def shard(surface, x, y, size, lit=False):
-    width, height = surface.length(2*size), surface.length(size*1.65)
-    block = icy_outcrop(width,height,lit)
-    surface.blit_pixels(block,block.get_rect(midbottom=surface.point((x,y))))
+    effect_sprite(surface, 'ice_blades' if lit else 'debris', x, y - size * .82, size * 1.65, size * 2,
+                  angle=90 if lit else 0)
 
 
 def seated(surface, role, x, seat, width, height):
@@ -134,10 +115,8 @@ def ice_rescue(surface, scene):
     pose = 'run' if scene.clock//12%2 else 'idle'
     placed(surface, f'{operator}_{pose}', px, y, 49, 61, scene.facing<0)
     if scene.recoil:
-        target = next((site for i,site in enumerate(SCOUTS) if not scene.saved[i]
-                       and -19 < (site-scene.x)*scene.facing < 132), None)
-        end = (target-cam,cave_floor(target)-33) if target is not None else (px+scene.facing*127,y-27)
-        Draw.line(surface, AMBER, (px+scene.facing*13,y-27), end, 2)
+        effect_beam(surface, 'muzzle', (px + scene.facing * 13, y - 27),
+                    (px + scene.facing * 44, y - 27), 21, opacity=140 + scene.recoil * 15)
 
 
 def snow_run(surface, scene):
@@ -178,8 +157,8 @@ def snow_run(surface, scene):
         px = (i*135-scene.distance*.3)%1120-75
         if cave == 1:
             top=68+12*math.sin((px+scene.distance*.3)/96)+5*math.sin((px+scene.distance*.3)/27)
-            hanging=icicle(surface.length(25+4*(i%3)),surface.length(36+12*(i%4)))
-            surface.blit_pixels(hanging,hanging.get_rect(midtop=surface.point((px,top))))
+            height = 36 + 12 * (i % 4)
+            effect_sprite(surface, 'ice_blades', px, top + height / 2, height, 25 + 4 * (i % 3), angle=-90)
         else:
             shard(surface, px, 285, 11+(i%3)*4)
     for marker in FORKS:
@@ -219,7 +198,8 @@ def snow_run(surface, scene):
     if not scene.stumble or scene.clock//6%2:
         sled(surface,184,y-scene.z,2,driver=getattr(scene,'operator','fisher'))
     if scene.recoil:
-        Draw.line(surface, AMBER, (222,y-scene.z-19),(340+scene.recoil*8,y-scene.z-20), 3)
+        shot_y = y - scene.z - 19
+        effect_beam(surface, 'muzzle', (222, shot_y), (261, shot_y), 21, opacity=140 + scene.recoil * 15)
     text(surface, f'滑橇 {scene.hp}/3   ·   {int(scene.speed*18)} km/h', 21, 83, 16, SNOW, True)
     bar(surface,(22,109,152,6),scene.distance/FINISH,ICE)
 
@@ -326,18 +306,14 @@ def beacon(surface, scene):
                     Draw.circle(surface,(112,165,171),(x,y),10,1)
     else:
         for _,x,y in scene.mines():
-            Draw.circle(surface,(76,47,63),(x,y),8)
-            for j in range(4):
-                a=j*math.pi/2+.4
-                Draw.line(surface,DANGER,(x+7*math.cos(a),y+7*math.sin(a)),(x+12*math.cos(a),y+12*math.sin(a)),2)
-            Draw.circle(surface,AMBER,(x-2,y-2),2)
+            effect_sprite(surface, 'mine', x, y, 23, 17)
         Draw.line(surface,(133,174,150),(scene.sx,scene.sy),(scene.tx,scene.ty),1)
         Draw.circle(surface,AMBER,(scene.tx,scene.ty),8,2)
         moving = math.hypot(scene.tx-scene.sx,scene.ty-scene.sy) > .01
         vessel(surface,scene.sx,scene.sy,contact,scene.heading,moving)
         bar(surface,(scene.sx-16,scene.sy+17,32,3),scene.hp/3,MINT)
     if scene.clock-scene.last_flash < 7:
-        Draw.line(surface,AMBER,light,(scene.shot_x,scene.shot_y),3)
+        effect_beam(surface, 'amber_bolt', light, (scene.shot_x, scene.shot_y), 11)
     Draw.circle(surface,NIGHT,light,12)
     Draw.circle(surface,AMBER,light,6)
     for off in (-1,1):
