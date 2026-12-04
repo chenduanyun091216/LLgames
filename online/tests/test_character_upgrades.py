@@ -15,8 +15,9 @@ class OnlineCharacterUpgradesTests(unittest.TestCase):
         self.addCleanup(setattr, config, 'campaign_time_ms', config.campaign_time_ms)
         game = OnlineGame(mode='infinite')
         first, second = game.all_players
-        first.character_upgrades['ice'] = 2
+        first.character_upgrades.update(ice=2, radiation=2)
         game.action(1, 'character', 'ice')
+        game.action(2, 'character', 'radiation')
         game.step()
         now = config.game_ticks()
         with patch('game_core.game.random.random', return_value=0):
@@ -26,12 +27,17 @@ class OnlineCharacterUpgradesTests(unittest.TestCase):
         bullet = game.bullets[-1]
         enemy = Enemy(config.ENEMY_DEFS[0])
         enemy.y, enemy.max_hp = 210, 100
-        for offset, radiation, expected in ((0, False, 1.5), (1999, True, 3), (2000, True, 2)):
+        def check_damage(offset, expected):
             config.campaign_time_ms = now + offset
-            second.radiation_field_until = now + 3000 if radiation else 0
             previous = enemy.damage_taken
             game._apply_bullet_passive(enemy, bullet, config.game_ticks())
             self.assertAlmostEqual(enemy.damage_taken - previous, expected * bullet.damage)
+
+        check_damage(0, 1.5)
+        with patch('game_core.game.random.random', return_value=0):
+            game.action(2, 'dart')
+        check_damage(1999, 1.5 * 1.9)
+        check_damage(2000, 1.9)
 
     def test_ice_countdown_follows_the_casting_slot_in_the_snapshot(self):
         self.addCleanup(setattr, config, 'campaign_time_ms', config.campaign_time_ms)
@@ -43,7 +49,7 @@ class OnlineCharacterUpgradesTests(unittest.TestCase):
             game.action(2, 'skill1')
         data = json.loads(json.dumps(game.snapshot()))
         self.assertEqual(data['world']['game']['ice_field_slot'], 2)
-        deadline = data['world']['time_ms'] + 3000
+        deadline = data['world']['time_ms'] + 2500
         self.assertEqual(data['world']['game']['enemy_freeze_until'], deadline)
 
         presentation = Presentation(pygame.Surface(game.world_size), integrated=True)
@@ -77,19 +83,19 @@ class OnlineCharacterUpgradesTests(unittest.TestCase):
         self.assertEqual((first.hp, second.hp), (5, 5))
         data = json.loads(json.dumps(game.snapshot()))
         self.assertEqual([p['character_upgrades']['fire'] for p in data['world']['players']], [3, 3])
-        self.assertEqual([p['fire_shield_hits'] for p in data['world']['players']], [3, 4])
+        self.assertEqual([p['fire_shield_hits'] for p in data['world']['players']], [5, 6])
         surface = pygame.Surface(game.world_size)
         presentation = Presentation(surface, integrated=True)
         with patch('online.adapters.presentation.play_sound'):
             presentation.apply(data, local_slot=2)
         presentation.draw()
-        self.assertEqual(presentation.view.player.fire_shield_hits, 4)
+        self.assertEqual(presentation.view.player.fire_shield_hits, 6)
         self.assertEqual(presentation.view.player.character_upgrades, {'fire': 3})
 
     def test_water_and_radiation_reach_living_teammates(self):
         game = OnlineGame(mode='infinite')
         first, second = game.all_players
-        first.character_upgrades.update(water=1, radiation=3)
+        first.character_upgrades.update(water=1, radiation=2)
         game.action(1, 'character', 'water')
         game.action(2, 'character', 'radiation')
         game.step()
@@ -98,7 +104,13 @@ class OnlineCharacterUpgradesTests(unittest.TestCase):
             game.action(1, 'skill1')
             game.action(2, 'dart')
         self.assertEqual([p.swift_field_until for p in (first, second)], [now + 4000] * 2)
-        self.assertEqual([p.damage_multiplier(now) for p in (first, second)], [2, 2])
+        self.assertEqual([p.radiation_field_until for p in (first, second)], [now + 8000] * 2)
+        first.character_upgrades['radiation'] = 3
+        for player in (first, second):
+            player.last_shot_time = now
+            self.assertFalse(player.can_shoot(now + 347))
+            self.assertTrue(player.can_shoot(now + 348))
+            self.assertEqual(player.damage_multiplier(now), 1.9)
         game.remove_player(2)
         game.action(1, 'character', 'radiation')
         game.tick = 60 * 7
@@ -106,3 +118,4 @@ class OnlineCharacterUpgradesTests(unittest.TestCase):
         with patch('game_core.game.random.random', return_value=0):
             game.action(1, 'dart')
         self.assertGreater(first.radiation_field_until, second.radiation_field_until)
+        self.assertEqual(first.damage_multiplier(config.game_ticks()), 2)

@@ -4,16 +4,19 @@ import math
 from ...asset_loader import image_asset
 from ...render import Draw
 from .art import sprite
-from .hud import AMBER, DANGER, MINT, panel, text
-from .pose import hero_asset
-from .vehicle_sorties import (GUN_BARGES, HARBOR_EXIT, LANDING_DX, LANDING_DY, LIFE_RAFTS, LIFTS,
-                              LOCKS, NETS, ROOFS, TRAIN_EXIT, WATER_MINES, YARDS, clamp)
+from .effect_art import effect_beam, effect_sprite, effect_trail
+from .hud import AMBER, DANGER, MINT, bar, panel, text
+from .pose import climb_pose, hero_asset
+from .vehicle_sorties import (GUN_BARGES, HARBOR_EXIT, LANDING_DX, LANDING_DY, LAUNCH_MISSILE_SPEED,
+                              LAUNCH_MUZZLE, LIFE_RAFTS, LIFTS, LOCKS, NETS, ROOFS, TRAIN_EXIT, WATER_MINES,
+                              YARDS, clamp)
 
 IRON = (43, 50, 54)
 PLATE = (112, 103, 79)
 EDGE = (187, 177, 142)
 RUST = (157, 84, 43)
 SIGNAL = (249, 182, 63)
+HARBOR_ART = 'modes/run_gun/harbor'
 
 
 def pic(s, name, x, floor, width, height, reverse=False):
@@ -63,146 +66,154 @@ def aimpoint(s, x, y, hp, color=DANGER):
         Draw.rect(s, color, (x - (hp*5)/2+i*5, y+22, 4, 3))
 
 
-def ordnance(s, episode, cam):
+def ordnance(s, episode, cam, *, boat=False):
+    width, height = (66, 23) if boat else (47, 17)
     for x, y, _ in episode.shells:
-        x -= cam
-        Draw.line(s, (210,115,39), (x-25,y), (x,y), 5)
-        Draw.line(s, (255,223,131), (x-11,y), (x+5,y), 4)
-    x,y,t = episode.spark
-    age = episode.clock - t
-    if age < 24:
-        radius = 8 + age*1.6
-        Draw.circle(s, SIGNAL, (x-cam,y), radius, 2)
-        for i in range(9):
-            angle = i * .698 + .2
-            p = (math.cos(angle),math.sin(angle))
-            Draw.line(s, (252,211,128), (x-cam+p[0]*radius,y+p[1]*radius),
-                      (x-cam+p[0]*(radius+8),y+p[1]*(radius+8)), 2)
+        effect_trail(s, f'{HARBOR_ART}/cannon_shell.png', x - cam, y, 1, 0, width, height)
+    impact(s, episode.spark, cam, episode.clock)
 
 
-def avatar(s, episode, x, y, facing=1):
-    pose = 'run' if episode.clock//9%2 else 'idle'
+def impact(s, spark, cam, clock, *, missile=False):
+    x, y, at = spark
+    age = clock - at
+    duration = 31 if missile else 24
+    if 0 <= age < duration:
+        size = (56 if missile else 32) + age * 2.7
+        effect_sprite(s, 'blast', x - cam, y, size, size, opacity=246 * (1 - age / duration))
+        if missile:
+            effect_sprite(s, f'{HARBOR_ART}/wake.png', x - cam, y + 16, size * 1.2, size * .4,
+                          opacity=205 * (1 - age / duration))
+
+
+def avatar(s, episode, x, y, facing=1, *, climbing=False):
+    pose = climb_pose(y) if climbing else 'run' if episode.clock//9%2 else 'idle'
     image = image_asset(hero_asset(getattr(episode, 'operator', None), pose))
-    sprite(s, image, x, y, 55, 69, facing<0)
+    sprite(s, image, x, y, 49 if climbing else 55, 69, facing<0)
 
 
 def water(s, cam, t):
-    scroll = (cam*.26 + t*.11) % 1040
-    for x in (520-scroll,1560-scroll):
-        if -520 < x < 1480:
-            pic(s,'sortie_water',x,564,1040,405)
-    for i in range(28):
-        y = 173 + (i*47)%363
-        x = (i*127 - cam*.66 + math.sin(t/48+i)*14) % 1010 - 24
-        col = (84,130,131) if i%3 else (122,161,153)
-        Draw.line(s, col, (x,y),(x+10+i%18,y-1),1+i%2)
-    girder(s, 0, 159, 960, 10)
+    tile, scroll = divmod(cam * .26 + t * .11, 1040)
+    for i in range(2):
+        pic(s, 'sortie_water', 520 + i * 1040 - scroll, 564, 1040, 405, bool(int(tile + i) % 2))
+    for i in range(7):
+        y = 202 + i * 43
+        x = (i * 163 - cam * .64 + math.sin(t / 48 + i) * 17) % 1050 - 34
+        effect_sprite(s, f'{HARBOR_ART}/wake.png', x, y, 41 + 7 * (i % 3), 10, opacity=65)
+    for x in range(60, 960, 120):
+        pic(s, 'harbor/pier', x, 179, 120, 25)
     for i in range(-1, 8):
         x = i*174 - cam%174
-        Draw.rect(s, (73,75,71), (x,152,6,28))
-        Draw.circle(s, (37,47,47), (x+3,175), 8, 3)
+        pic(s, 'harbor/fender', x, 201, 30, 45)
 
 
 def launch(s, e):
     if e.phase == 'dock':
         water(s, 0, e.clock)
-        girder(s, 0, 449, 820, 53)
+        for x in range(82, 820, 164):
+            pic(s, 'harbor/pier', x, 505, 164, 56)
         pic(s,'sortie_boat',815,459,237,106)
         pic(s,'crate',68,450,84,78)
-        Draw.rect(s, IRON, (353,375,66,74), 4)
         if not e.pilot:
             pic(s,'water_low',385,448,41,52)
         else:
             pic(s,'water_run',max(385, e.x-44),449,40,53)
         if e.lock_hp:
-            for x in range(359,416,13):
-                Draw.line(s,PLATE,(x,377),(x,447),4)
-            aimpoint(s,384,412,e.lock_hp)
+            effect_sprite(s, 'modes/run_gun/ladder.png', 384, 412, 72, 66, angle=90)
+            effect_sprite(s, f'{HARBOR_ART}/red_lock.png', 384, 412, 37, 32)
+            bar(s, (367, 435, 34, 4), e.lock_hp / 3, DANGER)
         sign(s,385,341,'驾驶员' if e.lock_hp else '驾驶员已获救' if e.pilot else '交互救援',
              MINT if not e.lock_hp else AMBER)
         sign(s,794,314,'装甲巡逻艇', MINT if e.pilot else AMBER)
         avatar(s,e,e.x,449,e.facing)
         if e.lock_hp < 3 and e.clock-e.shot_at < 7:
-            Draw.line(s,AMBER,(e.x+22*e.facing,414),(384,412),2)
-        ordnance(s,e,0)
+            mx = e.x + 22 * e.facing
+            effect_beam(s, 'muzzle', (mx, 414), (mx + 34 * e.facing, 414), 18)
+        ordnance(s, e, 0, boat=True)
         return
 
     cam = clamp(e.x-244,0,HARBOR_EXIT-750)
     water(s,cam,e.clock)
     for wx,gap in NETS:
         x = wx-cam
-        if -22 < x < 980:
-            for a,b in ((169,gap-54),(gap+54,480)):
-                Draw.line(s, (181,145,105), (x,a),(x,b),3)
-                for y in range(int(a),int(b),14):
-                    Draw.line(s, (99,107,92), (x-5,y),(x+5,min(b,y+8)),2)
-                    Draw.circle(s, RUST, (x,y),4)
-            for y in (gap-54,gap+54):
-                beacon(s,x,y,MINT,e.clock)
+        if -25 < x < 985:
+            for a, b in ((169, gap - 54), (gap + 54, 480)):
+                sections = max(1, round((b - a) / 76))
+                height = (b - a) / sections
+                for i in range(sections):
+                    effect_sprite(s, f'{HARBOR_ART}/net.png', x, a + (i + .5) * height, 18, height)
+            for sign_y in (gap - 54, gap + 54):
+                pic(s, 'harbor/buoy', x, sign_y + 15, 23, 34)
     for i,(wx,wy) in enumerate(WATER_MINES):
         x = wx-cam
         if not -25 < x < 985 or i in e.cleared_mines:
             continue
         y = wy+2*math.sin(e.clock/12+i)
-        Draw.ellipse(s, (29,44,47), (x-18,y+4,35,11))
-        for n in range(6):
-            dx,dy = math.cos(n*math.pi/3),math.sin(n*math.pi/3)
-            Draw.line(s, EDGE,(x+dx*7,y+dy*7),(x+dx*15,y+dy*15),3)
-        Draw.circle(s,IRON,(x,y),10)
-        Draw.circle(s,DANGER,(x-2,y-3),3)
+        effect_sprite(s, 'mine', x, y, 32, 25)
     for i,(wx,wy) in enumerate(LIFE_RAFTS):
         x = wx-cam
         if i not in e.rescued and -55 < x < 1015:
-            Draw.ellipse(s,RUST,(x-27,wy-5,54,14))
+            pic(s, 'harbor/tow_pontoon', x, wy + 13, 58, 24)
             pic(s,'water_low',x,wy+1,26,31)
             sign(s,x,wy-59,'交互救援',MINT)
     for i,(wx,wy) in enumerate(GUN_BARGES):
         x=wx-cam
         if -65 < x < 1025 and e.barge_hp[i]:
-            Draw.polygon(s,IRON,((x-55,wy+7),(x+56,wy+7),(x+40,wy+22),(x-36,wy+22)))
-            stripe(s,x-45,wy+4,88,9)
-            pic(s,'turret',x,wy+7,64,47,True)
+            pic(s, 'harbor/gun_barge', x, wy + 35, 125, 72)
             if (e.clock+i*39)%138 > 105:
-                beacon(s,x-24,wy-15,DANGER,e.clock)
+                effect_sprite(s, 'muzzle', x - 55, wy - 2, 21, 17, angle=180, opacity=184)
     for x,y,dx,dy,_ in e.incoming:
-        Draw.line(s,DANGER,(x-cam-dx*3,y-dy*3),(x-cam,y),4)
+        effect_trail(s, f'{HARBOR_ART}/cannon_shell.png', x - cam, y, dx, dy, 43, 17,
+                     tint=(255, 160, 115))
     if e.lock < len(LOCKS):
         wx,pins = LOCKS[e.lock]
         x = wx-cam
         if -30 < x < 1020 and pins:
-            for y in range(170,468,43):
-                Draw.rect(s, PLATE, (x-12,y,27,40),border_radius=3)
-                Draw.line(s, EDGE, (x-8,y+4),(x+10,y+4),2)
-            for i,y in enumerate(pins):
+            for y in range(194, 476, 49):
+                effect_sprite(s, f'{HARBOR_ART}/pier.png', x, y, 50, 29, angle=90)
+            for i, y in enumerate(pins):
                 if e.bolts[i]:
-                    aimpoint(s,x,y,e.bolts[i])
+                    effect_sprite(s, f'{HARBOR_ART}/red_lock.png', x, y, 46, 41)
+                    bar(s, (x - 19, y + 25, 38, 5), e.bolts[i] / (3 if e.lock == 0 else 4), DANGER)
                 else:
-                    Draw.line(s, MINT,(x-7,y),(x+7,y),3)
+                    effect_sprite(s, f'{HARBOR_ART}/red_lock.png', x, y, 46, 41,
+                                  tint=(119, 167, 176), opacity=160)
         elif not pins:
             if x-81<1000:
                 buoy_x,buoy_y = x-130,388
                 if e.tow:
                     buoy_x,buoy_y = e.x-cam+98,e.y+8
-                    Draw.line(s, EDGE,(e.x-cam+46,e.y+9),(buoy_x,buoy_y),3)
-                Draw.polygon(s, RUST, ((buoy_x-50,buoy_y-6),(buoy_x+48,buoy_y-8),
-                                        (buoy_x+30,buoy_y+12),(buoy_x-39,buoy_y+12)))
-                beacon(s,buoy_x,buoy_y-17,AMBER,e.clock)
+                    effect_beam(s, f'{HARBOR_ART}/tow_chain.png', (e.x - cam + 46, e.y + 9),
+                                (buoy_x, buoy_y), 6)
+                pic(s, 'harbor/tow_pontoon', buoy_x, buoy_y + 21, 105, 49)
                 if not e.tow:
                     sign(s,buoy_x,buoy_y-61,'交互挂缆')
             bollard = x-595
             if -30 < bollard < 1000:
-                Draw.rect(s, RUST,(bollard-15,226,30,18),border_radius=4)
-                beacon(s,bollard,217,AMBER,e.clock)
+                pic(s, 'harbor/tow_pontoon', bollard, 250, 59, 34)
                 sign(s,bollard,185,'系缆柱')
     if e.lock == len(LOCKS):
-        beacon(s,HARBOR_EXIT-cam,292,MINT,e.clock)
+        pic(s, 'harbor/buoy', HARBOR_EXIT - cam, 325, 36, 58)
     bx,by = e.x-cam,e.y
-    for i in range(3):
-        Draw.line(s,(126,171,170),(bx-28,by+14+i*4),(bx-75-i*11,by+15+i*6),2)
+    effect_sprite(s, f'{HARBOR_ART}/wake.png', bx - 65, by + 37, 120, 26,
+                  opacity=166 + math.sin(e.clock * .17) * 25)
     if not e.hurt or e.clock%7 < 5:
-        pic(s,'sortie_boat',bx,by+19+math.sin(e.clock/13)*1.5,157,70)
-    ordnance(s,e,cam)
+        pic(s, 'sortie_boat', bx, by + 46 + math.sin(e.clock / 13) * .8, 157, 70)
+    fire_age = e.clock - e.shot_at
+    if e.shot_at and 0 <= fire_age < 7:
+        effect_sprite(s, 'muzzle', bx + LAUNCH_MUZZLE + 22, by, 45 - fire_age * 2, 27,
+                      opacity=242 - fire_age * 30)
+    for wx, y, vy, _, _ in e.missiles:
+        angle = -math.degrees(math.atan2(vy, LAUNCH_MISSILE_SPEED))
+        span = math.hypot(LAUNCH_MISSILE_SPEED, vy)
+        dx, dy = LAUNCH_MISSILE_SPEED / span, vy / span
+        x = wx - cam
+        effect_sprite(s, f'{HARBOR_ART}/exhaust.png', x - 61 * dx, y - 61 * dy, 48, 18, angle=angle)
+        effect_sprite(s, f'{HARBOR_ART}/missile.png', x - 14 * dx, y - 14 * dy, 64, 28, angle=angle)
+    ordnance(s, e, cam, boat=True)
+    impact(s, e.missile_spark, cam, e.clock, missile=True)
     gear(s,e.hull,5,MINT,'船体')
+    cooldown = e.missile_cooldown
+    sign(s, 212, 78, f'导弹 {cooldown}s' if cooldown else '导弹就绪', AMBER if cooldown else MINT)
     sign(s,850,78,f'水闸 {e.lock} / 3',MINT)
 
 
@@ -222,6 +233,7 @@ def crane(s,e):
     # shadows down into the open industrial well.
     if e.phase in ('repair','service','cross'):
         girder(s,0,427 if e.phase=='service' else 432,960,39)
+        climbing = False
         if e.phase == 'repair':
             for i,(x,name) in enumerate(((548,'工具架'),(194,'配电箱'),(832,'操纵台'))):
                 Draw.rect(s, IRON,(x-24,389,49,43),border_radius=4)
@@ -232,12 +244,11 @@ def crane(s,e):
         else:
             service = e.phase=='service'
             upper = 304 if service else 306
+            lower = 427 if service else 432
+            climbing = upper < e.y < lower
             girder(s,36,upper,865,18)
             for lx in ((218,753) if service else (186,767)):
-                for ex in (-11,11):
-                    Draw.line(s,PLATE,(lx+ex,upper-9),(lx+ex,430),4)
-                for y in range(upper-3,430,14):
-                    Draw.line(s,EDGE,(lx-10,y),(lx+10,y),3)
+                pic(s, 'ladder', lx, lower, 26, lower - upper + 8)
             if service:
                 # The amber main pipe links all three repair stations.
                 Draw.line(s,PLATE,(118,410),(118,351),9)
@@ -261,7 +272,7 @@ def crane(s,e):
                 pic(s,'rail_cart',e.cart,433,88,42)
                 sign(s,e.cart,367,'满载试车',MINT)
                 beacon(s,895,396,MINT,e.clock)
-        avatar(s,e,e.x,e.y)
+        avatar(s,e,e.x,e.y,climbing=climbing)
         return
     px,py,tx,ty,mast,clearance,name = LIFTS[e.lift]
     for x in (160,480,800):
@@ -361,16 +372,14 @@ def train(s,e):
             beacon(s,g-12,350,DANGER if not e.hitched else MINT,e.clock)
         if e.lane==0 and gate-780<e.x<gate-170:
             sx=g-60-(e.clock%156)*6
-            Draw.line(s,DANGER,(sx,285),(sx+23,285),4)
+            effect_trail(s, 'amber_bolt', sx, 285, -1, 0, 35, 15)
     bx=e.x-cam
     if not e.hurt or e.clock%7<5:
         pic(s,'sortie_engine',bx,e.y+22,158,72)
         if e.shielded:
-            Draw.polygon(s,PLATE,((bx+47,e.y+9),(bx+69,e.y+7),(bx+64,e.y-29),(bx+52,e.y-20)))
-            Draw.line(s,MINT,(bx+64,e.y-29),(bx+69,e.y+7),3)
+            effect_sprite(s, 'bulwark_shield', bx + 60, e.y - 9, 27, 49, angle=11)
     if e.fast:
-        for i in range(3):
-            Draw.line(s,SIGNAL,(bx-45-i*8,e.y+16+i*2),(bx-67-i*9,e.y+15+i*2),2)
+        effect_sprite(s, 'cyan_bolt', bx - 81, e.y + 15, 38, 12, opacity=171)
     ordnance(s,e,cam)
     gear(s,e.armor,4,AMBER,'装甲')
     sign(s,846,78,f'编组 {e.yard} / 4',MINT)

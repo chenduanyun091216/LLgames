@@ -5,8 +5,7 @@ from types import SimpleNamespace
 import pygame
 
 from ...entities import RadiationLaser, SpinningDarts
-from ...render import Draw
-from ...visuals import draw_electric_arc
+from .effect_art import effect_beam, effect_sprite
 from .supplies import fire_support
 
 
@@ -117,21 +116,20 @@ def draw_radiation(target, x, y, payload, tick, charge=0):
         if len(laser_data) > 5:
             if laser_data[5] is not None:
                 start, end = laser_data[5]
-                Draw.line(target, (82, 47, 145), start, end, 16)
-                Draw.line(target, LASER_TINT, start, end, 8)
-                Draw.line(target, (239, 228, 255), start, end, 3)
-                draw_electric_arc(target, start, end, (192, 157, 249), 220, now, thickness=2)
-                Draw.circle(target, (235, 233, 254), start, 8)
+                effect_beam(target, 'beam', start, end, 24 + tick % 3 * 2)
         else:
             laser = RadiationLaser(owner, laser_data[1])
             laser.spawn_time, _, laser.last_whip_time, laser.swing_power, laser.swing_speed = laser_data
-            laser.draw(target, now=now)
+            outer_x = x + math.sin(now * laser.swing_speed) * laser._swing_at(now)
+            effect_beam(target, 'beam', (x, laser.rect(now).bottom), (outer_x, 0), 26)
     if dart_data is not None:
         darts = SpinningDarts(owner, dart_data[1])
         darts.spawn_time, _, darts.released, darts._fly_discs = dart_data
-        darts.draw(target, now=now)
+        flashing = not darts.released and now - darts.spawn_time > darts.duration * .75 and now // 120 % 2 == 0
+        for i, ((dx, dy), spin) in enumerate(darts.dart_positions(now)):
+            angle = 10 * round((math.degrees(spin) + now * .65) / 10)
+            effect_sprite(target, 'dart', dx, dy, 50, 50, angle=angle, opacity=174 if flashing else 255,
+                          tint=(255, 184, 160) if i % 2 else None)
         for i in range(charge):
             phase = tick * .065 + i * math.tau / 3
-            point = (x + 30 * math.cos(phase), y - 27 + 20 * math.sin(phase))
-            Draw.circle(target, (108, 79, 172), point, 6)
-            Draw.circle(target, (204, 240, 255), point, 3)
+            effect_sprite(target, 'capsule', x + 30 * math.cos(phase), y - 27 + 20 * math.sin(phase), 15, 11)

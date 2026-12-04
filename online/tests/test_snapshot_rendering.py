@@ -19,6 +19,31 @@ class SnapshotTests(unittest.TestCase):
         pygame.init()
         pygame.display.set_mode((960,720))
 
+    def test_browser_whale_intro_follows_the_host_clock(self):
+        from online.adapters.core_adapter import OnlineGame
+        from online.shared.world import _LAYOUT_FIELDS
+
+        for name in (*_LAYOUT_FIELDS, 'SCR', 'campaign_time_ms'):
+            self.addCleanup(setattr, config, name, getattr(config, name))
+        host = OnlineGame(start_level=12)
+        view = Presentation(pygame.Surface(host.world_size, pygame.SRCALPHA), integrated=True, web=True)
+
+        labels = []
+        with patch('pygame.time.get_ticks', return_value=40000):
+            view.apply(host.snapshot())
+            view.draw(ui_labels=labels)
+        self.assertIsNone(view.view.boss)
+        self.assertIn('第12关', {row[0] for row in labels})
+
+        for _ in range(3 * config.FPS):
+            host.step()
+        labels.clear()
+        with patch('pygame.time.get_ticks', return_value=100):
+            view.apply(host.snapshot())
+            view.draw(ui_labels=labels)
+        self.assertIsNotNone(view.view.finale_whale)
+        self.assertNotIn('第12关', {row[0] for row in labels})
+
     def test_whale_art_reaches_both_gutters_through_the_swallow(self):
         from types import SimpleNamespace
         from online.adapters.core_adapter import OnlineGame
@@ -36,7 +61,7 @@ class SnapshotTests(unittest.TestCase):
             packets = [host.snapshot()]
             whale = host.boss
             whale.hp = whale.max_hp * .76
-            whale.on_minion_defeated(config.game_ticks())
+            whale.on_minion_defeated(config.game_ticks(), 5)
             host.step()
             packets.append(host.snapshot())
             for _ in range(96):
@@ -60,8 +85,8 @@ class SnapshotTests(unittest.TestCase):
                             preview.draw(window)
                             shots = preview.view.enemy_projectiles
                             if phase == 'outside':
-                                self.assertEqual({s.kind for s in shots}, {'fire'})
-                                self.assertEqual(len({(s.origin_x, s.origin_y) for s in shots}), 2)
+                                self.assertEqual({(s.kind, s.skill) for s in shots}, {('fire', 'whale_ember')})
+                                self.assertEqual(len({(s.origin_x, s.origin_y) for s in shots}), 1)
                             else:
                                 self.assertFalse(shots)
                         for side in (0, 1):

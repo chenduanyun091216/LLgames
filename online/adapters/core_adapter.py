@@ -300,7 +300,7 @@ class OnlineGame(Game):
                            and not self.campaign_boss_intro_active() and not self._whale_transition_active())
         for p in self.players if accepting_input else ():
             dx, dy, shooting = self._inputs[p.slot]
-            if now >= max(p.niu_freeze_until, p.geyser_lift_until):
+            if not p.ocean_move_locked(now) and now >= max(p.niu_freeze_until, p.geyser_lift_until):
                 speed = self._player_speed(p, now)
                 p.move(dx * speed, dy * speed)
             if shooting and p.can_shoot(now, self._player_fire_interval_multiplier(now)):
@@ -438,14 +438,18 @@ class OnlineGame(Game):
         self._contact_hits = {pair: time for pair, time in self._contact_hits.items() if pair[0] in active}
         boss_boxes = self._boss_contact_boxes(now)
         for entity in tuple(self.enemies) + ((self.boss,) if boss_boxes else ()):
-            if entity is not self.boss and entity.temple_kind == 'rift':
-                continue
+            if entity is self.boss:
+                hitboxes = boss_boxes
+            else:
+                contact_box = entity.contact_rect(now)
+                if contact_box is None:
+                    continue
+                hitboxes = (contact_box,)
             for p in self.players:
                 key = (entity, p.slot)
                 last_contact = self._contact_hits.get(key, getattr(entity, 'last_contact_damage_time', -9999))
                 if now < p.invincible_until or (entity is not self.boss and now - last_contact < CONTACT_DAMAGE_COOLDOWN):
                     continue
-                hitboxes = boss_boxes if entity is self.boss else (entity.rect(),)
                 contact = next((r for r in hitboxes if r.colliderect(p.rect())), None)
                 if contact is None:
                     continue
@@ -710,6 +714,11 @@ class OnlineGame(Game):
         if not p.alive:
             return '阵亡玩家需要确认复活'
         if action == 'upgrade':
+            if key == 'damage':
+                if not p.shop_open:
+                    return '请先打开商店购买'
+                with self._for_player(p):
+                    return self._upgrade_damage()
             if key in config.CHARACTER_FIELDS:
                 if not p.shop_open or key not in p.owned_characters:
                     return '请在商店选择已拥有角色'
@@ -783,7 +792,8 @@ class OnlineGame(Game):
                             'shop_open': p.shop_open, 'weapon': p.current_weapon,
                             'character': p.character or 'fisher', 'x': p.x, 'y': p.y,
                             'move_speed': self._player_speed(p, now) * 60
-                            if moving and p.alive and now >= max(p.niu_freeze_until, p.geyser_lift_until) else 0,
+                            if moving and p.alive and not p.ocean_move_locked(now)
+                             and now >= max(p.niu_freeze_until, p.geyser_lift_until) else 0,
                             'cooldowns': dict(p.skill_cooldowns),
                             'active_until': dict(p.skill_active_until),
                             'continue_ms': (self.continuing.get(p.slot, 0) * 1000 + 59) // 60,
@@ -807,6 +817,7 @@ class OnlineGame(Game):
                 'next_level_title': core_game.LEVEL_CONFIGS[self.current_level]['title'] if stage == 'transition' else None,
                 'transition_remaining_ms': max(0, self.level_transition_end - config.game_ticks()) if stage == 'transition' else 0,
                 'pause_reason': self.pause_reason, 'players': players, 'gold': self.gold,
+                'damage_bonus_percent': self.damage_bonus_percent,
                 'lives': self.lives, 'difficulty': self.difficulty_key,
                 'revive_cost': REVIVE_COSTS[self.difficulty_key], 'kills': self.level_kills,
                 'paid_revives_remaining': self._paid_revives_remaining(),

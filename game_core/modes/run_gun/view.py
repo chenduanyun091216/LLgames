@@ -74,7 +74,7 @@ class SideView:
                 bullet.sniper_submissile = child
             yield bullet
 
-    def frame(self,lan,game,state,events,away,window):
+    def frame(self, lan, game, state, events, away, window, *, touch_active=None, resized=False):
         world=state['world']
         context=state['match_id'],world['epoch']
         changed = self.context != context
@@ -100,6 +100,7 @@ class SideView:
         a.hp = me['hp']
         a.facing,a.crouching=me['facing'],me['crouching']
         a.grounded = me.get('grounded', True)
+        a.climbing = me.get('climbing', False)
         a.radiation_view = me.get('radiation', (None, None))
         a.camera,a.tick=points['camera'][0],world['clock']
         a.bullets, a.crabs = list(self.snapshot_bullets(world)), world['crabs']
@@ -174,6 +175,14 @@ class SideView:
                 overlay = 'departed'
             elif state['paused']:
                 overlay = 'paused'
+        if overlay in ('paused', 'departed'):
+            leave = game._choice_rects()[1] if overlay == 'paused' else overlay_layout(overlay)[1]
+            if changed and game.exit_prompt is None:
+                game.check_exit_hold(interrupted=True)
+            if game.handle_exit_holds(events, (leave, (pygame.K_n,)), touch_active=touch_active,
+                                      interrupted=away or resized) is not None:
+                lan.leave()
+                return
         commands = []
         for e in events:
             command = key = None
@@ -183,7 +192,7 @@ class SideView:
                 if e.key == pygame.K_ESCAPE:
                     command = {'playing': 'pause', 'paused': 'pause', 'won': 'leave', 'lost': 'leave'}.get(overlay)
                 elif e.key == pygame.K_n and overlay in ('paused', 'departed'):
-                    command = 'confirm_leave'
+                    continue
                 elif e.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and overlay in ('won', 'lost'):
                     command = 'leave'
                 elif e.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and overlay == 'paused':
@@ -200,17 +209,13 @@ class SideView:
                     resume, leave = game._choice_rects()
                     if resume.collidepoint(pos):
                         command = 'pause'
-                    elif leave.collidepoint(pos):
-                        command = 'confirm_leave'
-                    else:
+                    elif not leave.collidepoint(pos):
                         game._handle_pause_settings(pos, visual_only=True)
                 elif overlay != 'playing':
-                    _, left, right = overlay_layout(overlay)
+                    _, _, right = overlay_layout(overlay)
                     if overlay in ('won', 'lost'):
                         if right.collidepoint(pos):
                             command = 'leave'
-                    elif left.collidepoint(pos):
-                        command = 'confirm_leave'
                     elif right.collidepoint(pos):
                         command = 'continue_solo'
                 else:
@@ -236,10 +241,8 @@ class SideView:
             if command == 'leave':
                 lan.leave()
                 return
-            if command == 'confirm_leave':
-                lan.request_leave(game)
-                commands.clear()
-                break
+            if overlay in ('paused', 'departed') and command in ('pause', 'continue_solo'):
+                game.check_exit_hold(interrupted=True)
             if command == 'pause':
                 lan.send('unpause' if state['paused'] else 'pause')
             elif command == 'auto_fire':

@@ -53,16 +53,16 @@ class SideViewTests(unittest.TestCase):
 
         escape = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_ESCAPE)
         press = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_n)
+        release = pygame.event.Event(pygame.KEYUP, key=pygame.K_n)
         frame(escape)
         self.assertEqual(actor.state, 'paused')
-        frame(press)
-        self.assertIsNotNone(app.exit_prompt)
-        frame(escape)
-        self.assertEqual(actor.state, 'paused')
-        self.assertIsNone(app.exit_prompt)
-        frame(press)
         with patch.object(pygame.time, 'get_ticks', return_value=1000) as ticks:
+            frame(press, release)
+            ticks.return_value += config.EXIT_HOLD_MS
+            frame()
+            self.assertIs(menu.active, actor)
             frame(press)
+            self.assertIsNone(app.exit_prompt)
             ticks.return_value += config.EXIT_HOLD_MS - 1
             frame()
             self.assertIs(menu.active, actor)
@@ -255,7 +255,7 @@ class SideViewTests(unittest.TestCase):
         self.assertAlmostEqual(slopes[0], -slopes[-1])
 
     def test_water_boost_increases_fire_rate_running_speed_and_jump_height(self):
-        normal, boosted = RunGun(), RunGun()
+        normal, boosted = RunGun(auto_fire=False), RunGun(auto_fire=False)
         boosted.player.character = 'water'
         boosted.command('skill2')
         travel = []
@@ -383,7 +383,7 @@ class SideViewTests(unittest.TestCase):
         self.assertEqual(game.encounter.units[0]['hp'], 0)
 
     def test_pistol_round_covers_two_screen_widths_even_if_the_shooter_turns_back(self):
-        game = RunGun()
+        game = RunGun(auto_fire=False)
         game.x, game.y = 3000, 150
         game.keys = {pygame.K_j}
         game.step()
@@ -569,6 +569,9 @@ class SideViewTests(unittest.TestCase):
                 self.assertEqual(game.movement(), direction)
                 game.frame([pygame.event.Event(pygame.KEYUP, key=key)], 0, False, None)
 
+            self.assertTrue(game.shooting())
+            press(pygame.K_t)
+            self.assertFalse(game.shooting())
             game.frame([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_j)], 1/60, False, None)
             self.assertTrue(game.bullets)
             game.frame([pygame.event.Event(pygame.KEYUP, key=pygame.K_j)], 0, False, None)

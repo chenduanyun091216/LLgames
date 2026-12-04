@@ -57,13 +57,13 @@ async def run(args, report):
                     await page.screenshot(path=output / f'p{slot}-home.png')
                     pages.append(page)
 
-                async def click(page, rows, index):
+                async def click(page, rows, index, *, hold_last=False):
                     canvas = await page.locator('#canvas').bounding_box()
                     from game_core import config, menu_ui
                     logical_width = 480 if portrait else 960
                     with patch.multiple(config, SCREEN_WIDTH=logical_width, SCREEN_HEIGHT=logical_height,
                                         MOBILE_LANDSCAPE_VIEW=not portrait):
-                        rect = menu_ui.room_action_rects(rows)[index]
+                        rect = menu_ui.room_action_rects(rows, hold_last=hold_last)[index]
                     pos = (canvas['x'] + canvas['width'] * rect.centerx / logical_width,
                            canvas['y'] + canvas['height'] * rect.centery / logical_height)
                     if portrait:
@@ -94,12 +94,12 @@ async def run(args, report):
                 await p2.locator('#ttgames-lan-address').fill(code)
                 await p2.locator('#ttgames-lan-join button[value=join]').click()
                 await p2.wait_for_function('ttgamesLAN.slot === 2')
-                await click(p1, 7, 0)
+                await click(p1, 7, 0, hold_last=True)
                 await p1.wait_for_function('JSON.parse(ttgamesLAN.state).mode === "infinite"')
-                await click(p1, 5, 2)
+                await click(p1, 5, 2, hold_last=True)
                 await click(p2, 2, 0)
                 await p1.wait_for_function('JSON.parse(ttgamesLAN.state).players.every(p => p.ready)')
-                await click(p1, 5, 3)
+                await click(p1, 5, 3, hold_last=True)
                 for slot, page in enumerate(pages, 1):
                     await page.wait_for_function('JSON.parse(ttgamesLAN.state).tick > 5')
                     assert not await page.locator('#ttgames-version').is_visible()

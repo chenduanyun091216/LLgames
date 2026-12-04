@@ -9,14 +9,15 @@ from .feedback import FEEDBACK_TICKS
 from .hostile_fire import BREAKABLE, SHOT_TINT, Round, advance_special, mine, ray_hits, spread
 from .rail_cart import RailCart
 from .specialists import SPECIALISTS, dig, fire_specialist, move_specialist, prepare_specialist
-from .stage import CANISTERS, ENEMIES, HAZARDS
+from .stage import CANISTERS, ENEMIES, HAZARDS, PATROLS
 from .terrain import moving_decks
 
 
 HEALTH = {'turret': 4, 'jelly': 2, 'sentry': 3, 'bulwark': 3, 'mortar': 3,
           **{kind: spec.hp for kind, spec in SPECIALISTS.items()}}
 V1_UNIT_KINDS = {'bulwark': 'sentry', 'mortar': 'turret', 'burrower': 'sentry',
-                 'skimmer': 'jelly', 'sapper': 'sentry', 'prism': 'turret'}
+                 'skimmer': 'jelly', 'sapper': 'sentry', 'prism': 'turret',
+                 'rusher': 'sentry', 'stinger': 'jelly', 'spitter': 'sentry'}
 MORTAR_FLIGHT = 54
 TURRET_LOADS = (Round.PULSE, Round.CINDER, Round.PULSE, Round.MINE,
                 Round.FROST, Round.MINE, Round.CAPSULE, Round.CINDER, Round.CAPSULE, Round.HEAVY)
@@ -61,6 +62,12 @@ class Encounter:
                           for x, floor in CANISTERS[self.stage]]
         for kind, x in ENEMIES[self.stage]:
             self.spawn(kind, x, reinforcement=False)
+        for kind, x in PATROLS[self.stage]:
+            floor = self.terrain.floor_y(x) if kind in ('rusher', 'spitter') else None
+            unit = self.spawn(kind, x, floor=floor, reinforcement=False)
+            # A solid passage wall can occupy a slot in the formation.
+            if self.box(unit).collidelist(self.cover) >= 0:
+                self.units.pop()
         self.rail_cart = RailCart() if self.stage == 1 else None
         if self.rail_cart:
             for x in (3020, 3760):
@@ -84,14 +91,16 @@ class Encounter:
     def spawn(self, kind, x, *, floor=None, reinforcement=True):
         deck = self.floor(x, floor)
         height = SPECIALISTS[kind].size[1] if kind in SPECIALISTS else 52
-        elevation = 108 if kind in ('jelly', 'skimmer') else height / 2
+        elevation = 108 if kind in ('jelly', 'skimmer', 'stinger') else height / 2
         unit = self.add(kind, x, deck.top - elevation, HEALTH[kind])
         unit['reinforcement'] = reinforcement
-        if kind in ('bulwark', 'sentry', 'burrower', 'sapper') and deck.top == self.terrain.floor_y(x):
+        if kind in ('bulwark', 'sentry', 'burrower', 'sapper', 'rusher') and deck.top == self.terrain.floor_y(x):
             unit['follows_ground'] = True
         patrol = 268 if kind == 'burrower' else 145
         unit['left'] = max(x - patrol, deck.left + 13)
         unit['right'] = min(x + patrol, deck.right - 13)
+        if kind == 'rusher' and unit.get('follows_ground'):
+            unit['left'], unit['right'] = x - 185, x + 185
         if reinforcement:
             unit['arrives'] = self.clock + 35
             unit['next'] = unit['arrives'] + 16
@@ -195,7 +204,7 @@ class Encounter:
 
         distance = abs(target.x - unit['x'])
         if kind == 'bulwark' and clock < unit['dash_until']:
-            self.move_bulwark(unit, unit['facing'] * 6)
+            self.move_ground(unit, unit['facing'] * 6)
             return
         unit['facing'] = 1 if target.x > unit['x'] else -1
         if kind in SPECIALISTS:
@@ -203,7 +212,7 @@ class Encounter:
                 return
         elif kind == 'bulwark':
             if clock >= unit['open_until'] and distance > 55:
-                self.move_bulwark(unit, unit['facing'] * 1.25)
+                self.move_ground(unit, unit['facing'] * 1.25)
             if abs(target.y - unit['y'] - 26) > 63:
                 return
         elif kind == 'sentry':
@@ -250,7 +259,7 @@ class Encounter:
             recovery = warning + round((recovery - warning) * .68)
         unit['fire'], unit['next'] = clock + warning, clock + recovery
 
-    def move_bulwark(self, unit, stride):
+    def move_ground(self, unit, stride):
         x = max(unit['left'], min(unit['right'], unit['x'] + stride))
         if self.box(unit).move(round(x - unit['x']), 0).collidelist(self.cover) < 0:
             unit['x'] = x

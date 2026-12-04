@@ -6,6 +6,7 @@ import os
 import sys
 from collections import OrderedDict
 from functools import lru_cache
+from hashlib import file_digest
 
 import pygame
 
@@ -23,6 +24,11 @@ _scaled_cache_bytes = 0
 _JPEG_FIRST = ('jpg', 'png')
 _PNG_FIRST = ('png', 'jpg')
 _BROWSER = sys.platform in ('emscripten', 'wasi')
+# Old local redraws have a visible matte. Repaired 4K versions can still override the standard art.
+_LEGACY_4K_MATTE_DIGESTS = {
+    'effects/lightning_reactor.png': 'f3aa99898e330ee3c4538c615491e57b5ac4a1426005534b8b9b24f78879b91e',
+    'bosses/mecha_lizard/effects/mecha_emp_ring.png': '0848e7fdef55586a73b2deea6d6f65448df78b6d18854829e673758da2fbce29',
+}
 
 
 def image_variant():
@@ -58,6 +64,17 @@ def sprite_sheet_path(name):
     return f'{directory}/anim_{name}.png'
 
 
+def _usable_4k_image(path, name):
+    bad_digest = _LEGACY_4K_MATTE_DIGESTS.get(name)
+    if bad_digest is None:
+        return True
+    try:
+        with open(path, 'rb') as image:
+            return file_digest(image, 'sha256').hexdigest() != bad_digest
+    except OSError:
+        return False
+
+
 @lru_cache(maxsize=256)
 def _image_path(directory, name, variant):
     if name.startswith('backgrounds/') and '.' not in name:
@@ -85,7 +102,7 @@ def _image_path(directory, name, variant):
             name = f'bosses/{key.removeprefix("boss_")}/{filename}'
     if variant:
         alternate = os.path.join(os.path.dirname(directory), variant, name)
-        if os.path.isfile(alternate):
+        if os.path.isfile(alternate) and (variant != 'images_lg' or _usable_4k_image(alternate, name)):
             return alternate
     original = os.path.join(directory, name)
     return original if os.path.isfile(original) else None

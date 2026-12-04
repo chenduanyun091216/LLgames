@@ -70,6 +70,11 @@ class _IntegratedView(_View):
     def _draw_boss_hud(self):
         pass
 
+    def _draw_salvage_labels(self, now):
+        # The fitted room can be offset inside the local viewport.
+        if self.salvage['result'] != 'pearls':
+            super()._draw_salvage_labels(now)
+
     def draw_local_hud(self, fps=None):
         super(_View, self)._draw_hud()
         if self.boss:
@@ -80,6 +85,8 @@ class _IntegratedView(_View):
                 fps = round(self.clock.get_fps())
             self._draw_text_fit(f'FPS {fps or "--"}', self.font_tiny, (180, 220, 232),
                                 self.hud_fps_rect, align='right')
+        if self.salvage and self.salvage['result'] == 'pearls':
+            super()._draw_salvage_labels(config.game_ticks())
 
     def draw_local_overlay(self, player):
         if self.state in (GameState.PAUSED, GameState.PAID_REVIVE):
@@ -92,7 +99,7 @@ class _IntegratedView(_View):
             self.infinite_countdown_end = pygame.time.get_ticks() + player['continue_ms']
             self._draw_infinite_countdown()
         elif self.state == GameState.GAME_OVER:
-            self._draw_game_over()
+            self._draw_game_over(active_match=self.match_active)
         elif self.state == GameState.VICTORY:
             self._draw_victory()
 
@@ -146,6 +153,9 @@ class _IntegratedView(_View):
         self.shop_category, self.shop_weapon = 'weapon', key
         self.lan.send('upgrade', key)
 
+    def _upgrade_damage(self):
+        self.lan.send('upgrade', 'damage')
+
     def _upgrade_character(self, key):
         self.shop_category, self.shop_character = 'character', key
         self.lan.send('upgrade', key)
@@ -166,43 +176,52 @@ class _IntegratedView(_View):
         elif action == 'shop':
             self._open_shop()
 
-    def _leave_from_result(self):
-        if self.match_active:
-            self.lan.request_leave(self.menu_game)
-        else:
-            self.lan.leave()
-
-    def _restart_from_result(self):
-        if self.match_active:
-            self.menu_game.request_exit(lambda: self.lan.send('restart'), title='重新挑战？',
-                                        message='重开会重置全队当前进度。', label='确认重开')
-        else:
-            self.lan.send('restart')
+    def _resume_match(self):
+        self.check_exit_hold(interrupted=True)
+        self.lan.send('unpause')
 
     def _handle_click(self, pos):
         if self.state == GameState.PAUSED:
             resume, leave = self._choice_rects()
             if resume.collidepoint(pos):
-                self.lan.send('unpause')
+                self._resume_match()
                 return
             if leave.collidepoint(pos):
-                self.lan.request_leave(self.menu_game)
                 return
         if self.state == GameState.GAME_OVER:
-            retry, quit_rect = self._game_over_choice_rects()
-            if retry.collidepoint(pos):
-                self._restart_from_result()
-                return
-            if quit_rect.collidepoint(pos):
-                self._leave_from_result()
-                return
+            if not self.match_active:
+                retry, quit_rect = self._game_over_choice_rects()
+                if retry.collidepoint(pos):
+                    self.lan.send('restart')
+                elif quit_rect.collidepoint(pos):
+                    self.lan.leave()
+            return
         super()._handle_click(pos)
 
-    def handle_local_events(self, events):
+    def handle_local_events(self, events, *, touch_active=None, interrupted=False):
         from game_core.game import DESKTOP_HUD_KEYS, DESKTOP_BATTLE_KEYS, DESKTOP_WEAPON_KEYS
         if self.state == GameState.INFINITE_CONTINUE:
             self.handle_events(events)
             return
+        if self.state == GameState.PAUSED:
+            leave = self._choice_rects()[1]
+            if self.handle_exit_holds(events, (leave, (pygame.K_n,)), touch_active=touch_active,
+                                      interrupted=interrupted) is not None:
+                self.lan.leave()
+                return
+        elif self.state == GameState.GAME_OVER and self.match_active:
+            retry, leave = self._game_over_choice_rects()
+            completed = self.handle_exit_holds(events, (retry, (pygame.K_RETURN, pygame.K_SPACE)),
+                                               (leave, (pygame.K_n, pygame.K_ESCAPE)),
+                                               touch_active=touch_active, interrupted=interrupted)
+            if completed == retry:
+                self.lan.send('restart')
+                return
+            if completed == leave:
+                self.lan.leave()
+                return
+        else:
+            self.check_exit_hold(interrupted=True)
         active = self.state in (GameState.PLAYING, GameState.BOSS_FIGHT)
         for event in events:
             if self.menu_game.exit_prompt is not None:
@@ -221,10 +240,12 @@ class _IntegratedView(_View):
                     continue
                 if self.state == GameState.SHOP:
                     self._close_shop()
-                elif active or self.state == GameState.PAUSED:
-                    self.lan.send('unpause' if self.state == GameState.PAUSED else 'pause')
-                elif self.state == GameState.GAME_OVER:
-                    self._leave_from_result()
+                elif self.state == GameState.PAUSED:
+                    self._resume_match()
+                elif active:
+                    self.lan.send('pause')
+                elif self.state == GameState.GAME_OVER and not self.match_active:
+                    self.lan.leave()
                 elif self.state == GameState.VICTORY:
                     self.lan.leave()
                 continue
@@ -276,16 +297,15 @@ class _IntegratedView(_View):
                     self._buy_or_equip_shop_item('character', 'fisher')
                 elif self.state == GameState.PAUSED and not getattr(event, 'repeat', False):
                     if key in (pygame.K_RETURN, pygame.K_KP_ENTER, DESKTOP_BATTLE_KEYS['pause']):
-                        self.lan.send('unpause')
-                    elif key == pygame.K_n:
-                        self.lan.request_leave(self.menu_game)
-                elif self.state == GameState.GAME_OVER and key == pygame.K_n and not getattr(event, 'repeat', False):
-                    self._leave_from_result()
+                        self._resume_match()
+                elif self.state == GameState.GAME_OVER:
+                    if not self.match_active and not getattr(event, 'repeat', False):
+                        if key == pygame.K_n:
+                            self.lan.leave()
+                        elif key in (pygame.K_RETURN, pygame.K_SPACE):
+                            self.lan.send('restart')
                 elif self.state == GameState.VICTORY and key in (pygame.K_RETURN, pygame.K_n):
                     self.lan.leave()
-                elif self.state == GameState.GAME_OVER and key in (pygame.K_RETURN, pygame.K_SPACE):
-                    if not getattr(event, 'repeat', False):
-                        self._restart_from_result()
                 else:
                     self._handle_keydown(event)
 
@@ -334,7 +354,7 @@ class Presentation:
         if name == 'SkillProjectile': return E.SkillProjectile(0,0,0,0,f['ptype'])
         if name == 'Lightning': return E.Lightning(0,0,[],0)
         if name in ('RadiationLaser','SpinningDarts'): return CLASSES[name](self.view.player)
-        if name in ('AbyssProjectile', 'TrenchSpire', 'TrenchBolt', 'OceanSkillShot'):
+        if name in ('AbyssProjectile', 'TrenchSpire', 'TrenchBolt', 'OceanSkillShot', 'OceanHazard'):
             return CLASSES[name].__new__(CLASSES[name])
         if name == 'BossProjectile': return E.BossProjectile(0,0,0,0)
         if name == 'DragonFireball': return E.DragonFireball(0,0,0)
@@ -375,8 +395,10 @@ class Presentation:
             self.match_id = match_id
             self._background_level = None
             self.view.bg_transition_prev = None
+            self.view.check_exit_hold(interrupted=True)
         difficulty = full_snapshot.get('difficulty','medium')
         self.view.difficulty = config.DIFFICULTY_PRESETS.get(difficulty,config.DIFFICULTY_PRESETS['medium'])
+        self.view.damage_bonus_percent = full_snapshot.get('damage_bonus_percent', 0)
         if snap.get('version') != 1: raise ValueError('Unknown visual protocol')
         self.time_ms = snap['time_ms']
         config.campaign_time_ms = self.time_ms

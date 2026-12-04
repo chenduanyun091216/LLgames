@@ -8,11 +8,10 @@ from ...arcade import flipped
 from ... import animation, config
 from ...asset_loader import cover_image_asset, image_asset, image_variant, scale_surface_cached
 from ...bosses.trench import ShieldfishBoss
-from ...entities import draw_ice_status
 from ...render import Draw, RenderSurface, scaled_surface, trim_transparent
-from ...visuals import draw_muzzle_flash
 from . import BACKDROPS
 from .controls import portrait_controls, scene_bounds
+from .effect_art import draw_steam, effect_beam, effect_sprite, effect_trail
 from .encounter import BOSSES, MORTAR_FLIGHT, WARNINGS, shield_raised, zone_bounds
 from .feedback import draw_fire_shield, draw_round, draw_skill
 from .hostile_fire import SHOT_TINT, draw_rays, draw_round as draw_hostile_round
@@ -88,14 +87,14 @@ class FieldSurface(RenderSurface):
         bounds = pygame.Rect(4, 76, 952, 428)
         occupied = self.hero_rects.copy()
         placed = []
-        for _, anchor, value, color in sorted(self.labels, key=lambda item: not item[0]):
+        for urgent, anchor, value, color in sorted(self.labels, key=lambda item: not item[0]):
             base = anchor.clamp(bounds)
             for offset in self.label_offsets:
                 box = base.move(offset)
                 if bounds.contains(box) and box.collidelist(occupied) < 0:
                     occupied.append(box.inflate(4, 4))
                     placed.append((box, value, color))
-                    if not box.collidepoint(anchor.center):
+                    if not urgent and not box.collidepoint(anchor.center):
                         edge = (max(box.left, min(anchor.centerx, box.right)),
                                 max(box.top, min(anchor.centery, box.bottom)))
                         Draw.line(self, color, anchor.center, edge, 1)
@@ -181,11 +180,8 @@ def draw_operation(surface, actor, camera):
     if -35 < gate < 995:
         floor = actor.encounter.floor(spec.gate, 474).top
         Draw.rect(surface, (38, 47, 59), (gate - 11, 100, 22, floor - 96), border_radius=4)
-        Draw.line(surface, (156, 127, 96), (gate + 8, 104), (gate + 8, floor), 3)
-        for y in range(110, floor, 28):
-            shift = 4 * math.sin(tick * .18 + y)
-            Draw.line(surface, (243, 126, 75), (gate - 6, y), (gate + shift, min(y + 10, floor)), 3)
-            Draw.line(surface, (255, 212, 132), (gate + shift, min(y + 10, floor)), (gate - 6, min(y + 26, floor)), 1)
+        effect_beam(surface, 'beam', (gate, 103), (gate, floor), 25,
+                    tint=(255, 152, 100), opacity=206 + 37 * math.sin(tick * .18))
         world_label(surface, gate, 86, spec.title, DANGER, 115)
     if spec.task in ('assault', 'command'):
         for unit in actor.encounter.units:
@@ -193,9 +189,9 @@ def draw_operation(surface, actor, camera):
             if unit['hp'] > 0 and unit.get('operation') == ops.index and -12 < x < 972:
                 y = actor.encounter.box(unit).top - 17 + math.sin(tick / 9) * 2
                 if 'command_shield' in unit:
-                    box = actor.encounter.box(unit).inflate(24, 22).move(-camera, 0)
                     if unit['command_shield']:
-                        Draw.ellipse(surface, (112, 217, 241), box, 2)
+                        box = actor.encounter.box(unit).inflate(24, 22).move(-camera, 0)
+                        effect_sprite(surface, 'energy_shield', *box.center, box.w, box.h, opacity=205)
                     world_label(surface, x, y - 27, '指挥官 · 有盾' if unit['command_shield'] else '指挥官 · 破盾',
                                 AMBER, 100)
                 else:
@@ -345,29 +341,27 @@ def draw_mortar_round(surface, zone, clock, camera):
     x, ox = wx - camera, origin_x - camera
     if clock >= start:
         age = (clock - start) / 13
-        Draw.ellipse(surface, (255, 133, 64), (x - 46, floor - 12, 92, 15), 2)
-        for i in range(7):
-            angle = math.pi * (i + .5) / 7
-            dx, dy = math.cos(angle) * 46, -math.sin(angle) * 58
-            Draw.line(surface, (255, 201, 109), (x + dx * age, floor + dy * age),
-                      (x + dx * (.6 + .4 * age), floor + dy * (.6 + .4 * age)), 4 - 3 * age)
+        effect_sprite(surface, 'blast', x, floor - 29, 58 + age * 49, 50 + age * 32,
+                      opacity=230 * (1 - age))
         return
 
     progress = 1 - (start - clock) / MORTAR_FLIGHT
     tint = DANGER if start - clock < 17 else AMBER
     if -55 <= x <= 1015:
-        Draw.ellipse(surface, tint, (x - 46, floor - 10, 92, 15), 2)
-        radius = 9 + 26 * (1 - progress)
-        Draw.ellipse(surface, tint, (x - radius, floor - 6, 2 * radius, 8), 2)
         world_label(surface, x, floor - 81, WARNINGS['mortar'], tint, 79, urgent=True)
+    head_x = ox + (x - ox) * progress
+    head_y = origin_y + (floor - origin_y) * progress - 510 * progress * (1 - progress)
+    effect_trail(surface, 'amber_bolt', head_x, head_y, x - ox,
+                 floor - origin_y - 510 * (1 - 2 * progress), 30, 20)
 
-    def position(t):
-        return ox + (x - ox) * t, origin_y + (floor - origin_y) * t - 510 * t * (1 - t)
 
-    head = position(progress)
-    Draw.line(surface, (220, 137, 86), position(max(0, progress - .045)), head, 5)
-    Draw.circle(surface, (35, 39, 45), head, 7)
-    Draw.circle(surface, (255, 210, 121), head, 5, 2)
+HAZARD_ART = {
+    'shockwave': 'bosses/ancient_whale/effects/whale_reef_crescent.png',
+    'geyser': 'bosses/ancient_whale/effects/whale_breach_column.png',
+    'drill': 'bosses/mecha_lizard/effects/mecha_plasma_rail.png',
+    'surge': 'surge',
+    'anchor': 'anchor',
+}
 
 
 def draw_hazards(surface, encounter, camera):
@@ -380,44 +374,18 @@ def draw_hazards(surface, encounter, camera):
         area = zone_bounds(zone).move(-camera, 0)
         if area.right < 0 or area.left > 960:
             continue
+        if kind == 'steam':
+            active = encounter.clock >= start
+            draw_steam(surface, area.centerx, area.bottom, area.w, area.h, encounter.clock, active=active)
         if encounter.clock < start:
             color = (239, 171, 91)
-            Draw.rect(surface, color, (area.x, area.y, area.w, area.h), 1, 5)
-            Draw.line(surface, color, (area.left, area.bottom - 3), (area.right, area.bottom - 3), 3)
             world_label(surface, area.centerx, max(119, area.top - 29), WARNINGS[kind], color, 116, urgent=True)
             continue
-        if kind == 'anchor':
-            age = encounter.clock - start
-            cx, floor = area.centerx, area.bottom
-            tip = floor - area.h * min(1., (age + 3) / 6)
-            for offset in range(42, round(floor - tip), 13):
-                sway = 3 * math.sin(offset * .06 + age * .36)
-                Draw.ellipse(surface, (178, 226, 203), (cx - 4 + sway, tip + offset, 9, 14), 2)
-            Draw.line(surface, (108, 153, 156), (cx, tip + 4), (cx, tip + 39), 7)
-            Draw.line(surface, (206, 232, 221), (cx - 8, tip + 27), (cx + 8, tip + 27), 3)
-            Draw.circle(surface, (176, 209, 206), (cx, tip + 40), 5, 2)
-            for side in (-1, 1):
-                hook = ((cx, tip), (cx + side * 13, tip + 3), (cx + side * 22, tip + 15),
-                        (cx + side * 22, tip + 24), (cx + side * 12, tip + 13),
-                        (cx + side * 15, tip + 13), (cx + side * 9, tip + 8), (cx, tip + 6))
-                Draw.polygon(surface, (129, 176, 174), hook)
-                Draw.line(surface, (222, 242, 225), hook[1], hook[2], 2)
-            continue
-        if kind == 'shockwave':
-            asset = 'bosses/ancient_whale/effects/whale_reef_crescent.png'
-        elif kind == 'geyser':
-            asset = 'bosses/ancient_whale/effects/whale_breach_column.png'
-        elif kind == 'drill':
-            asset = 'bosses/mecha_lizard/effects/mecha_plasma_rail.png'
-        else:
-            for i in range(12):
-                x = area.left + (i * 41 + encounter.clock * 2) % area.w
-                y = area.bottom - (i * 29 + encounter.clock * 4) % area.h
-                tint = (124, 203, 221) if kind == 'surge' else (171, 184, 186)
-                Draw.line(surface, tint, (x, y), (min(area.right, x + 14), max(area.top, y - 16)), 3)
-            Draw.rect(surface, DANGER if kind == 'steam' else (115, 205, 224), area, 2, 4)
-            continue
-        sprite(surface, image_asset(asset), area.centerx, area.bottom, area.w, area.h)
+        if kind != 'steam':
+            height = area.h
+            if kind == 'anchor':
+                height *= min(1, (encounter.clock - start + 3) / 6)
+            effect_sprite(surface, HAZARD_ART[kind], area.centerx, area.bottom - height / 2, area.w, height)
 
 
 @lru_cache(maxsize=8)
@@ -476,8 +444,7 @@ def draw_enemies(surface, actor, camera):
             rect = actor.crab_rect(origin)
             sprite(surface, image_asset('enemies/enemy_crab.png'), rect.centerx - camera, rect.bottom + 3, 48, 37)
             if origin in world.frozen_crabs:
-                draw_ice_status(surface, rect.centerx - camera, rect.centery, 40, 30,
-                                world.clock, frozen=True, frozen_until=0)
+                effect_sprite(surface, 'ice_shell', rect.centerx - camera, rect.centery, 48, 37, opacity=171)
     for unit in world.units:
         x, y = unit['x'] - camera, unit['y']
         if unit['hp'] <= 0 or not -110 < x < 1070:
@@ -488,7 +455,7 @@ def draw_enemies(surface, actor, camera):
         frozen = world.clock < unit.get('frozen_until', 0)
         recoil = max(0, 6 - (world.clock - unit.get('recoil', -20)))
         hit_age = world.clock - unit.get('hit', -1000)
-        dashing = kind == 'jelly' and world.clock < unit.get('dash_until', 0)
+        dashing = kind in ('jelly', 'rusher') and world.clock < unit.get('dash_until', 0)
         action_art = ENEMY_ACTION_ART.get(kind) if not frozen and (unit['fire'] or dashing or recoil) else None
         if kind == 'boss':
             image = boss_pose(boss_asset, unit, world.clock)
@@ -503,22 +470,9 @@ def draw_enemies(surface, actor, camera):
         if image is not None and 0 <= hit_age < 4:
             image = impact_flash(image)
         digging = kind == 'burrower' and unit['fire'] and world.clock - unit['dig_at'] >= 8
-        if kind == 'boss' and 'dash_at' in unit:
-            for i in range(5):
-                dy = -16 + i * 7
-                length = 24 + (world.clock * 3 + i * 17) % 38
-                tail = x + (-unit['facing']) * 41
-                Draw.line(surface, (154, 217, 247), (tail, y + dy),
-                          (tail - unit['facing'] * length, y + dy - 4), 2)
         if digging:
-            tx, floor = unit['mark']
-            tx -= camera
-            ground = min(y, floor)
-            for offset in (-19, -7, 8, 18):
-                puff = (world.clock + offset) % 15
-                Draw.polygon(surface, (209, 155, 96), [(x + offset - 4, ground), (x + offset, ground - 5 - puff / 2),
-                                                      (x + offset + 5, ground - 2)])
-            Draw.ellipse(surface, DANGER, (tx - 24, floor - 7, 48, 9), 2)
+            _, floor = unit['mark']
+            effect_sprite(surface, 'dust', x, min(y, floor) - 7, 44, 18, opacity=218)
         else:
             sprite(surface, image, x - unit['facing'] * recoil * .66,
                    hitbox.bottom + flinch * push_y, width, height, unit['facing'] > 0)
@@ -526,84 +480,55 @@ def draw_enemies(surface, actor, camera):
             side = unit['facing']
             if shield_raised(unit, world.clock):
                 edge = x + side * 24
-                plate = [(edge, y - 22), (edge + side * 6, y - 17), (edge + side * 6, y + 13),
-                         (edge, y + 22), (edge - side * 5, y + 13), (edge - side * 5, y - 14)]
-                Draw.polygon(surface, (41, 87, 107), plate)
-                Draw.polygon(surface, (157, 229, 237), plate, 2)
-                for i in range(math.ceil(unit['armor'])):
-                    Draw.line(surface, (207, 255, 244), (edge - 2, y + i * 6 - 7), (edge + 2, y + i * 6 - 7), 2)
-            elif unit['fire'] or world.clock < unit['open_until']:
-                Draw.circle(surface, AMBER, (x + side * 15, y - 2), 5, 2)
+                sprite(surface, image_asset('modes/run_gun/effects/bulwark_shield.png'),
+                       edge, y + 25, 21, 50, side < 0)
             if world.clock - unit['armor_hit'] < 32:
                 label = '集火破盾 / 绕后' if unit['armor'] else '破盾'
                 world_label(surface, x, hitbox.top - 36, label, MINT if unit['armor'] else AMBER,
                             114 if unit['armor'] else 56)
-        elif kind == 'mortar':
-            side = unit['facing']
-            breech, lip = (x + side * 3, y - 2), (x + side * 19, y - 22 + recoil)
-            Draw.line(surface, (43, 56, 68), breech, lip, 12)
-            Draw.line(surface, (160, 151, 119), breech, lip, 7)
-            Draw.circle(surface, AMBER if unit['fire'] else (80, 83, 76), lip, 5)
         if world.clock < unit.get('arrives', 0):
-            spread = 11 + (unit['arrives'] - world.clock) * .5
-            Draw.circle(surface, DANGER, (x, y), spread, 2)
-            world_label(surface, x, y - 58, '增援', DANGER, 48)
+            effect_sprite(surface, 'dust', x, hitbox.bottom - 5, 55, 20, opacity=155)
+            world_label(surface, x, y - 58, '增援', DANGER, 48, urgent=True)
         if frozen:
-            draw_ice_status(surface, x, y, width, height * .85, world.clock, frozen=True, frozen_until=0)
+            effect_sprite(surface, 'ice_shell', x, y, width * 1.08, height, opacity=171)
         if kind != 'boss' and unit['hp'] < unit['max_hp']:
             Draw.rect(surface, (33, 46, 54), (x - 18, hitbox.top - 8, 36, 4), border_radius=2)
             Draw.rect(surface, DANGER, (x - 18, hitbox.top - 8, 36 * unit['hp'] / unit['max_hp'], 4), border_radius=2)
         if kind == 'prism' and 0 <= world.clock - unit.get('interrupted', -100) < 24:
-            world_label(surface, x, hitbox.top - 30, '蓄能中断', MINT, 77)
-        if unit['fire'] and not frozen and kind in SPECIALISTS:
+            world_label(surface, x, hitbox.top - 30, '蓄能中断', MINT, 77, urgent=True)
+        if not unit['fire'] or frozen:
+            continue
+        if kind in SPECIALISTS:
             spec = SPECIALISTS[kind]
             color = (241, 157, 208) if kind == 'prism' else (124, 233, 215) if kind == 'skimmer' else AMBER
             if kind == 'burrower':
                 wx, wy = unit['mark']
-                world_label(surface, wx - camera, wy - 62, spec.tell, color, 66)
+                world_label(surface, wx - camera, wy - 62, spec.tell, color, 66, urgent=True)
             else:
-                charge = max(0, min(1, 1 - (unit['fire'] - world.clock) / spec.warning))
-                Draw.circle(surface, color, (x + unit['facing'] * 18, y), 4 + 7 * charge, 2)
-                world_label(surface, x, hitbox.top - 33, spec.tell, color, 145 if kind == 'prism' else 113)
-        elif unit['fire'] and not frozen and kind == 'boss' and unit.get('move'):
-            move = unit['move']
-            world_label(surface, max(55, min(905, x)), hitbox.top - 38, move, AMBER, 102)
-            if move in ('冰鳍突袭', '裂冰双袭'):
-                sx, sy, ex, ey = unit['dash_path']
-                Draw.line(surface, (151, 215, 255), (sx - camera, sy), (ex - camera, ey), 2)
-                Draw.ellipse(surface, AMBER, (ex - camera - 30, ey - 8, 60, 16), 2)
-            elif move == '冰棱雨':
-                count = 7 if unit['phase'] == 2 else 5
-                for i in range(count):
-                    wx = unit['mark'][0] - camera - (count // 2 - i) * 66 + 38
-                    Draw.line(surface, (151, 215, 255), (wx, 145), (wx - 8, 171), 2)
-        elif unit['fire'] and not frozen and kind == 'bulwark':
-            for offset in (31, 44):
-                sx = x + unit['facing'] * offset
-                Draw.line(surface, AMBER, (sx, hitbox.bottom - 12), (sx + unit['facing'] * 7, hitbox.bottom - 6), 2)
-                Draw.line(surface, AMBER, (sx + unit['facing'] * 7, hitbox.bottom - 6), (sx, hitbox.bottom), 2)
-        elif unit['fire'] and not frozen and kind != 'mortar':
-            reach = 118 if kind == 'boss' else 77
-            charge = max(0, min(1, 1 - (unit['fire'] - world.clock) / 52))
-            end = x + reach * unit['dx'], y + reach * unit['dy']
-            muzzle = x + unit['dx'] * 17, y + unit['dy'] * 12
-            tint = SHOT_TINT.get(unit.get('load'), DANGER)
-            Draw.line(surface, tint, muzzle, end, 1 + charge)
-            Draw.circle(surface, tint, end, 6 + charge * 3, 1)
-            Draw.circle(surface, tint, muzzle, 3 + charge * 4)
-        elif dashing:
-            for i in (1, 2, 3):
-                Draw.circle(surface, (153, 132, 220), (x - i * unit['dx'] * 10, y - i * unit['dy'] * 11), 5 - i, 1)
+                label_width = 145 if kind == 'prism' else 113 if kind == 'sapper' else 60
+                world_label(surface, x, hitbox.top - 33, spec.tell, color, label_width, urgent=True)
+        elif kind == 'boss':
+            if unit.get('move'):
+                world_label(surface, max(55, min(905, x)), hitbox.top - 38, unit['move'],
+                            AMBER, 102, urgent=True)
+        else:
+            size = 12 + (unit['fire'] - world.clock) % 8
+            muzzle = x + unit['facing'] * 16, y - (20 if kind == 'mortar' else 3)
+            tint = SHOT_TINT.get(unit.get('load'), AMBER)
+            effect_sprite(surface, 'muzzle', *muzzle, size, size, tint=tint, opacity=192)
     for shot in world.shots:
         draw_hostile_round(surface, shot, camera, world.clock)
 
 
-def draw_hero(surface, x, y, tick, character, facing, low, moving, grounded, weapon, cast, shot, aim, boost, alive):
+def draw_hero(surface, x, y, tick, character, facing, low, moving, grounded, weapon, cast, shot, aim, boost, alive,
+              *, climbing=False):
     now = tick * 1000 // 60
     shot_age = now - shot
     firing = 0 <= shot_age < 90
-    pose = armed_pose(tick, low, moving, grounded)
-    if cast is not None and 0 <= now - cast < CAST_POSE_MS:
+    climbing = climbing and alive
+    low = low and not climbing
+    pose = armed_pose(tick, low, moving, grounded, climb_y=y if climbing else None)
+    if not climbing and cast is not None and 0 <= now - cast < CAST_POSE_MS:
         pose = 'cast'
     if not alive:
         low, pose = True, 'low'
@@ -611,12 +536,10 @@ def draw_hero(surface, x, y, tick, character, facing, low, moving, grounded, wea
     height = 43 if low else 65
     width = height * art.get_width() / art.get_height() if art else 52
     feet = y - (pose == 'run')
-    Draw.ellipse(surface, (9, 18, 25), (x - 24, y - 3, 48, 9))
+    if not climbing:
+        Draw.ellipse(surface, (9, 18, 25), (x - 24, y - 3, 48, 9))
     if now < boost and alive:
-        Draw.ellipse(surface, (109, 227, 222), (x - 30, y - 6, 60, 13), 2)
-        for i in range(5):
-            theta = tick * .12 + i * math.tau / 5
-            Draw.circle(surface, (178, 246, 239), (x + math.sin(theta) * 30, y - 12 - (i * 19 + tick) % 46), 2)
+        effect_sprite(surface, 'water_aura', x, y - 7, 67, 29, opacity=152 + 38 * math.sin(tick * .2))
     body = sprite(surface, art, x, feet, width, height, facing < 0)
     if pose == 'cast' or not alive:
         return
@@ -638,7 +561,11 @@ def draw_hero(surface, x, y, tick, character, facing, low, moving, grounded, wea
             grip = grip.clip(body_rect)
             surface.surface.blit(body_image, grip, grip.move(-body_rect.x, -body_rect.y))
     if firing:
-        draw_muzzle_flash(surface, muzzle_position(hand, gun, aim, facing), aim, weapon, 1 - shot_age / 90, scale=.62)
+        mx, my = muzzle_position(hand, gun, aim, facing)
+        strength = 1 - shot_age / 90
+        reach = 14 + (20 if weapon == 'sniper' else 12) * strength
+        effect_beam(surface, 'muzzle', (mx, my), (mx + aim[0] * reach, my + aim[1] * reach),
+                    17 + (6 if weapon == 'shotgun' else 0), opacity=250 * strength)
 
 
 def draw_rescue(surface, x, y, progress, label):
@@ -693,7 +620,7 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
                   crouching, abs(actor.vx) > 5, actor.grounded, player.current_weapon,
                   player.animation_skill_at, -1000 if now < actor.radiation.laser_until else player.last_shot_time,
                   getattr(actor, 'aim', None),
-                  player.water_boost_until, alive)
+                  player.water_boost_until, alive, climbing=actor.climbing)
     if alive and now < player.fire_shield_until and player.fire_shield_hits:
         draw_fire_shield(hero_surface, x, y, tick, crouching)
     if not alive and getattr(actor, 'view_party', False):
@@ -708,7 +635,7 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
         shot = -1000 if now < mate.get('laser_until', 0) else mate.get('shot', -1000)
         draw_hero(hero_surface, x, y, tick, mate.get('character'), mate['facing'], mate['crouching'], mate.get('moving'),
                   mate.get('grounded', True), mate.get('weapon', 'pistol'), mate.get('cast'), shot, mate.get('aim'),
-                  mate.get('boost', 0), mate['alive'])
+                  mate.get('boost', 0), mate['alive'], climbing=mate.get('climbing', False))
         if mate['alive']:
             deadline, hits = mate.get('shield', (0, 0))
             if now < deadline and hits:

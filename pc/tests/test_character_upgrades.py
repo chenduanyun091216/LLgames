@@ -93,10 +93,10 @@ class CharacterUpgradeTests(unittest.TestCase):
 
     def test_successful_cast_rolls_once_with_exact_boundary_and_durations(self):
         cases = (
-            ('ice', 'enemy_freeze_until', (1000, 2000, 3000)),
+            ('ice', 'enemy_freeze_until', (1500, 2000, 2500)),
             ('water', 'swift_field_until', (4000, 6000, 8000)),
             ('fire', 'fire_shield_until', (10000, 10000, 10000)),
-            ('radiation', 'radiation_field_until', (5000, 7000, 9000)),
+            ('radiation', 'radiation_field_until', (8000, 8000, 8000)),
         )
         for key, attr, durations in cases:
             for level, duration in enumerate(durations, 1):
@@ -131,18 +131,18 @@ class CharacterUpgradeTests(unittest.TestCase):
         game.boss_projectiles = [shot]
         self.cast(game, .0)
         original_x = boss.x
-        for now in (self.now + 17, self.now + 2999):
+        for now in (self.now + 17, self.now + 2499):
             config.campaign_time_ms = now
             game.update()
             self.assertEqual((boss.x, enemy.y), (original_x, 210))
             self.assertEqual(game.boss_projectiles, [shot])
         self.assertGreater(shot.y, 240)
-        config.campaign_time_ms = self.now + 3000
+        config.campaign_time_ms = self.now + 2500
         game.update()
         self.assertNotEqual(boss.x, original_x)
         self.assertGreater(enemy.y, 210)
         self.assertEqual(game.boss_projectiles, [shot])
-        config.campaign_time_ms = self.now + 3400
+        config.campaign_time_ms = self.now + 2900
         game.update()
         self.assertEqual(len(game.boss_projectiles), 7)
 
@@ -151,14 +151,20 @@ class CharacterUpgradeTests(unittest.TestCase):
         self.equip(game, 'water', 1)
         self.cast(game, .0)
         game.player.last_shot_time = self.now
-        self.assertFalse(game.player.can_shoot(self.now + 399))
-        self.assertTrue(game.player.can_shoot(self.now + 400))
+        self.assertFalse(game.player.can_shoot(self.now + 347))
+        self.assertTrue(game.player.can_shoot(self.now + 348))
         self.assertAlmostEqual(game._player_speed(game.player, self.now + 3999), 5.2 * 1.25)
         self.assertAlmostEqual(game._player_speed(game.player, self.now + 4000), 5.2)
         game.player.last_shot_time = self.now + 4000
-        self.assertFalse(game.player.can_shoot(self.now + 4267))
+        self.assertFalse(game.player.can_shoot(self.now + 4399))
+        self.assertTrue(game.player.can_shoot(self.now + 4400))
+        with patch('game_core.game.random.random', return_value=.25):
+            game._handle_mobile_action('skill2')
+        game.player.last_shot_time = self.now
+        self.assertFalse(game.player.can_shoot(self.now + 313))
+        self.assertTrue(game.player.can_shoot(self.now + 314))
 
-        for level, hits in ((1, 2), (2, 3), (3, 4)):
+        for level, hits in enumerate((4, 5, 6), 1):
             with self.subTest(level=level):
                 game = self.game()
                 self.equip(game, 'fire', level)
@@ -187,16 +193,18 @@ class CharacterUpgradeTests(unittest.TestCase):
                 game = self.game()
                 game._trigger_boss()
                 game.boss.entered, game.boss.y = True, 100
+                if radiation:
+                    self.equip(game, 'radiation', 1)
+                    with patch('game_core.game.random.random', return_value=0):
+                        game._handle_mobile_action('dart')
                 self.equip(game, 'ice', 1)
                 self.cast(game, .0)
-                if radiation:
-                    game.player.radiation_field_until = self.now + 2000
                 game._shoot(self.now)
                 bullet = game.bullets[0]
                 enemy = Enemy(config.ENEMY_DEFS[0])
                 enemy.y, enemy.max_hp = 210, 100
-                boost = 2 if radiation else 1
-                for offset, multiplier in ((999, 1.5 * boost), (1000, boost)):
+                boost = 1.8 if radiation else 1
+                for offset, multiplier in ((1499, 1.5 * boost), (1500, boost)):
                     config.campaign_time_ms = self.now + offset
                     damage_before = enemy.damage_taken
                     game._apply_bullet_passive(enemy, bullet, config.game_ticks())
@@ -223,7 +231,10 @@ class CharacterUpgradeTests(unittest.TestCase):
         self.assertEqual(enemy.burn_hits, 1.5)
         config.campaign_time_ms = self.now + 1000
         game._update_enemies(config.game_ticks(), [])
-        self.assertEqual(enemy.burn_hits, 2.5)
+        self.assertEqual(enemy.burn_hits, 3)
+        config.campaign_time_ms = self.now + 1500
+        game._update_enemies(config.game_ticks(), [])
+        self.assertEqual(enemy.burn_hits, 4)
 
     def test_field_timer_stays_near_the_character_when_it_can_clear_a_button_to_the_side(self):
         game = self.game()
@@ -250,7 +261,7 @@ class CharacterUpgradeTests(unittest.TestCase):
         self.assertTrue(surface.get_bounding_rect())
 
     def test_radiation_boosts_hits_and_all_levels_clear_only_flying_shots_once(self):
-        for level in (1, 2, 3):
+        for level, multiplier in enumerate((1.8, 1.9, 2.0), 1):
             with self.subTest(level=level):
                 config.campaign_time_ms = self.now
                 game = self.game()
@@ -263,11 +274,12 @@ class CharacterUpgradeTests(unittest.TestCase):
                 enemy = Enemy(config.ENEMY_DEFS[0])
                 enemy.y = 150
                 enemy.max_hp = 100
-                game._apply_bullet_passive(enemy, bullet, self.now)
-                self.assertEqual(enemy.damage_taken, 2 * bullet.damage)
                 end = game.player.radiation_field_until
+                self.assertEqual(end, self.now + 8000)
+                game._apply_bullet_passive(enemy, bullet, end - 1)
+                self.assertAlmostEqual(enemy.damage_taken, multiplier * bullet.damage)
                 game._apply_bullet_passive(enemy, bullet, end)
-                self.assertEqual(enemy.damage_taken, 3 * bullet.damage)
+                self.assertAlmostEqual(enemy.damage_taken, (multiplier + 1) * bullet.damage)
 
                 aimed = AbyssProjectile('guided_missile', 150, 180, speed=3, warning_ms=0, active_ms=20000)
                 queued = AbyssProjectile('guided_missile', 150, 180, speed=3, warning_ms=12000)

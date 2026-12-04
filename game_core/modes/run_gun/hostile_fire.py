@@ -2,8 +2,7 @@
 import math
 from enum import IntEnum
 
-from ...render import Draw
-from ...visuals import draw_electric_arc
+from .effect_art import effect_beam, effect_sprite, effect_trail
 
 
 class Round(IntEnum):
@@ -41,7 +40,7 @@ def aim_ray(world, source, start, target, fire_at, duration, tint, reach):
     dx, dy = target[0] - start[0], target[1] - start[1]
     length = max(1, math.hypot(dx, dy))
     end = start[0] + dx * reach / length, start[1] + dy * reach / length
-    # The warning line and the damaging segment both stop at the same crate.
+    # Cover truncates the damaging segment before the attack resolves.
     contacts = (line[0] for wall in world.cover if (line := wall.clipline(start, end)))
     end = min(contacts, key=lambda p: math.dist(p, start), default=end)
     world.rays.append([*start, *end, fire_at, fire_at + duration, source['id'], tint])
@@ -93,58 +92,29 @@ def draw_round(surface, shot, camera, clock):
     if not -30 < x < 990:
         return
     if kind in (Round.PULSE, Round.HEAVY):
-        radius = 7 if kind else 5
-        Draw.line(surface, (220, 86, 66), (x - dx * 4, y - dy * 4), (x, y), radius)
-        Draw.circle(surface, (255, 191, 104), (x, y), radius)
-        Draw.circle(surface, (255, 249, 209), (x, y), 3)
-        return
-    tint = SHOT_TINT[kind]
-    if kind in BREAKABLE:
-        radius = BREAKABLE[kind] - 2
-        Draw.circle(surface, (28, 48, 60), (x, y), radius)
-        Draw.circle(surface, tint, (x, y), radius, 2)
-        for i in range(4):
-            a = clock * .08 + i * math.pi / 2
-            c, s = math.cos(a), math.sin(a)
-            Draw.line(surface, tint, (x + c * (radius - 3), y + s * (radius - 3)),
-                      (x + c * (radius + 3), y + s * (radius + 3)), 2)
-        if kind == Round.CAPSULE:
-            for i in range(3):
-                theta = clock * .12 + i * math.tau / 3
-                Draw.circle(surface, (214, 255, 244), (x + 6 * math.cos(theta), y + 6 * math.sin(theta)), 2)
-        blink = kind == Round.ARMED_MINE or kind == Round.CAPSULE and end - clock < 13
-        Draw.circle(surface, (255, 243, 214) if blink and clock % 8 < 4 else tint, (x, y), 4)
-        return
-    if kind == Round.HALO:
-        Draw.circle(surface, (87, 65, 159), (x - dx * 2, y - dy * 2), 7, 2)
-        Draw.circle(surface, tint, (x, y), 7, 3)
-        return
-    length = max(1, math.hypot(dx, dy))
-    ux, uy = dx / length, dy / length
-    w = 5 if kind == Round.FROST else 3
-    Draw.polygon(surface, tint, ((x + ux * 5, y + uy * 5), (x - uy * w, y + ux * w),
-                                 (x - ux * 13, y - uy * 13), (x + uy * w, y - ux * w)))
-    Draw.line(surface, (252, 245, 222), (x, y), (x - ux * 7, y - uy * 7), 2)
+        w, h = (28, 17) if kind == Round.HEAVY else (23, 13)
+        effect_trail(surface, 'amber_bolt', x, y, dx, dy, w, h)
+    elif kind == Round.CAPSULE:
+        effect_sprite(surface, 'capsule', x, y, 27, 20, angle=clock // 3 * 10,
+                      opacity=155 if end - clock < 13 and clock % 8 < 4 else 255)
+    elif kind in BREAKABLE:
+        armed = kind == Round.ARMED_MINE
+        effect_sprite(surface, 'mine', x, y, 24, 19, angle=0 if armed else clock // 3 * 12,
+                      opacity=150 if armed and clock % 8 < 4 else 255)
+    elif kind == Round.HALO:
+        effect_sprite(surface, 'energy_shield', x, y, 19, 19, tint=(222, 166, 255))
+    else:
+        art = {Round.FROST: 'ice_blades', Round.CINDER: 'amber_bolt', Round.SHARD: 'cyan_bolt'}[kind]
+        effect_trail(surface, art, x, y, dx, dy, 24, 13)
 
 
 def draw_rays(surface, rays, camera, clock):
-    for x1, y1, x2, y2, start, _, source, tint in rays:
+    for x1, y1, x2, y2, start, end, _, tint in rays:
         if max(x1, x2) < camera or min(x1, x2) > camera + 960:
             continue
         x1, x2 = x1 - camera, x2 - camera
         if clock < start:
-            distance = math.hypot(x2 - x1, y2 - y1)
-            segments = max(1, math.ceil(distance / 22))
-            for i in range(segments):
-                a, b = i / segments, (i + .55) / segments
-                Draw.line(surface, tint, (x1 + (x2 - x1) * a, y1 + (y2 - y1) * a),
-                          (x1 + (x2 - x1) * b, y1 + (y2 - y1) * b), 2)
-            Draw.circle(surface, tint, (x1, y1), 5 + (start - clock) % 9, 2)
-        else:
-            Draw.line(surface, tuple(n // 2 for n in tint), (x1, y1), (x2, y2), 12)
-            Draw.line(surface, tint, (x1, y1), (x2, y2), 7)
-            if tint[2] > tint[0] and tint[2] > tint[1]:
-                draw_electric_arc(surface, (x1, y1), (x2, y2), tuple(tint), 240,
-                                  clock * 1000 // 60, seed=source, thickness=2)
-            else:
-                Draw.line(surface, (255, 249, 240), (x1, y1), (x2, y2), 2)
+            size = 15 + (start - clock) % 7
+            effect_sprite(surface, 'muzzle', x1, y1, size, size, opacity=186, tint=tint)
+        elif clock < end:
+            effect_beam(surface, 'beam', (x1, y1), (x2, y2), 23 + clock % 3 * 2, tint=tint)

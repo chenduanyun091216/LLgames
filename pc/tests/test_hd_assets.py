@@ -1,8 +1,9 @@
 import os
 import unittest
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
 os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
@@ -37,6 +38,30 @@ class DesktopHDAssetsTests(unittest.TestCase):
             asset_loader._image_path.cache_clear()
             self.assertEqual(Path(asset_loader._image_path(directory, clean, 'images_lg')),
                              assets / 'images' / clean)
+
+    def test_legacy_effects_with_mattes_use_standard_art_until_replaced(self):
+        bad = b'legacy redraw'
+        good = b'corrected redraw'
+        names = ('effects/lightning_reactor.png', 'bosses/mecha_lizard/effects/mecha_emp_ring.png')
+        bad_digests = dict.fromkeys(names, sha256(bad).hexdigest())
+        with TemporaryDirectory() as folder, patch.dict(asset_loader._LEGACY_4K_MATTE_DIGESTS, bad_digests):
+            assets = Path(folder)
+            directory = str(assets / 'images')
+            self.addCleanup(asset_loader._image_path.cache_clear)
+            for name in names:
+                with self.subTest(name=name):
+                    for variant, content in (('images', good), ('images_lg', bad), ('images-hd', bad)):
+                        path = assets / variant / name
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(content)
+                    self.assertEqual(Path(asset_loader._image_path(directory, name, 'images_lg')),
+                                     assets / 'images' / name)
+                    self.assertEqual(Path(asset_loader._image_path(directory, name, 'images-hd')),
+                                     assets / 'images-hd' / name)
+                    (assets / 'images_lg' / name).write_bytes(good)
+                    asset_loader._image_path.cache_clear()
+                    self.assertEqual(Path(asset_loader._image_path(directory, name, 'images_lg')),
+                                     assets / 'images_lg' / name)
 
     def test_pc_image_packs_have_identical_relative_paths(self):
         standard = Path(asset_loader.ASSET_DIR)
@@ -99,6 +124,45 @@ class DesktopHDAssetsTests(unittest.TestCase):
             self.assertEqual(game.scrolling_background(size).get_size(), size)
 
         load.assert_called_once_with('backgrounds/bg1', size, panorama=True, variant='images_lg')
+
+    def test_4k_infinite_fade_reuses_current_and_preloaded_panoramas(self):
+        from game_core import background
+        from game_core.game import Game, GameState
+
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        size = (1280, 720)
+        window = pygame.display.set_mode(size)
+        config.update_mobile_view(size)
+        game = Game(desktop_controls=True, scroll_campaign_backgrounds=True)
+        game.difficulty = config.DIFFICULTY_PRESETS['hard']
+        game.infinite_mode = True
+        game.state = GameState.PLAYING
+        background.clear_background_cache()
+        self.addCleanup(background.clear_background_cache)
+
+        def load_art(name, size, **kwargs):
+            panorama = pygame.Surface((size[0], size[1] * 2))
+            panorama.fill('orangered' if name.endswith('bg1') else 'royalblue')
+            return panorama
+
+        with patch.object(asset_loader, 'pc_4k_assets', True), \
+                patch.object(background, 'cover_image_asset', side_effect=load_art) as load:
+            game.bg = game._load_bg()
+            previous = game.scrolling_background(size)
+            next_panorama = background.load_panorama(2, size, 'images_lg')
+            game._set_infinite_background(2, 1000)
+            self.assertIs(game.scrolling_background(size).get_abs_parent(), next_panorama)
+            self.assertIs(game.bg_transition_prev.get_abs_parent(), previous.get_abs_parent())
+
+        target = RenderSurface(window, config.SCR.get_size(), size, (0, 0))
+        with patch.object(config, 'SCR', target), patch.object(config, 'campaign_time_ms', 1000), \
+                patch.object(game, '_draw_game'):
+            game.draw(draw_background=False)
+        self.assertEqual(window.get_at((size[0] - 1, size[1] - 1)), previous.get_at((size[0] - 1, size[1] - 1)))
+        self.assertIsNone(previous.get_alpha())
+        self.assertEqual(load.call_args_list, [call(f'backgrounds/bg{level}', size, panorama=True, variant='images_lg')
+                                               for level in (1, 2)])
 
     def test_native_pause_selects_4k_and_preserves_choice_across_runs(self):
         from game_core.game import Game, GameState

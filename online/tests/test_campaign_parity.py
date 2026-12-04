@@ -42,6 +42,7 @@ class CampaignParityTests(unittest.TestCase):
                 break
         shot, = room.enemy_projectiles
         self.assertIsInstance(shot, OceanSkillShot)
+        self.assertEqual(shot.shape, 'arrow')
         frame = json.loads(json.dumps(room.snapshot()))
         expected = pygame.Surface(room.world_size, pygame.SRCALPHA)
         shot.draw(expected)
@@ -49,7 +50,7 @@ class CampaignParityTests(unittest.TestCase):
         for slot, view in enumerate(views, 1):
             view.apply(frame, slot)
             restored, = view.view.enemy_projectiles
-            self.assertEqual((restored.motion, restored.travel), (shot.motion, shot.travel))
+            self.assertEqual((restored.motion, restored.shape, restored.travel), (shot.motion, shot.shape, shot.travel))
             actual = pygame.Surface(room.world_size, pygame.SRCALPHA)
             restored.draw(actual)
             self.assertEqual(pygame.image.tobytes(actual, 'RGBA'), pygame.image.tobytes(expected, 'RGBA'))
@@ -60,6 +61,70 @@ class CampaignParityTests(unittest.TestCase):
         second.x, second.y = shot.x, shot.y
         room._update_enemy_projectiles(config.game_ticks(), [])
         self.assertEqual((first.hp, second.hp), (first_hp, second_hp - 1))
+        self.assertFalse(room.enemy_projectiles)
+
+    def test_flounder_aims_past_a_teammate_behind_it_and_cancels_if_its_target_leaves(self):
+        room = OnlineGame(start_level=4)
+        first, second = room.players
+        enemy = Enemy(next(e for e in config.ENEMY_DEFS if e['key'] == 'flounder'))
+        enemy.x, enemy.y, enemy.speed = config.battle_center_x(), 200, 0
+        enemy.last_attack_time, enemy.attack_interval = 0, 1000
+        room.enemies.append(enemy)
+        room.tick, room.last_spawn_time = 8 * config.FPS, 8000
+        muzzle_y = enemy.y + enemy.h - 8
+        first.x, first.y = enemy.x, muzzle_y - 90
+        second.x, second.y = enemy.x + 140, muzzle_y + 170
+
+        room.step()
+        self.assertGreater(enemy.special_attack_at, config.game_ticks())
+        self.assertGreater(enemy.special_aim, 0)
+        first.y = second.y
+        room.remove_player(second.slot)
+        room.step()
+        self.assertEqual(enemy.special_attack_at, 0)
+        self.assertFalse(room.enemy_projectiles)
+
+    def test_slime_projectile_round_trip_reaches_the_second_seat_at_range(self):
+        from game_core.ocean_skills import OceanSkillShot
+
+        room = OnlineGame(start_level=4)
+        first, second = room.players
+        view = Presentation(pygame.Surface(room.world_size), integrated=True)
+        enemy = Enemy(next(e for e in config.ENEMY_DEFS if e['key'] == 'nudibranch'))
+        enemy.x, enemy.y, enemy.speed = config.battle_center_x(), 180, 0
+        enemy.last_attack_time, enemy.attack_interval = 0, 1000
+        room.enemies.append(enemy)
+        room.tick, room.last_spawn_time = 8 * config.FPS, 8000
+        second.x, second.y = enemy.x + 110, enemy.y + 230
+        first.x, first.y = enemy.x - 240, second.y
+        initial = first.hp, second.hp
+        room.step()
+        self.assertGreater(enemy.special_attack_at, config.game_ticks())
+        self.assertFalse(room.enemy_projectiles)
+        for _ in range(2 * config.FPS):
+            room.step()
+            if room.enemy_projectiles:
+                break
+        shot, = room.enemy_projectiles
+        self.assertIsInstance(shot, OceanSkillShot)
+        self.assertEqual((first.hp, second.hp), initial)
+        self.assertGreater(shot.angle, 0)
+        frame = json.loads(json.dumps(room.snapshot()))
+        view.apply(frame, 2)
+        restored, = view.view.enemy_projectiles
+        self.assertEqual((restored.shape, restored.travel, tuple(restored.tint)),
+                         (shot.shape, shot.travel, shot.tint))
+        expected = pygame.Surface(room.world_size, pygame.SRCALPHA)
+        actual = expected.copy()
+        shot.draw(expected)
+        restored.draw(actual)
+        self.assertTrue(expected.get_bounding_rect().width)
+        self.assertEqual(pygame.image.tobytes(actual, 'RGBA'), pygame.image.tobytes(expected, 'RGBA'))
+        view.draw()
+
+        for _ in range(2 * config.FPS):
+            room.step()
+        self.assertEqual((first.hp, second.hp), (initial[0], initial[1] - 1))
         self.assertFalse(room.enemy_projectiles)
 
     def test_niu_slam_damages_only_players_hit_by_the_axe(self):
@@ -281,10 +346,13 @@ class CampaignParityTests(unittest.TestCase):
             game.lives = game.player.gold = 0
             whale = game.boss
             whale.hp = whale.max_hp * .76
-            # Advance to the first summon, then defeat it with a teammate's bullet.
-            game.tick = 56
-            game.step()
+            # Let the first summon enter from the top before a teammate shoots it.
+            for _ in range(3 * config.FPS):
+                game.step()
+                if game.enemies and game.enemies[0].y >= Enemy.ENTRY_END_Y:
+                    break
             enemy = game.enemies[0]
+            self.assertGreaterEqual(enemy.y, Enemy.ENTRY_END_Y)
             bullet = Bullet(*enemy.rect().center, config.WEAPON_DEFS['sniper'], 'sniper')
             bullet.source_player = game.all_players[-1]
             bullet.speed = 0
@@ -322,7 +390,7 @@ class CampaignParityTests(unittest.TestCase):
         game._trigger_boss()
         whale = game.boss
         whale.hp = whale.max_hp * .76
-        whale.on_minion_defeated(config.game_ticks())
+        whale.on_minion_defeated(config.game_ticks(), 3)
         for _ in range(95):
             game.step()
         self.assertEqual(whale.phase, 'inside')

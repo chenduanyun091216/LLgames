@@ -9,7 +9,7 @@ HOLD_MS = 1200
 FEEDBACK_MS = 1500
 CHEST_RADIUS = 52
 FULL_HEALTH_GOLD = 4
-PEARL_BUFF_MS = 4000
+PEARL_BUFF_MS = 10000
 
 
 def place_targets(event, chapter):

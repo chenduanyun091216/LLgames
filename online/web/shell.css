@@ -20,3 +20,6 @@
   .actions{bottom:max(8px,env(safe-area-inset-bottom));right:12px;grid-template-columns:repeat(3,44px);gap:4px}
   .actions button{padding:4px 2px;font-size:13px;white-space:nowrap}
 }
+:root { font-family: "TTgames UI", system-ui, sans-serif; }
+.panel h1 { font: 400 25px "TTgames Title", "TTgames UI", system-ui, sans-serif; }
+button.primary { font-weight: 500; }

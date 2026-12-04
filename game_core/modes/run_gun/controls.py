@@ -19,7 +19,7 @@ DEFAULT_BINDINGS.update(jump=pygame.K_k, skill1=pygame.K_u, skill2=pygame.K_i)
 # Each scene keeps the same thumb positions as the foot controls.
 SORTIE_ACTIONS = {
     'dock': {'shoot': '射击', 'use': '救援 / 登艇'},
-    'canal': {'shoot': '舰炮', 'use': '救援 / 挂缆'},
+    'canal': {'shoot': '舰炮', 'jump': '导弹', 'use': '救援 / 挂缆'},
     'repair': {'use': '检修'}, 'gantry': {'use': '起吊 / 落钩'},
     'service': {'use': '检修'}, 'cross': {'use': '支撑 / 推车'},
     'pier': {'shoot': '射击', 'use': '登艇'}, 'dive': {'shoot': '鱼雷', 'use': '声呐 / 拖救'},

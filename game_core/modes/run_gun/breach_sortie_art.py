@@ -9,8 +9,9 @@ from ...render import Draw
 from .breach_sorties import (BELLS, CASES, CRADLE, CRANES, DAVIT, DOCK_END, FANS, FUSE_TICKS,
                              GAPS, LOWER, MINES, SALVAGE_SILLS, SILLS, SUB_END, UPPER, VENTS,
                              WORKER, clamp)
+from .effect_art import effect_beam, effect_sprite, effect_trail
 from .hud import AMBER, DANGER, MINT, bar, panel, text
-from .pose import hero_asset
+from .pose import climb_pose, hero_asset
 
 
 STEEL, EDGE, WATER, SIGNAL = (49, 72, 83), (144, 171, 174), (63, 168, 185), (253, 206, 109)
@@ -61,20 +62,13 @@ def platform(s, a, b, y, thick=22):
 
 
 def ladder(s, x, top, bottom):
-    Draw.line(s, RUST, (x-14, top), (x-14, bottom), 5)
-    Draw.line(s, AMBER, (x+14, top), (x+14, bottom), 4)
-    for y in range(top+6, bottom, 15):
-        Draw.line(s, AMBER, (x-13, y), (x+13, y), 3)
+    pic(s, 'modes/run_gun/ladder.png', x, (top + bottom) / 2, 28, bottom - top)
 
 
 def flash(s, x, y, age):
     if 0 <= age < 23 and -85 < x < 1030:
-        for i in range(11):
-            angle = i / 11 * math.tau
-            r = 8 + age * 2.6
-            start = (x + math.cos(angle) * r * .6, y + math.sin(angle) * r * .6)
-            end = (x + math.cos(angle) * r, y + math.sin(angle) * r)
-            Draw.line(s, AMBER if i % 2 else DANGER, start, end, 3)
+        size = 36 + age * 4
+        effect_sprite(s, 'blast', x, y, size, size, opacity=250 - age * 10)
 
 
 @lru_cache(maxsize=4)
@@ -105,8 +99,10 @@ def worker(s, e, x, swimming=False):
             dist = (e.tick + 12*i) % 44
             Draw.circle(s,(134,214,222),(x-e.facing*(18+dist),e.y-5-dist*.35),2,1)
         return
-    pose = 'low' if e.riding >= 0 else 'run' if e.tick // 8 % 2 else 'idle'
-    pic(s, hero_asset(getattr(e, 'operator', None), pose), x, e.y-22, 36, 45, e.facing < 0)
+    climbing = e.phase in ('wire', 'armed') and UPPER < e.y < LOWER
+    pose = (climb_pose(e.y) if climbing else 'low' if e.riding >= 0
+            else 'run' if e.tick // 8 % 2 else 'idle')
+    pic(s, hero_asset(getattr(e, 'operator', None), pose), x, e.y-22, 32 if climbing else 36, 45, e.facing < 0)
 
 
 def sub(s, x, y, tick, face=1):
@@ -144,12 +140,7 @@ def pressure_sill(s, x, gap, seam, health):
 
 def mine(s, x, y, tick):
     Draw.line(s, STEEL, (x,y+12),(x-4,470),2)
-    for i in range(8):
-        a = i*math.tau/8
-        Draw.line(s, RUST,(x+9*math.cos(a),y+9*math.sin(a)),(x+18*math.cos(a),y+18*math.sin(a)),4)
-    Draw.circle(s, INK,(x,y),13)
-    Draw.circle(s, EDGE,(x,y),13,2)
-    Draw.circle(s, DANGER if tick%45<28 else RUST,(x-3,y-3),4)
+    effect_sprite(s, 'mine', x, y, 36, 27, opacity=230 if tick % 45 < 28 else 172)
 
 
 def draw_tunnel(s, e):
@@ -172,7 +163,7 @@ def draw_tunnel(s, e):
         pic(s,f"modes/run_gun/{getattr(e, 'operator', 'fisher')}_run.png",e.x,378,37,54,e.facing<0)
         if e.pier_trace and e.tick-e.last_shot < 5:
             start_x, end_x = e.pier_trace
-            Draw.line(s,SIGNAL,(start_x,377),(end_x,378),2)
+            effect_beam(s, 'amber_bolt', (start_x, 377), (end_x, 378), 12)
         flash(s,e.blast[1],e.blast[2],e.tick-e.blast[0])
         return
     cam = clamp(e.x-305,0,SUB_END-690)
@@ -199,7 +190,7 @@ def draw_tunnel(s, e):
             Draw.rect(s,STEEL,(xx-10,470 if direction<0 else 85,20,9))
             for k in range(2):
                 yy=140+(e.tick*direction*2+wx+k*87)%304
-                Draw.lines(s,(98,194,204),False,[(xx-4,yy-5*direction),(xx,yy),(xx+4,yy-5*direction)],2)
+                effect_sprite(s, 'surge', xx, yy, 27, 14, angle=-90 * direction, opacity=130)
     for i,(wx,gap,seam) in enumerate(SILLS):
         xx=wx-cam
         if -55<xx<1010:
@@ -217,13 +208,13 @@ def draw_tunnel(s, e):
         if hp and -80<xx<1020:
             pic(s,'enemies/enemy_mecha_eel.png',xx,wy,74,42,e.x>wx)
             age=e.tick-e.pulse[i]
-            if age<0:
-                Draw.circle(s,MINT,(xx,wy),28,2)
-            elif 0 <= age < 46:
-                radius=32+age*2 if age<32 else 108
-                Draw.circle(s,AMBER if age<32 else DANGER,(xx,wy),radius,2 if age<32 else 4)
-                if age<32:
-                    tag(s,xx,wy-60,'放电 · 声呐干扰',AMBER,109)
+            if age < 0:
+                effect_sprite(s, 'energy_shield', xx, wy, 62, 45, opacity=124)
+            elif age < 32:
+                effect_sprite(s, 'cyan_bolt', xx, wy, 27 + age / 2, 19, opacity=195)
+                tag(s,xx,wy-60,'放电 · 声呐干扰',AMBER,109)
+            elif 32 <= age < 46:
+                effect_sprite(s, 'energy_shield', xx, wy, 216, 216, opacity=228 - (age - 32) * 12)
     for i,idx in enumerate(SALVAGE_SILLS):
         wall,_,seam=SILLS[idx]
         xx=wall+78-cam
@@ -264,10 +255,11 @@ def draw_tunnel(s, e):
             Draw.line(s,EDGE,(xx+offset,95),(xx+offset,252),5)
         tag(s,xx,146,'交互 · 上浮',MINT,96)
     for x,y,direction,_ in e.torpedoes:
-        Draw.line(s,AMBER,(x-direction*20,y),(x,y),5)
-        Draw.line(s,MINT,(x-direction*31,y),(x-direction*21,y),2)
+        effect_trail(s, 'modes/run_gun/harbor/torpedo.png', x - cam, y, direction, 0, 49, 17)
     if e.sonar and 0 <= e.tick-e.sonar < 52:
-        Draw.circle(s,(93,202,188),(e.x-cam,e.y),8+(e.tick-e.sonar)*4,2)
+        age = e.tick - e.sonar
+        size = 32 + age * 6
+        effect_sprite(s, 'water_aura', e.x - cam, e.y, size, size, opacity=175 - age * 3)
     if e.tick>=e.safe or e.tick//5%2:
         sub(s,e.x-cam,e.y,e.tick,e.facing)
     flash(s,e.blast[1]-cam,e.blast[2],e.tick-e.blast[0])

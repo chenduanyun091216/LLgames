@@ -199,7 +199,7 @@ class OrochiTests(unittest.TestCase):
 
                 def damage_boss():
                     if isinstance(boss, LeviathanBoss):
-                        boss.on_minion_defeated(config.game_ticks())
+                        boss.on_minion_defeated(config.game_ticks(), 1)
                     else:
                         boss.hit_by('pistol', 1, hit_rect=rect)
 
@@ -466,7 +466,7 @@ class OrochiTests(unittest.TestCase):
         self.assertEqual(game.boss.bdef['campaign_level'], 12)
         game.boss.gate = len(game.boss.THRESHOLDS)
         game.boss.hp = 1
-        game.boss.on_minion_defeated(config.game_ticks())
+        game.boss.on_minion_defeated(config.game_ticks(), 3)
         game.update()
         self.assertEqual(game.chapter, 13)
         self.assertEqual(game.infinite_background_level, 1)

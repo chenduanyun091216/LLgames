@@ -9,8 +9,8 @@ from .modes.run_gun import TITLE, menu as run_gun_menu
 
 
 @lru_cache(maxsize=32)
-def font_at(size, bold):
-    return config.make_font(size,bold)
+def font_at(size, bold, face=None):
+    return config.make_font(size, bold, face=face)
 
 
 @lru_cache(maxsize=128)
@@ -99,9 +99,6 @@ class RunGunMenu:
     def _return_to_menu(self):
         self.active = self.menu
 
-    def _request_exit(self):
-        self.game.request_exit(self._return_to_menu, message='退出后将返回撤离菜单。')
-
     def frame(self, events, elapsed, suspended, font, target=None, *, touch_active=None):
         self.direct = target is not None
         game = self.game
@@ -117,8 +114,8 @@ class RunGunMenu:
             for event in events:
                 if event.type == pygame.MOUSEMOTION and not getattr(event, 'touch', False):
                     game.cursor_pos = config.window_to_game(event.pos)
-            if not self.active.frame(events, elapsed, suspended, font, target, request_exit=self._request_exit,
-                                     menu_game=game):
+            if not self.active.frame(events, elapsed, suspended, font, target,
+                                     menu_game=game, touch_active=touch_active):
                 self._return_to_menu()
                 self.menu.frame((), target)
             elif self.active.state != 'playing' and game.exit_prompt is None:

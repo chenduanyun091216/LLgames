@@ -88,7 +88,7 @@ class RunGun:
         self.state = 'playing'
         self.checkpoint = (85., 400.)
         self.touch = touch
-        self.auto_fire = touch if auto_fire is None else auto_fire
+        self.auto_fire = True if auto_fire is None else auto_fire
         self.ignore_platform = None
         self.retries = 2
         self.marker_index = 0
@@ -199,9 +199,15 @@ class RunGun:
         self.camera = self.x - 345
         self.mission.sortie.board((self,), self)
 
-    def frame(self, events, elapsed, suspended, font, target=None, *, request_exit=None, menu_game=None):
+    def frame(self, events, elapsed, suspended, font, target=None, *, menu_game=None, touch_active=None):
         canvas = config.SCR
         bounds = scene_bounds(canvas)
+        paused = self.state == 'paused'
+        if paused and menu_game is not None:
+            leave = menu_game._choice_rects()[1]
+            if menu_game.handle_exit_holds(events, (leave, (pygame.K_n,)), touch_active=touch_active,
+                                           interrupted=suspended) is not None:
+                return False
         for event in events:
             if event.type == pygame.WINDOWFOCUSLOST:
                 self.reset_input()
@@ -245,9 +251,6 @@ class RunGun:
                             if 0 <= column + dx < columns and 0 <= target < len(self.STAGES):
                                 self.selection = target
                     continue
-                if fresh and self.state == 'paused' and event.key == pygame.K_n and request_exit is not None:
-                    request_exit()
-                    break
                 if fresh and (action == 'pause' or event.key in (pygame.K_RETURN, pygame.K_KP_ENTER)):
                     if self.state in ('lost', 'won'):
                         self.choose_stage()
@@ -298,12 +301,9 @@ class RunGun:
                     if menu_game is None:
                         continue
                     resume, leave = menu_game._choice_rects()
-                    if leave.collidepoint(pos) and request_exit is not None:
-                        request_exit()
-                        break
                     if resume.collidepoint(pos):
                         self.state = 'playing'
-                    else:
+                    elif not leave.collidepoint(pos):
                         menu_game._handle_pause_settings(pos, visual_only=True)
                     continue
                 if not self.touch:
@@ -326,6 +326,8 @@ class RunGun:
                 self.touch_up(event.finger_id)
             elif event.type == pygame.MOUSEBUTTONUP:
                 self.touch_up('mouse')
+        if paused and self.state != 'paused' and menu_game is not None:
+            menu_game.check_exit_hold(interrupted=True)
         if suspended:
             self.reset_input()
         if self.state == 'playing' and not suspended:
@@ -533,7 +535,8 @@ class RunGun:
         laser_mode = now < self.radiation.laser_until
         laser_muzzle = None
         if self.shooting() and not casting and (laser_mode or self.player.can_shoot(now)):
-            pose = armed_pose(self.tick, self.crouching, abs(self.vx) > 5, self.grounded)
+            pose = armed_pose(self.tick, self.crouching, abs(self.vx) > 5, self.grounded,
+                              climb_y=self.y if self.climbing else None)
             feet = self.y - (1 if pose == 'run' else 0)
             hand = hand_position(self.x, feet, self.player.character, pose, self.facing)
             gun = GUN_ART[self.player.current_weapon]

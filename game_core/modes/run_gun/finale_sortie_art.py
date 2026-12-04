@@ -1,5 +1,6 @@
 """Readable foreground machinery and hazards for the last three handovers."""
 from ...render import Draw
+from .effect_art import draw_steam, effect_sprite, effect_trail
 from .finale_sorties import (COOLING_EXIT, COOLING_FLOOR, COOLING_VALVES, COOLING_VENTS, LIFT_DOCK,
                             LIFT_FLOOR, LIFT_LANES, LIFT_TOP, TIDE_CODE, TIDE_CURRENTS, TIDE_EXIT,
                             TIDE_SEALS, VALVE_HOLD)
@@ -19,10 +20,7 @@ def cooling(surface, scene):
         Draw.ellipse(surface, tint, (x - 29, floor - 5, 58, 11), 2)
         if state in ('warning', 'steam'):
             steam = state == 'steam'
-            for i in range(6 if steam else 3):
-                dx = (i * 13 + scene.clock) % 48 - 24
-                rise = (scene.clock * 3 + i * 17) % (102 if steam else 25)
-                Draw.line(surface, tint, (x + dx, floor - rise), (x + dx + 4, floor - rise - 21), 3)
+            draw_steam(surface, x, floor, 69, 124, scene.clock, active=steam)
             sign(surface, x, floor - 144, '喷发中' if steam else '即将喷发', tint)
     for index, (x, progress) in enumerate(zip(COOLING_VALVES, scene.valves), 1):
         tint = MINT if progress == VALVE_HOLD else AMBER
@@ -43,12 +41,9 @@ def temple(surface, scene):
         Draw.line(surface, (43, 75, 75), (74, y), (887, y), 2)
     for x, offset in TIDE_CURRENTS:
         direction = scene.current_direction(offset)
-        Draw.rect(surface, (22, 86, 102), (x - 35, 158, 70, 282))
-        for i in range(6):
-            y = 175 + (44 * i + scene.clock * direction) % 242
-            points = ((x - 12, y - 5 * direction), (x, y + 5 * direction),
-                      (x + 12, y - 5 * direction))
-            Draw.lines(surface, (90, 165, 166), False, points, 2)
+        for i in range(4):
+            y = 185 + (60 * i + scene.clock * direction) % 225
+            effect_sprite(surface, 'surge', x, y, 43, 64, angle=-90 * direction, opacity=124)
     panel(surface, (320, 79, 320, 57), AMBER)
     text(surface, '门楣刻印', 480, 85, 13, AMBER, center=True)
     for slot, seal in enumerate(TIDE_CODE):
@@ -89,16 +84,13 @@ def lift(surface, scene):
     if 0 <= scene.height - LIFT_DOCK < 75:
         sign(surface, 481, 94, '维修层已通过', MINT)
     for x, y in scene.shots:
-        Draw.line(surface, (255, 213, 139), (x, y), (x, y + 14), 4)
+        effect_trail(surface, 'amber_bolt', x, y, 0, -1, 24, 11)
     for x, y, release in scene.debris:
         if scene.clock < release:
-            Draw.line(surface, AMBER, (x, 151), (x, floor - 18), 2)
+            effect_sprite(surface, 'debris', x, y, 39, 36, opacity=143)
             sign(surface, x, 128, '落石', AMBER)
         else:
-            points = ((x - 13, y - 12), (x + 12, y - 15), (x + 21, y + 3),
-                      (x + 2, y + 16), (x - 19, y + 6))
-            Draw.polygon(surface, (96, 86, 109), points)
-            Draw.polygon(surface, DANGER, points, 2)
+            effect_sprite(surface, 'debris', x, y, 42, 38, angle=5 * ((scene.clock - release) // 2 % 72))
     x = scene.x
     if scene.clock >= scene.safe_until or scene.clock // 5 % 2 == 0:
         pic(surface, 'sortie_hoist', x, floor, 115, 102)

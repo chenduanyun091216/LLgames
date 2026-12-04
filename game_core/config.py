@@ -4,6 +4,9 @@
 import os
 import math
 import sys
+from functools import lru_cache
+from io import BytesIO
+
 import pygame
 
 # ── 屏幕 ─────────────────────────────────────────────────────────────────────
@@ -182,14 +185,15 @@ _CHAR_KEYS_ORDERED = ['ice', 'water', 'fire', 'radiation']
 
 CHARACTER_FIELD_CHANCE = 0.25
 CHARACTER_FIELDS = {
-    'ice': {'name': '冰冻结界', 'duration_ms': (1000, 2000, 3000),
+    'ice': {'name': '冰冻结界', 'duration_ms': (1500, 2000, 2500),
             'detail': '冻结全场敌人（含首领），期间受到的伤害 +50%', 'damage': 1.5},
-    'water': {'name': '迅猛结界', 'duration_ms': (4000, 6000, 8000), 'detail': '全队移速 +25%',
-              'move_speed': 1.25},
+    'water': {'name': '迅猛结界', 'duration_ms': (4000, 6000, 8000),
+              'detail': '全队移速 +25%，攻速 +15%', 'move_speed': 1.25, 'fire_speed_bonus': 0.15},
     'fire': {'name': '火甲结界', 'duration_ms': (10000, 10000, 10000),
-             'detail': '每人抵挡 2/3/4 次伤害', 'hits': (2, 3, 4)},
-    'radiation': {'name': '强化结界', 'duration_ms': (5000, 7000, 9000),
-                  'detail': '全队伤害 +100%，结束清除飞行敌弹', 'damage': 2, 'wave_ms': 500},
+             'detail': '每人抵挡 4/5/6 次伤害', 'hits': (4, 5, 6)},
+    'radiation': {'name': '强化结界', 'duration_ms': (8000, 8000, 8000),
+                  'detail': '全队伤害 +80/90/100%，到期清除飞行敌弹',
+                  'damage': (1.8, 1.9, 2.0), 'wave_ms': 500},
 }
 
 TRENCH_ENEMIES = (
@@ -446,29 +450,29 @@ def get_level_enemy_defs(level_config):
 #  字体
 # ═══════════════════════════════════════════════════════════════════════════════
 
-_CHINESE_FONT = None
-_font_candidates = [
-    os.path.join(os.path.dirname(os.path.dirname(__file__)), 'assets', 'fonts', 'NotoSansCJKsc-Regular.otf'),
-]
-if sys.platform == 'win32':
-    _font_candidates.append(os.path.join(os.environ.get('WINDIR', r'C:\Windows'), 'Fonts', 'msyh.ttc'))
-_font_candidates.extend([
-    '/System/Library/Fonts/PingFang.ttc',
-    '/System/Library/Fonts/Hiragino Sans GB.ttc',
-    '/System/Library/Fonts/STHeiti Medium.ttc',
-    '/System/Library/Fonts/STHeiti Light.ttc',
-])
-for _p in _font_candidates:
-    if os.path.exists(_p):
-        _CHINESE_FONT = _p
-        break
+_FONT_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'assets', 'fonts')
+_FONT_FILES = {
+    'regular': 'NotoSansSC-Regular.otf',
+    'medium': 'NotoSansSC-Medium.otf',
+    'title': 'SmileySans-Oblique.otf',
+    'number': 'TTgamesNumbers-SemiBold.ttf',
+}
 
-def make_font(size, bold=False):
-    if _CHINESE_FONT:
-        font = pygame.font.Font(_CHINESE_FONT, size)
-        font.set_bold(bold)
-        return font
-    return pygame.font.SysFont('pingfangsc,hiraginosansgb,stheitimedium', size, bold=bold)
+
+@lru_cache(maxsize=len(_FONT_FILES))
+def _font_bytes(path):
+    with open(path, 'rb') as font_file:
+        return font_file.read()
+
+
+def make_font(size, bold=False, *, face=None):
+    if face is None:
+        face = 'medium' if bold else 'regular'
+    path = os.path.join(_FONT_DIR, _FONT_FILES[face])
+    if sys.platform == 'win32':
+        # FreeType seeks repeatedly when opening CJK fonts at a new size.
+        return pygame.font.Font(BytesIO(_font_bytes(path)), size)
+    return pygame.font.Font(path, size)
 
 # PC、Web 与联机共用的权威战役数值。三元组按简单、中等、困难排列。
 CAMPAIGN_KILLS = ((12, 14, 15), (15, 17, 18), (17, 20, 21), (19, 22, 24),
@@ -492,38 +496,97 @@ CAMPAIGN_ENEMY_HASTE = {'chance': (.05, .08, .12), 'progress': .25, 'duration_ms
 CAMPAIGN_ELITE_FANS = {'octopus': (-14, 0, 14), 'shark': (-22, 0, 22)}
 
 
-def _ocean_skill(level, motion, warning_ms, speed, color, *, aimed=True, angles=(0,), rush_distance=None):
-    return dict(level=level, motion=motion, warning_ms=warning_ms, speed=speed,
-                color=color, aimed=aimed, angles=angles, rush_distance=rush_distance)
+def _ocean_skill(level, motion, warning_ms, speed, color, *, shape, forward_only=False,
+                 angles=(0,), reach=None, size=(1., 1.), burst=None, retarget=False, effect=None, action=None):
+    return dict(level=level, motion=motion, warning_ms=warning_ms, speed=speed, color=color,
+                shape=shape, forward_only=forward_only, angles=angles, reach=reach,
+                size=size, burst=burst, retarget=retarget, effect=effect, action=action)
 
 
-# One skill replaces an ordinary volley. New patterns enter the regular waves in batches.
+# One cast replaces an ordinary volley. A burst keeps its own spacing after the warning.
 OCEAN_WAVE_SKILLS = {
-    'seahorse':     _ocean_skill(2, 'straight', 850, 3.4, (113, 229, 255)),
-    'crab':         _ocean_skill(2, 'straight', 850, 2.9, (255, 163, 104), aimed=False, angles=(-25, 25)),
-    'goldfish':     _ocean_skill(2, 'wave', 850, 3.0, (255, 206, 104), aimed=False),
-    'lobster':      _ocean_skill(3, 'punch', 850, 3.8, (255, 149, 93)),
-    'jellyfish':    _ocean_skill(3, 'wave', 950, 2.6, (147, 210, 255), aimed=False, angles=(-23, 23)),
-    'turtle':       _ocean_skill(3, 'rush', 1000, 3.6, (155, 231, 147), rush_distance=112),
-    'octopus_pink': _ocean_skill(3, 'ink', 900, 3.0, (235, 158, 236)),
-    'scallop':      _ocean_skill(4, 'pearl', 900, 3.9, (255, 224, 180)),
-    'flounder':     _ocean_skill(4, 'rush', 950, 4.3, (232, 203, 143), rush_distance=138),
-    'crab_red':     _ocean_skill(4, 'punch', 950, 3.6, (255, 129, 103), aimed=False, angles=(-20, 20)),
-    'nudibranch':   _ocean_skill(4, 'ink', 900, 2.4, (202, 153, 255), aimed=False),
-    'mantis_shrimp': _ocean_skill(5, 'punch', 900, 4.8, (152, 255, 198)),
-    'starfish':     _ocean_skill(5, 'straight', 950, 2.8, (255, 174, 123), aimed=False, angles=(-32, 0, 32)),
-    'sea_cucumber': _ocean_skill(5, 'pearl', 900, 3.1, (255, 161, 98), aimed=False),
-    'cuttlefish':   _ocean_skill(5, 'ink', 900, 3.5, (165, 178, 255)),
+    'seahorse':     _ocean_skill(2, 'straight', 950, 6.3, (113, 229, 255), shape='arrow',
+                                size=(1.36, 1.42), burst=(3, 145)),
+    'crab':         _ocean_skill(2, 'straight', 850, 4.8, (255, 163, 104), shape='blade',
+                                forward_only=True, burst=(2, 145), retarget=True),
+    'goldfish':     _ocean_skill(2, 'straight', 950, 8.6, (114, 230, 255), shape='bubble',
+                                forward_only=True, effect='bubble'),
+    'lobster':      _ocean_skill(3, 'straight', 1175, 4.5, (255, 142, 131), shape='fist',
+                                reach=465, size=(3.75, 1.36)),
+    'jellyfish':    _ocean_skill(3, 'grow', 1050, 4.0, (151, 223, 255), shape='pearl', reach=365),
+    'turtle':       _ocean_skill(3, 'straight', 1125, 4.3, (101, 231, 211), shape='ripple',
+                                reach=400, size=(2.45, .69)),
+    'octopus_pink': _ocean_skill(3, 'ink', 975, 5.7, (235, 158, 236), shape='ink', reach=370,
+                                size=(1.46, 1.4), effect='pink_ink'),
+    'scallop':      _ocean_skill(4, 'pearl', 1000, 4.9, (255, 224, 180), shape='pearl', effect='shatter'),
+    'flounder':     _ocean_skill(4, 'straight', 1100, 4.75, (232, 203, 143), shape='blade',
+                                forward_only=True, angles=(-22, 22), reach=380),
+    'crab_red':     _ocean_skill(4, 'punch', 950, 5.65, (255, 129, 103), shape='blade',
+                                forward_only=True, reach=350, burst=(2, 145), retarget=True),
+    'nudibranch':   _ocean_skill(4, 'straight', 1100, 3.8, (215, 244, 143), shape='ink', reach=375,
+                                size=(1.18, 1.15), effect='slime'),
+    'mantis_shrimp': _ocean_skill(5, 'punch', 1000, 5.8, (152, 255, 198), shape='fist',
+                                reach=370, burst=(2, 190), retarget=True),
+    'starfish':     _ocean_skill(5, 'straight', 950, 3.6, (255, 174, 123), shape='star',
+                                forward_only=True, angles=(-32, 0, 32), size=(1.2, 1.2)),
+    'sea_cucumber': _ocean_skill(5, 'ember', 900, 4.2, (255, 161, 98), shape='ember', forward_only=True),
+    'cuttlefish':   _ocean_skill(5, 'ink', 1000, 6.1, (165, 178, 255), shape='ink', reach=390,
+                                size=(1.58, 1.46), effect='blind'),
 }
-OCEAN_SKILL_GAP_MS = (3200, 2800, 2500)
+OCEAN_SKILL_OPENING_MS = (2050, 1750, 1550)
+OCEAN_SKILL_GAP_MS = (2150, 1750, 1550)
 
 CAMPAIGN_SPECIAL_ENEMY_ATTACKS = {
     **OCEAN_WAVE_SKILLS,
-    'puffer': {'level': 3, 'opening_ms': 2600, 'warning_ms': 650, 'angles': (-42, -21, 0, 21, 42),
-               'speed': 2.8, 'aimed': False, 'color': (255, 167, 75)},
-    'anglerfish': {'level': 4, 'opening_ms': 2500, 'warning_ms': 800, 'angles': (0,),
-                   'speed': 5.2, 'aimed': True, 'color': (123, 241, 194)},
+    'puffer': {'level': 3, 'opening_ms': 2400, 'warning_ms': 850, 'angles': (-42, -21, 0, 21, 42),
+               'speed': 3.7, 'forward_only': True, 'shape': 'spine', 'color': (255, 180, 99),
+               'effect': 'chain'},
+    'anglerfish': {'level': 4, 'opening_ms': 2300, 'warning_ms': 900, 'angles': (0,),
+                   'speed': 6.1, 'shape': 'lure', 'color': (123, 241, 194), 'size': (1.32, 1.3)},
 }
+
+ELITE_MINION_SKILLS = {
+    'octopus': _ocean_skill(0, 'strike', 1000, 12, (255, 164, 90), shape='tentacle',
+                            reach=435, action='rush'),
+    'shark': _ocean_skill(0, 'strike', 1020, 15, (139, 224, 255), shape='bite',
+                          reach=465, action='rush'),
+}
+
+TEMPLE_MINION_SKILLS = {
+    'ancient_nautilus': _ocean_skill(0, 'straight', 920, 12, (82, 232, 216), shape='shell',
+                                      forward_only=True, action='dive'),
+    'ancient_trilobite': _ocean_skill(0, 'straight', 670, 4.55, (249, 192, 114), shape='armor_shard',
+                                       forward_only=True, angles=(-28, 0, 28)),
+    'ancient_ray': _ocean_skill(0, 'straight', 790, 5.35, (100, 230, 237), shape='rune_blade',
+                                 burst=(3, 145), forward_only=True),
+    'ancient_turtle': _ocean_skill(0, 'grow', 680, 0, (115, 240, 179), shape='bone_ring', action='guard'),
+    'ancient_seahorse': _ocean_skill(0, 'straight', 860, 4.95, (254, 219, 109), shape='trident',
+                                      burst=(3, 160), retarget=True),
+    'ancient_scallop': _ocean_skill(0, 'pearl', 790, 5.8, (255, 232, 171), shape='pearl', size=(1.35, 1.35)),
+}
+
+TRENCH_MINION_SKILLS = {
+    'trench_urchin': _ocean_skill(0, 'straight', 820, 4.3, (219, 183, 255), shape='spine',
+                                   angles=(-64, -43, -21, 0, 21, 43, 64), forward_only=True),
+    'trench_ammonite': _ocean_skill(0, 'wave', 800, 4.0, (255, 177, 106), shape='shell',
+                                     size=(1.27, 1.27)),
+    'trench_jelly': _ocean_skill(0, 'grow', 820, 3.3, (189, 191, 255), shape='bone_ring',
+                                  forward_only=True),
+    'trench_anomalocaris': _ocean_skill(0, 'sweep', 775, 5.0, (255, 151, 116), shape='rune_blade',
+                                         angles=(-24, 24), forward_only=True),
+    'trench_tubeworm': _ocean_skill(0, 'straight', 660, 11.7, (141, 239, 252), shape='tube_copy',
+                                     forward_only=True, effect='straight_down'),
+    'trench_comb': _ocean_skill(0, 'straight', 740, 0, (162, 247, 235), shape='bone_ring', action='divide'),
+    'trench_clam': _ocean_skill(0, 'straight', 870, 4.25, (255, 220, 171), shape='shell_half',
+                                 forward_only=True, angles=(-33, 33), burst=(2, 230)),
+    'trench_brittle': _ocean_skill(0, 'wave', 740, 4.25, (238, 203, 154), shape='bone_needle',
+                                    forward_only=True, angles=(-39, -13, 13, 39)),
+    'trench_dragon': _ocean_skill(0, 'straight', 875, 6.25, (118, 254, 218), shape='rune_blade',
+                                   angles=(-18, 18), size=(1.24, 1.52)),
+}
+
+REGIONAL_MINION_SKILLS = {**ELITE_MINION_SKILLS, **TEMPLE_MINION_SKILLS, **TRENCH_MINION_SKILLS}
+
 CAMPAIGN_ENEMY_ATTACK_MS = ((10500, 14500), (7500, 10500), (5500, 8200))
 INFINITE_ENEMY_ATTACK_MS = (4750, 7400)
 CAMPAIGN_TEMPLE_FAN_ENEMIES = ('ancient_ray', 'ancient_seahorse')
@@ -534,7 +597,18 @@ CAMPAIGN_BOSS_SKILL_DAMAGE = {'abyss_rush': (2, 3, 3), 'niu_slam': (1, 1, 2),
 CAMPAIGN_OROCHI_SIDE_INTERVAL_MS = (22000, 15000, 9500)
 CAMPAIGN_BOSS_HP = ((16, 24, 32), (26, 38, 50), (38, 54, 72), (52, 72, 96),
                     (66, 92, 124), (82, 116, 154), (96, 138, 182), (108, 156, 208),
-                    (120, 174, 232), (132, 190, 252), (144, 206, 274), (156, 224, 300))
+                    (120, 174, 232), (132, 190, 252), (144, 206, 274), (180, 260, 340))
+WHALE_MINIONS = {
+    'spawn_ms': (1200, 1100, 1000),
+    'batch_steps_ms': (1800, 4000, 6400),
+    'alive_cap': (12, 16, 20),
+    'crossing_ms': (6700, 6200, 6300),
+    'campaign_speed_mult': .8,
+    'opening_ms': (1300, 1050, 850),
+    'attack_ms': ((2050, 2750), (1700, 2300), (1450, 1950)),
+    'skill_gap_ms': (1050, 800, 650),
+    'volley_cap': (2, 2, 3),
+}
 CAMPAIGN_WHALE_INTERRUPT_CAP = (8, 10, 12)
 CAMPAIGN_BOSS_ATTACK_MS = ((5400, 4500, 3900), (5200, 4300, 3700), (5000, 4100, 3500),
                            (4800, 3900, 3300), (4600, 3700, 3100), (4400, 3500, 2950),
@@ -557,6 +631,8 @@ CAMPAIGN_BULLET_DAMAGE = {'pistol': 1.0, 'rifle': 1.5, 'shotgun': 1.0, 'sniper':
 SKILL_DAMAGE = {'grenade': 3.5, 'grenade_boss': 3.0, 'fireball': 1.75, 'fire_rocket': 1.5,
                 'ice_ball': 1.25, 'lightning': 2.5, 'magnetic_storm': 3.5, 'infinite_storm': 2.5}
 CAMPAIGN_CAST_DAMAGE_CAP = {'fireball': 4.5, 'ice_ball': 2.5}
+DAMAGE_UPGRADE_COST = 200
+DAMAGE_UPGRADE_PERCENT = 10
 WEAPON_UPGRADE_LIMIT = 3
 RIFLE_DAMAGE_PER_LEVEL = 0.10
 RIFLE_SPEED_PER_LEVEL = 0.10

@@ -311,6 +311,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     from .background import (background_art, clear_background_cache, draw_scrolling_background_art,
                              make_background, set_web_panorama_reduction)
     from .bosses.skills import SKILL_IMAGES
+    from .ocean_skills import OCEAN_EFFECT_IMAGES
     from .sounds import advance_music, make_sound, start_music
 
     start_music()
@@ -325,7 +326,8 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
         lan = LAN(transport if transport is not None else BrowserTransport(web_transport))
         game.on_return_home = lan.home
         game.arcade_lan = lan
-    for filename in SKILL_IMAGES:
+    effect_images = (*SKILL_IMAGES, *OCEAN_EFFECT_IMAGES)
+    for filename in effect_images:
         image_asset(filename)
     for sound in ('boss_appear', 'boss_hit', 'kill', 'level_up', 'player_hit', 'fire_cast', 'ice_cast',
                   'water_cast', 'grenade', 'lightning', 'storm', 'laser', 'laser_hit', 'dart_cast', 'dart_burst'):
@@ -538,6 +540,8 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                     combat_variant = variant
                     prepared_enemy_actions.clear()
                     images = _desktop_skill_art()
+                    if asset_loader.pc_4k_assets:
+                        images.extend((*effect_images, 'ui/gift_box.png', 'effects/lightning_reactor.png'))
                 else:
                     images = []
                 view = lan.presentation.view if lan and lan.page == 'room' and lan.presentation else game
@@ -560,7 +564,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             if browser_window is not None:
                 lan.browser_viewport = viewport if draw_ui else None
                 lan.render_density = quality
-            running = lan.frame(game, events, window, hidden, touch_active)
+            running = lan.frame(game, events, window, hidden, touch_active, resized=resized)
             if not running:
                 break
             if not lan.drawn_to_window:
@@ -618,16 +622,11 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             await asyncio.sleep(0)
             continue
         was_advancing = game.state in advancing_states
-        if game.exit_prompt is not None and not any(event.type == pygame.QUIT for event in events):
-            game.handle_exit_prompt(events, touch_active, interrupted=hidden or resized)
-            running = not game.application_exiting
-        else:
-            running = game.handle_events(events)
+        running = game.handle_events(events, touch_active=touch_active, interrupted=hidden or resized)
         if not running:
             break
         if touch_active is not None:
             game.mobile_controls.release_inactive_touches(touch_active)
-        game.check_exit_hold(touch_active, interrupted=hidden or resized)
         # Prepare one opening pose per frame while combat is stopped. Characters
         # purchased mid-run and a change of texture pack both invalidate the list.
         if browser_window is not None and not hidden and (game.web_level_intro_active() or game.state == GameState.SHOP):
@@ -739,7 +738,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 whale_on_background = (browser_window is not None and background is not None and game.finale_whale
                                        and game.finale_whale.phase in ('outside', 'inhaling') and not web_intro)
                 game.draw(labels, draw_whale_motion=not whale_on_background, draw_background=background is None, draw_level_fade=not defer_fade,
-                          draw_intro_scrim=not (intro_shade or web_intro))
+                          draw_intro_scrim=not (intro_shade or web_intro), blank_foreground=background is not None)
                 if show_timings:
                     compose_started = perf_counter()
                 scroll_phase = 0
@@ -839,13 +838,19 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 draw_ui(json.dumps(labels, separators=(",", ":")), *frame[1:])
                 previous_ui = frame
         if not hidden and game.difficulty and game.state in advancing_states:
+            next_level = None
             if game.infinite_mode and level != 11 and use_hd and game.bg_transition_prev is None:
-                next_level = level % len(config.INFINITE_BOSS_HP) + 1
-                background_key = (next_level, scene.get_size(), config.VIEW_SIZE)
-                if background_key != warmed_background:
-                    make_background(next_level, art_size=config.VIEW_SIZE)
-                    warmed_background = background_key
+                following = level % len(config.INFINITE_BOSS_HP) + 1
+                if native_window is not None and submit_preload is not None and asset_loader.pc_4k_assets:
+                    next_level = following
+                else:
+                    background_key = (following, scene.get_size(), config.VIEW_SIZE)
+                    if background_key != warmed_background:
+                        make_background(following, art_size=config.VIEW_SIZE)
+                        warmed_background = background_key
             elif level == 11 or (not game.infinite_mode and level < len(config.LEVEL_CONFIGS)):
+                next_level = level + 1
+            if next_level is not None:
                 intro = game.web_level_intro_active()
                 # Keep the first part of the level card free of background work.
                 may_prepare = not intro or game.level_title_until - game._level_title_ticks() < 2000
@@ -853,7 +858,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 busy_band_interval = 0
                 if may_prepare and browser_window is not None:
                     busy_band_interval = 1 if intro or game.state == GameState.LEVEL_TRANSITION else 8
-                panorama = campaign_preload.advance(level + 1, config.VIEW_SIZE, browser_ready=browser_ready,
+                panorama = campaign_preload.advance(next_level, config.VIEW_SIZE, browser_ready=browser_ready,
                                                     busy_band_interval=busy_band_interval)
                 if presenter is not None and panorama is not None:
                     presenter.prepare_background(panorama)

@@ -28,12 +28,12 @@ DANGER = (254, 137, 101)
 
 
 @lru_cache(maxsize=128)
-def label_image(value, size, color, bold):
-    return font_at(size, bold).render(value, True, color)
+def label_image(value, size, color, bold, face=None):
+    return font_at(size, bold, face).render(value, True, color)
 
 
-def text(surface, value, x, y, size=16, color=TEXT, bold=False, *, center=False):
-    image = label_image(value, surface.length(size), color, bold)
+def text(surface, value, x, y, size=16, color=TEXT, bold=False, *, center=False, face=None):
+    image = label_image(value, surface.length(size), color, bold, face)
     point = surface.point((x, y))
     if center:
         point = image.get_rect(midtop=point).topleft
@@ -60,12 +60,23 @@ def combat_status(actor):
     player = actor.player
     laser = actor.radiation.laser_until - now
     if laser > 0:
-        return f'激光 {math.ceil(laser / 1000)}s', (211, 182, 254)
+        return '激光', f'{math.ceil(laser / 1000)}s', (211, 182, 254)
     if player.fire_shield_until > now and player.fire_shield_hits:
-        return f'火盾 ×{player.fire_shield_hits}', AMBER
+        return '火盾', f'×{player.fire_shield_hits}', AMBER
     if player.water_boost_until > now:
-        return '潮汐强化', MINT
-    return f'积分 {actor.score}', AMBER
+        return '潮汐强化', '', MINT
+    return '积分', str(actor.score), AMBER
+
+
+def draw_combat_status(actor, surface, x, y, size, *, bold=False):
+    label, value, color = combat_status(actor)
+    pixels = surface.length(size)
+    image = label_image(label, pixels, color, bold)
+    rect = image.get_rect(topleft=surface.point((x, y)))
+    surface.blit_pixels(image, rect.topleft)
+    if value:
+        number = label_image(value, pixels, color, False, 'number')
+        surface.blit_pixels(number, number.get_rect(midleft=(rect.right + surface.length(3), rect.centery)))
 
 
 def objective(actor):
@@ -154,7 +165,8 @@ def draw_sortie_hud(actor, surface, controls, portrait):
             hint_right = 910 if sys.platform == 'emscripten' else 938
             surface.blit_pixels(image, image.get_rect(topright=surface.point((hint_right, 11))))
     if actor.touch:
-        draw_touch(actor, controls, portrait, {}, {'use': '交互'})
+        cooldowns = {'jump': sortie.episode.missile_cooldown} if sortie.episode.phase == 'canal' else {}
+        draw_touch(actor, controls, portrait, cooldowns, {'use': '交互'})
 
 
 def draw_hud(actor, surface, control_surface, *, portrait):
@@ -199,8 +211,7 @@ def draw_hud(actor, surface, control_surface, *, portrait):
                   (728 + i * 18, 24, 14, 11), border_radius=3)
     nick = config.CHARACTER_DEFS[character].nick if character else FISHER_NAME
     text(surface, f'{nick} · {config.WEAPON_DEFS[actor.player.current_weapon].name}', 688, 45, 14)
-    status, status_color = combat_status(actor)
-    text(surface, status, 854, 23, 14, status_color, True)
+    draw_combat_status(actor, surface, 854, 23, 14, bold=True)
     if actor.support_ammo:
         supply = CREW_SUPPLIES[actor.stage]
         text(surface, f'{supply.ammo} ×{actor.support_ammo}', 854, 45, 13, supply.color)
@@ -224,7 +235,7 @@ def draw_hud(actor, surface, control_surface, *, portrait):
         key = key_name(actor.bindings[action])
         text(surface, f'{key}  {name}', x + 8, 504, 13, MUTED if remaining else AMBER)
         if remaining:
-            text(surface, str(remaining), x + 117, 505, 12, TEXT)
+            text(surface, str(remaining), x + 117, 505, 12, TEXT, face='number')
     panel(surface, (615, 499, 331, 29))
     jump = key_name(actor.bindings['jump'])
     shoot = key_name(actor.bindings['shoot'])
@@ -255,8 +266,7 @@ def draw_portrait_hud(actor, surface, sector, task, color):
 
     panel(surface, (18, -135, 924, 78), color)
     text(surface, task, 35, -127, 31, color, True)
-    status, status_color = combat_status(actor)
-    text(surface, status, 746, -121, 26, status_color)
+    draw_combat_status(actor, surface, 746, -121, 26)
     if actor.mission.winch_at is not None:
         progress = actor.mission.elapsed / WINCH_TICKS
     else:
@@ -320,4 +330,5 @@ def draw_touch(actor, target, portrait, cooldowns, skills):
         if len(title) > 4:
             size = 24 if portrait else 15
         y = rect.centery - size * .72
-        text(target, title, rect.centerx, y, size, MUTED if remaining else TEXT, True, center=True)
+        text(target, title, rect.centerx, y, size, MUTED if remaining else TEXT, True,
+             center=True, face='number' if remaining else None)

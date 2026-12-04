@@ -17,6 +17,9 @@ NETS = ((1260, 257), (2930, 370), (3830, 270), (5550, 362), (6660, 248), (8040, 
 LIFE_RAFTS = ((2670, 238), (6300, 405))
 GUN_BARGES = ((985, 258), (3480, 383), (5230, 253), (6960, 376))
 HARBOR_EXIT = 8730
+LAUNCH_MUZZLE = 61
+LAUNCH_MISSILE_SPEED = 13.6
+LAUNCH_MISSILE_RELOAD = 105
 
 
 class ArmoredLaunch:
@@ -33,11 +36,14 @@ class ArmoredLaunch:
         self.tow = False
         self.safe_x = 70
         self.shells = []
+        self.missiles = []
+        self.missile_ready_at = 0
         self.cleared_mines = []
         self.rescued = []
         self.barge_hp = [3]*len(GUN_BARGES)
         self.incoming = []
         self.spark = [0, 0, -100]
+        self.missile_spark = [0, 0, -100]
         self.bonus = 3
 
     def brief(self):
@@ -57,6 +63,10 @@ class ArmoredLaunch:
         return ('外港双锁' if self.lock == 0 else '海门爆破',
                 '上下变换航道，瞄准闸上两枚红锁射击')
 
+    @property
+    def missile_cooldown(self):
+        return max(0, (self.missile_ready_at - self.clock + 59) // 60)
+
     def damage(self):
         if self.hurt:
             return
@@ -69,7 +79,53 @@ class ArmoredLaunch:
             self.x, self.y = self.safe_x, 310
             self.tow = False
             self.shells.clear()
+            self.missiles.clear()
             self.incoming.clear()
+
+    def targets(self):
+        for i, (x, y) in enumerate(WATER_MINES):
+            if i not in self.cleared_mines:
+                yield 'mine', i, x, y, 24, 28
+        for i, (x, y) in enumerate(GUN_BARGES):
+            if self.barge_hp[i]:
+                yield 'barge', i, x, y, 43, 32
+        if self.lock < len(LOCKS):
+            x, pins = LOCKS[self.lock]
+            for i, y in enumerate(pins):
+                if self.bolts[i]:
+                    yield 'bolt', i, x, y, 21, 26
+
+    def hit_target(self, x, y, damage, *, missile=False):
+        for kind, i, tx, ty, reach_x, reach_y in self.targets():
+            if abs(x - tx) >= reach_x or abs(y - ty) >= reach_y:
+                continue
+            if kind == 'mine':
+                self.cleared_mines.append(i)
+            elif kind == 'barge':
+                self.barge_hp[i] = max(0, self.barge_hp[i] - damage)
+            else:
+                self.bolts[i] = max(0, self.bolts[i] - damage)
+            if missile:
+                self.missile_spark = [tx, ty, self.clock]
+            else:
+                self.spark = [tx, ty, self.clock]
+            if missile or kind != 'barge' or not self.barge_hp[i]:
+                cue(self, 'evac_blast')
+            return True
+        return False
+
+    def advance_missile(self, missile):
+        x, y, vy, life, lane = missile
+        gate = LOCKS[self.lock][0] if self.lock < len(LOCKS) else HARBOR_EXIT
+        candidates = ((tx - x + .7 * abs(ty - y), ty) for kind, _, tx, ty, _, _ in self.targets()
+                      if x < tx <= min(gate, x + 555) and abs(ty - lane) <= (61 if kind == 'bolt' else 98))
+        _, target_y = min(candidates, default=(0, y))
+        desired = clamp((target_y - y) * .13, -4.5, 4.5)
+        vy += clamp(desired - vy, -.48, .48)
+        x += LAUNCH_MISSILE_SPEED
+        y += vy
+        missile[:] = [x, y, vy, life - 1, lane]
+        return not (self.hit_target(x, y, 2, missile=True) or life <= 1 or x > gate + 22)
 
     def step(self, pad):
         self.clock += 1
@@ -97,7 +153,7 @@ class ArmoredLaunch:
         stop = LOCKS[self.lock][0] - 96 if self.lock < len(LOCKS) else HARBOR_EXIT
         previous = self.x
         self.x = clamp(self.x + pad.dx * (2.15 if self.tow else 2.72), self.safe_x - 65, stop)
-        # Side currents are marked by streaks between the two breakwaters.
+        # Side currents ease off near each lock so the firing lanes are steady.
         stream = .44 * math.sin(self.x / 218) if abs(self.x - stop) > 440 else 0
         self.y = clamp(self.y + pad.dy * 2.15 + stream, 184, 440)
         for wx, opening in NETS:
@@ -113,34 +169,19 @@ class ArmoredLaunch:
 
         if pad.shoot and self.clock - self.shot_at >= 16:
             self.shot_at = self.clock
-            self.shells.append([self.x + 54, self.y, 45])
+            self.shells.append([self.x + LAUNCH_MUZZLE, self.y, 45])
+            cue(self,'evac_rocket')
+        if pad.jump and self.clock >= self.missile_ready_at:
+            self.missile_ready_at = self.clock + LAUNCH_MISSILE_RELOAD
+            self.missiles.append([self.x + LAUNCH_MUZZLE, self.y, 0., 62, self.y])
             cue(self,'evac_rocket')
         for shell in self.shells:
             shell[0] += 11.5
             shell[2] -= 1
-            for i, (wx, wy) in enumerate(WATER_MINES):
-                if i not in self.cleared_mines and abs(shell[0] - wx) < 22 and abs(shell[1] - wy) < 25:
-                    self.cleared_mines.append(i)
-                    shell[2] = 0
-                    self.spark = [wx, wy, self.clock]
-                    break
-            for i,(wx,wy) in enumerate(GUN_BARGES):
-                if shell[2] and self.barge_hp[i] and abs(shell[0]-wx)<39 and abs(shell[1]-wy)<28:
-                    self.barge_hp[i] -= 1
-                    shell[2] = 0
-                    self.spark = [wx,wy,self.clock]
-                    if not self.barge_hp[i]:
-                        cue(self,'evac_blast')
-            if shell[2] and self.lock < len(LOCKS):
-                gate, pins = LOCKS[self.lock]
-                for i, wy in enumerate(pins):
-                    if self.bolts[i] and abs(shell[0] - gate) < 18 and abs(shell[1] - wy) < 26:
-                        self.bolts[i] -= 1
-                        shell[2] = 0
-                        self.spark = [gate, wy, self.clock]
-                        cue(self,'evac_blast')
-                        break
+            if shell[2] and self.hit_target(shell[0], shell[1], 1):
+                shell[2] = 0
         self.shells = [s for s in self.shells if s[2] > 0]
+        self.missiles = [missile for missile in self.missiles if self.advance_missile(missile)]
         for i,(wx,wy) in enumerate(GUN_BARGES):
             if self.barge_hp[i] and 50 < wx-self.x < 650 and (self.clock+i*39)%138 == 0:
                 distance = math.hypot(self.x-wx,self.y-wy)

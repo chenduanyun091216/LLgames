@@ -7,13 +7,58 @@ import pygame
 
 from game_core import config
 from game_core.entities import Bullet
+from game_core.modes.run_gun.art import FieldSurface
 from game_core.modes.run_gun.encounter import MORTAR_FLIGHT, shield_raised, zone_bounds
 from game_core.modes.run_gun.game import RunGun
+from game_core.modes.run_gun.hostile_fire import Round, draw_rays
 from game_core.modes.run_gun.room import RunGunRoom
+from game_core.modes.run_gun.specialists import SPECIALISTS
 from game_core.modes.run_gun.view import SideView
 
 
 class EvacuationEnemyTests(unittest.TestCase):
+    def test_patrol_types_appear_on_the_route_and_attack_differently(self):
+        for kind in ('rusher', 'stinger', 'spitter'):
+            with self.subTest(kind=kind):
+                game = RunGun()
+                world = game.encounter
+                unit = next(unit for unit in world.units if unit['kind'] == kind)
+                world.units = [unit]
+                game.x = unit['x'] + 106
+                game.y = game.terrain.floor_y(game.x)
+                for _ in range(SPECIALISTS[kind].warning + 6):
+                    world.advance([game])
+                if kind == 'rusher':
+                    self.assertGreater(unit['x'], unit['home_x'] + 20)
+                    self.assertGreater(unit['dash_until'], world.clock)
+                    self.assertFalse(world.shots)
+                elif kind == 'stinger':
+                    self.assertEqual([shot[5] for shot in world.shots], [Round.SHARD, Round.SHARD])
+                    self.assertTrue(all(shot[3] > 0 for shot in world.shots))
+                else:
+                    shell, = world.shots
+                    self.assertEqual(shell[5], Round.CINDER)
+                    lift = shell[3]
+                    self.assertLess(lift, 0)
+                    world.advance([game])
+                    self.assertGreater(shell[3], lift)
+
+    def test_ray_charge_does_not_draw_along_the_attack_path(self):
+        if pygame.display.get_surface() is None:
+            pygame.display.set_mode((1, 1))
+            self.addCleanup(pygame.display.quit)
+        pixels = pygame.Surface((960, 540), pygame.SRCALPHA)
+        scene = FieldSurface(pixels)
+        ray = (150, 270, 750, 270, 61, 87, 1, (199, 163, 255))
+        draw_rays(scene, (ray,), 0, 60)
+        self.assertLessEqual(pixels.get_bounding_rect().right, 173)
+        self.assertGreater(pixels.get_bounding_rect().w, 0)
+        self.assertEqual(pixels.get_at((450, 270)).a, 0)
+
+        pixels.fill((0, 0, 0, 0))
+        draw_rays(scene, (ray,), 0, 61)
+        self.assertGreater(pixels.get_at((450, 270)).a, 40)
+
     def test_aimed_rounds_can_flank_chip_or_hit_a_lowered_shield(self):
         game = RunGun()
         world = game.encounter
@@ -108,7 +153,7 @@ class EvacuationEnemyTests(unittest.TestCase):
         with (patch.object(config, 'SCR', window), patch.object(config, 'VIEW_SIZE', window.get_size()),
               patch.object(config, 'VIEW_OFFSET', (0, 0)), patch('game_core.modes.run_gun.view.draw_scene')):
             view.frame(lan, app, state, [], True, window)
-            self.assertTrue({'bulwark', 'mortar'} <= {u['kind'] for u in view.actor.encounter.units})
+            self.assertTrue({'bulwark', 'mortar', 'stinger'} <= {u['kind'] for u in view.actor.encounter.units})
             self.assertEqual(view.actor.encounter.zones, world.zones)
             self.assertEqual(view.actor.mission.crew_released, room.actors[0].mission.crew_released)
 

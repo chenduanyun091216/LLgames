@@ -10,9 +10,9 @@ from .abyss import AncientWhaleBoss
 class LeviathanBoss(AncientWhaleBoss):
     THRESHOLDS = (.75, .50, .25, .01)
     TRIAL_HP_PERCENT = (60, 70, 80, 90)
-    MINION_HP_FRACTION = .05
     TRIAL_MS = 30000
     HEAL_FRACTION = .08
+    COMBAT_PHASES = ('outside', 'inside')
     SKILLS = ('whale_embers', 'fluke_wake', 'tidal_crescent', 'rune_geyser', 'ancient_pearl')
     OPENING_SKILLS = ('whale_embers',)
     CAST_SKILLS = SKILLS
@@ -54,7 +54,7 @@ class LeviathanBoss(AncientWhaleBoss):
         return None
 
     def update(self):
-        # Attacks and reinforcements follow the passing whale.
+        # Attacks follow the passing whale.
         width = config.GAME_AREA_RIGHT - config.GAME_AREA_LEFT
         self.w = round(width * .19)
         self.h = max(20, round(self.w * .33))
@@ -76,10 +76,10 @@ class LeviathanBoss(AncientWhaleBoss):
     def hit_by(self, weapon_name, amount=1., source='skill', hit_rect=None):
         """The exterior whale loses health through its summoned enemies."""
 
-    def on_minion_defeated(self, now):
+    def on_minion_defeated(self, now, damage):
         if self.phase != 'outside' or self.hp <= 0:
             return
-        self.hp = max(0., self.hp - self.max_hp * self.MINION_HP_FRACTION)
+        self.hp = max(0., self.hp - damage)
         self._hit_feedback(None, now)
         if self.gate < len(self.THRESHOLDS):
             floor = self.max_hp * self.THRESHOLDS[self.gate]
@@ -164,6 +164,7 @@ class LeviathanBoss(AncientWhaleBoss):
         self.phase_at = now
         self.deadline = now + self.TRIAL_MS
         self.overdue = False
+        game._reset_trench_cannons(now)
         self.place_players(game)
 
     def finish_trial(self, now, opponent):

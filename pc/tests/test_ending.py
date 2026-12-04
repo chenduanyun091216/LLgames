@@ -39,14 +39,22 @@ class EndingTests(unittest.TestCase):
             for elapsed in ending.cuts[:-2]:
                 with patch.object(ending, 'elapsed', return_value=elapsed + 200):
                     game.draw_ending(self.window)
+                    self.assertNotEqual(self.window.get_at((360, 0))[:3], (0, 0, 0))
             draw.assert_not_called()
+
+        draw_text = game._draw_text_fit
+
+        def draw_visible_text(value, font, color, rect, *args, **kwargs):
+            self.assertTrue(self.window.get_rect().contains(config.SCR.rect(rect)), value)
+            return draw_text(value, font, color, rect, *args, **kwargs)
+
         with patch.object(ending, 'elapsed', return_value=ending.cuts[-2] + 500):
-            with patch.object(game, '_draw_text_fit', wraps=game._draw_text_fit) as text:
+            with patch.object(game, '_draw_text_fit', side_effect=draw_visible_text) as text:
                 game.draw_ending(self.window)
         values = {str(call.args[0]) for call in text.call_args_list}
         for value in ('战役通关', '02:05', '193', '11', '2', '1', str(game.player.gold), '9 秒后返回首页'):
             self.assertIn(value, values)
-        self.assertEqual(self.window.get_at((360, 0))[:3], (0, 0, 0))
+        self.assertNotEqual(self.window.get_at((360, 0))[:3], (0, 0, 0))
         with patch.object(ending, 'elapsed', return_value=ending.duration):
             game.update()
         self.assertEqual(game.state, GameState.MENU)

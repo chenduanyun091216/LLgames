@@ -42,7 +42,7 @@ class BrowserLoopTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self, transport): pass
             def home(self): pass
             def record_rendered_frame(self, *args, **kwargs): pass
-            def frame(self, *args):
+            def frame(self, *args, **kwargs):
                 if callbacks[0] >= hz * 2:
                     return False
                 draw()

@@ -72,7 +72,7 @@ class CrewRescueTests(unittest.TestCase):
                     self.assertEqual(game.support_ammo, supply.charges * (index + 1))
 
     def test_fan_ammo_spends_one_charge_per_volley_and_preserves_loadout(self):
-        game = RunGun()
+        game = RunGun(auto_fire=False)
         game.x, game.y = CREW_SUPPLIES[0].sites[0]
         game.keys = {INTERACT}
         game.step()

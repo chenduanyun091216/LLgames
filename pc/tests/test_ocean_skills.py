@@ -11,10 +11,11 @@ import pygame
 from game_core import config
 from game_core.entities import Enemy
 from game_core.game import Game, GameState
-from game_core.ocean_skills import make_ocean_shots
+from game_core.ocean_skills import OceanSkillShot, make_ocean_shots
 
 
 DEFINITIONS = {enemy['key']: enemy for enemy in config.ENEMY_DEFS}
+RANGED_REPLACEMENTS = ('jellyfish', 'nudibranch', 'lobster', 'turtle', 'flounder')
 
 
 class OceanSkillTests(unittest.TestCase):
@@ -49,9 +50,10 @@ class OceanSkillTests(unittest.TestCase):
         game.enemies.append(enemy)
         return enemy
 
-    def test_new_attacks_use_regular_spawn_cooldowns(self):
+    def test_early_skill_spends_the_first_ordinary_attack(self):
         for infinite in (False, True):
             with self.subTest(infinite=infinite):
+                start = config.campaign_time_ms = 10000
                 game = self.wave(2, infinite=infinite)
                 game.level_enemy_defs = [DEFINITIONS['seahorse']]
                 enemy = game.spawn_enemy()
@@ -63,6 +65,23 @@ class OceanSkillTests(unittest.TestCase):
                 else:
                     entry_ms = math.ceil(enemy.h / enemy.speed * 1000 / config.FPS)
                     self.assertEqual(enemy.attack_interval, 3800 + entry_ms)
+                ordinary_at = enemy.last_attack_time + enemy.attack_interval
+                opens = start + config.OCEAN_SKILL_OPENING_MS[1]
+                self.assertEqual(enemy.ocean_opening_at, opens)
+                enemy.x, enemy.y = game.player.x, 160
+                self.assertFalse(game._enemy_can_attack(enemy, opens - 1))
+                self.assertEqual(enemy.special_attack_at, 0)
+                self.assertFalse(game._enemy_can_attack(enemy, opens))
+                release = opens + config.OCEAN_WAVE_SKILLS['seahorse']['warning_ms']
+                self.assertEqual(enemy.special_attack_at, release)
+                self.assertLess(release, ordinary_at)
+                self.assertTrue(game._enemy_can_attack(enemy, release))
+                with patch('game_core.game.random.randint', return_value=enemy.attack_interval_min):
+                    shot, = game._enemy_shots(enemy, release)
+                self.assertEqual(shot.shape, 'arrow')
+                self.assertEqual(enemy.ocean_opening_at, 0)
+                self.assertFalse(enemy.should_attack(ordinary_at + enemy.attack_interval_min - 1))
+                self.assertTrue(enemy.should_attack(ordinary_at + enemy.attack_interval_min))
 
     def test_first_wave_and_boss_helpers_keep_their_regular_volley(self):
         now = config.game_ticks()
@@ -100,27 +119,27 @@ class OceanSkillTests(unittest.TestCase):
         self.assertTrue(saw_warning)
         self.assertTrue(release_times)
 
-    def test_ink_and_punch_expire_before_crossing_the_playfield(self):
+    def test_finite_shots_expire_at_their_configured_range(self):
         start = config.game_ticks()
-        for key in ('octopus_pink', 'mantis_shrimp'):
+        for key in ('octopus_pink', 'mantis_shrimp', *RANGED_REPLACEMENTS):
             with self.subTest(key=key):
                 config.campaign_time_ms = start
                 enemy = Enemy(DEFINITIONS[key])
                 enemy.x, enemy.y = 480, 100
-                shot, = make_ocean_shots(enemy, config.OCEAN_WAVE_SKILLS[key])
-                muzzle_y = shot.y
+                skill = config.OCEAN_WAVE_SKILLS[key]
+                shot = make_ocean_shots(enemy, skill)[0]
                 for frame in range(1, 301):
                     config.campaign_time_ms = start + round(frame * 1000 / config.FPS)
                     shot.update()
                     if not shot.alive:
                         break
                 self.assertFalse(shot.alive)
-                self.assertGreater(shot.y - muzzle_y, 100)
-                self.assertLess(shot.y - muzzle_y, 300)
+                self.assertGreater(shot.travel, skill['reach'] - shot.speed)
+                self.assertLessEqual(shot.travel, skill['reach'])
                 self.assertEqual(shot.damage, 1)
 
     def test_aimed_shot_can_hit_a_player_above_the_enemy(self):
-        for key in ('seahorse', 'mantis_shrimp'):
+        for key in ('seahorse', 'mantis_shrimp', 'anglerfish'):
             with self.subTest(key=key):
                 game = self.wave(5)
                 enemy = self.ready_enemy(game, key)
@@ -144,6 +163,30 @@ class OceanSkillTests(unittest.TestCase):
         game.update()
         self.assertEqual(enemy.special_attack_at, 0)
         self.assertTrue(game.enemy_projectiles)  # The regular attack still uses its turn.
+
+    def test_fans_and_waves_hit_a_stationary_player_off_axis(self):
+        for key in ('crab', 'crab_red', 'flounder', 'goldfish', 'starfish', 'sea_cucumber', 'puffer'):
+            with self.subTest(key=key):
+                start = config.campaign_time_ms = 10000
+                game = self.wave(5)
+                enemy = self.ready_enemy(game, key)
+                enemy.speed = 1.5
+                game.player.x, game.player.y = enemy.x - 200, enemy.y + enemy.h + 145
+                hp = game.player_hp
+                game.update()
+                self.assertGreater(enemy.special_attack_at, start)
+                self.assertFalse(game.enemy_projectiles)
+                released = False
+                for frame in range(1, 180):
+                    config.campaign_time_ms = start + round(frame * 1000 / config.FPS)
+                    game.update()
+                    if not released and game.enemy_projectiles:
+                        self.assertTrue(all(isinstance(shot, OceanSkillShot) for shot in game.enemy_projectiles))
+                        released = True
+                    if game.player_hp < hp:
+                        break
+                self.assertTrue(released)
+                self.assertEqual(game.player_hp, hp - 1)
 
     def test_skill_gap_starts_at_release_even_if_a_warning_was_delayed(self):
         game = self.wave(2)
@@ -177,30 +220,69 @@ class OceanSkillTests(unittest.TestCase):
         self.assertAlmostEqual(max(steps), skill['speed'])
         self.assertTrue(shot.alive)
 
-    def test_turtle_rush_has_a_fixed_endpoint_and_no_simultaneous_shot(self):
-        for dodge in (False, True):
-            with self.subTest(dodge=dodge):
-                game = self.wave(3)
-                enemy = self.ready_enemy(game, 'turtle')
-                skill = config.OCEAN_WAVE_SKILLS['turtle']
-                origin = enemy.rect().center
-                game.player.y = origin[1] + skill['rush_distance']
-                initial_hp = game.player_hp
-                start = config.game_ticks()
+    def test_finite_shots_do_not_wind_up_for_players_beyond_their_range(self):
+        for key in RANGED_REPLACEMENTS:
+            with self.subTest(key=key):
+                game = self.wave(4)
+                enemy = self.ready_enemy(game, key)
+                game.player.x = enemy.x + 420
+                game.player.y = 420
                 game.update()
-                self.assertGreater(enemy.special_attack_at, start)
-                for elapsed in range(17, skill['warning_ms'] + 701, 17):
-                    config.campaign_time_ms = start + elapsed
-                    game.mobile_controls.axis = (int(dodge and 300 <= elapsed < 720), 0)
-                    game.update()
-                    self.assertFalse(game.enemy_projectiles)
-                    if elapsed < skill['warning_ms']:
+                self.assertEqual(enemy.special_attack_at, 0)
+                self.assertFalse(any(isinstance(shot, OceanSkillShot) for shot in game.enemy_projectiles))
+
+    def test_replacements_hit_from_far_away_and_allow_a_delayed_sidestep(self):
+        for key in RANGED_REPLACEMENTS:
+            for infinite in (False, True):
+                for dodge in (False, True):
+                    with self.subTest(key=key, infinite=infinite, dodge=dodge):
+                        start = config.campaign_time_ms = 10000
+                        game = self.wave(4, infinite=infinite)
+                        enemy = self.ready_enemy(game, key)
+                        skill = config.OCEAN_WAVE_SKILLS[key]
+                        launch_height = enemy.y + enemy.h - 8
+                        game.player.y = launch_height + 240
+                        game.player.x = enemy.x + 240 * math.tan(math.radians(skill['angles'][-1]))
+                        hp, origin = game.player_hp, enemy.rect().center
+                        game.update()
+                        deadline = start + skill['warning_ms']
+                        self.assertEqual(enemy.special_attack_at, deadline)
+                        self.assertFalse(game.enemy_projectiles)
+                        released = False
+                        for frame in range(1, 190):
+                            elapsed = round(frame * 1000 / config.FPS)
+                            config.campaign_time_ms = start + elapsed
+                            game.mobile_controls.axis = (int(dodge and 300 <= elapsed < 720), 0)
+                            game.update()
+                            if config.campaign_time_ms < deadline:
+                                self.assertFalse(game.enemy_projectiles)
+                                self.assertEqual(game.player_hp, hp)
+                            elif not released:
+                                self.assertEqual(len(game.enemy_projectiles), len(skill['angles']))
+                                self.assertTrue(all(isinstance(shot, OceanSkillShot) for shot in game.enemy_projectiles))
+                                self.assertEqual(game.player_hp, hp)
+                                released = True
+                        self.assertTrue(released)
+                        self.assertFalse(game.enemy_projectiles)
                         self.assertEqual(enemy.rect().center, origin)
-                        self.assertEqual(game.player_hp, initial_hp)
-                self.assertIsNone(enemy.rush_target)
-                self.assertEqual(enemy.rect().centerx, origin[0])
-                self.assertAlmostEqual(enemy.rect().centery - origin[1], skill['rush_distance'], delta=1)
-                self.assertEqual(game.player_hp, initial_hp if dodge else initial_hp - 1)
+                        self.assertEqual(game.player_hp, hp if dodge else hp - 1)
+
+    def test_water_arrow_rotates_and_only_its_silhouette_hits(self):
+        enemy = Enemy(DEFINITIONS['seahorse'])
+        enemy.x, enemy.y = 480, 160
+        for angle in (0, 90):
+            with self.subTest(angle=angle):
+                enemy.special_aim = angle
+                shot, = make_ocean_shots(enemy, config.OCEAN_WAVE_SKILLS['seahorse'])
+                x, y = round(shot.x), round(shot.y)
+                tip = (x, y + 17) if angle == 0 else (x + 17, y)
+                beyond_shaft = (x + 9, y - 2) if angle == 0 else (x - 2, y + 9)
+                canvas = pygame.Surface((960, 720), pygame.SRCALPHA)
+                shot.draw(canvas)
+                self.assertNotEqual(canvas.get_at(tip).a, 0)
+                self.assertEqual(canvas.get_at(beyond_shaft).a, 0)
+                self.assertTrue(shot.hits_rect(pygame.Rect(*tip, 1, 1)))
+                self.assertFalse(shot.hits_rect(pygame.Rect(*beyond_shaft, 1, 1)))
 
     def test_seahorse_hits_stationary_target_but_allows_a_delayed_sidestep(self):
         for dodge in (False, True):

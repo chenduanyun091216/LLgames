@@ -6,17 +6,15 @@ import random
 import pygame
 
 from .. import config
-from .abyss import AbyssBoss, AbyssProjectile, _blit
+from .abyss import AbyssBoss, AbyssProjectile, WHALE_HEAD_ASSET, _blit
 from ..asset_loader import image_asset, scale_surface_cached, web_atlas_frame
 from ..entities import BossProjectile
 from ..render import Draw, RenderSurface, blit_effect, effect_layer, scaled_surface
 from ..visuals import draw_glow
 
 
-WHALE_CANNON_FANS = {
-    'wide': ((.215, (14, 24, 34)), (.277, (34, 44, 54))),
-    'portrait': ((.105, (2, 9, 16)), (.245, (20, 27, 34))),
-}
+WHALE_HEAD_MOUTH = (.74, .58)  # Normalized coordinates on the right-facing sprite.
+WHALE_HEAD_VISIBLE_MS = 360
 
 
 def wave_key(index):
@@ -43,66 +41,90 @@ def _cannon_layout():
     return 'wide' if config.SCREEN_WIDTH >= config.SCREEN_HEIGHT else 'portrait'
 
 
-def cannon_muzzle(side):
+def cannon_muzzle(side, *, whale=False):
     layout = _cannon_layout()
+    if whale:
+        left, min_y, height_ratio = (.28, 120, .22) if layout == 'wide' else (.29, 166, .33)
+        x = 1 - left if side else left
+        return x * config.SCREEN_WIDTH, max(min_y, config.SCREEN_HEIGHT * height_ratio)
     x, y = config.TRENCH_CANNON['muzzles'][layout][side]
     return x * config.SCREEN_WIDTH, y * config.SCREEN_HEIGHT
-
-
-def _cannon_mounts(side, whale):
-    layout = _cannon_layout()
-    if not whale:
-        return ((cannon_muzzle(side), config.TRENCH_CANNON['angles'][layout]),)
-    # Keep the tall portrait layout clear of both the status panel and character buttons.
-    if layout == 'portrait':
-        y = max(174, config.SCREEN_HEIGHT * (.15 if side else .225))
-    else:
-        y = max(86, config.SCREEN_HEIGHT * .15)
-    return tuple((((1 - x if side else x) * config.SCREEN_WIDTH, y), angles)
-                 for x, angles in WHALE_CANNON_FANS[layout])
 
 
 def cannon_shots(side, *, whale=False):
     element, damage = ('fire', 2) if side == 0 else ('ice', 1)
     direction = 1 if side == 0 else -1
-    return [TrenchBolt(element, x, y, direction * angle, speed=5.4, damage=damage)
-            for (x, y), angles in _cannon_mounts(side, whale) for angle in angles]
+    skill = 'pearl_fragment'
+    if whale:
+        skill = 'whale_frost' if side else 'whale_ember'
+    x, y = cannon_muzzle(side, whale=whale)
+    return [TrenchBolt(element, x, y, direction * angle, speed=5.4, damage=damage, skill=skill)
+            for angle in config.TRENCH_CANNON['angles'][_cannon_layout()]]
 
 
-def _draw_whale_cannon(surf, muzzle, angle, color):
-    rad = math.radians(angle)
-    front = pygame.Vector2(muzzle)
-    forward = pygame.Vector2(math.sin(rad), math.cos(rad))
-    rear = front - forward * 24
-    Draw.line(surf, (20, 33, 39), rear, front, 24)
-    Draw.circle(surf, (26, 55, 60), rear, 13)
-    Draw.circle(surf, (103, 130, 123), rear, 13, 2)
-    Draw.line(surf, (68, 93, 91), rear + forward * 6, front, 17)
-    Draw.circle(surf, (178, 149, 104), front, 12)
-    Draw.circle(surf, (22, 38, 43), front, 9)
-    Draw.circle(surf, color, front, 6)
+@lru_cache(maxsize=2)
+def _mirror_whale_head(image):
+    return pygame.transform.flip(image, True, False)
 
 
-def draw_cannon_charge(surf, now, fire_at, side, *, visual_scale=1, whale=False):
+def _draw_whale_head(surf, muzzle, side, color):
+    image = image_asset(WHALE_HEAD_ASSET)
+    if image is not None:
+        width_ratio = .15 if _cannon_layout() == 'wide' else .22
+        width = round(min(config.SCREEN_WIDTH * width_ratio, config.SCREEN_HEIGHT * .28))
+        height = round(width * image.get_height() / image.get_width())
+        mouth_x, mouth_y = WHALE_HEAD_MOUTH
+        if side:
+            image = _mirror_whale_head(image)
+            mouth_x = 1 - mouth_x
+        size = width, height
+        position = round(muzzle[0] - mouth_x * width), round(muzzle[1] - mouth_y * height)
+        if isinstance(surf, RenderSurface):
+            surf.blit(image, position, logical_size=size, static=True)
+        else:
+            surf.blit(scale_surface_cached(image, size), position)
+    draw_glow(surf, muzzle, 12, color, 160)
+
+
+def _draw_charge_glow(surf, now, muzzle, radius, color):
+    pulse = .5 + .5 * math.sin(now / 42)
+    draw_glow(surf, muzzle, round(radius * (1 + .55 * pulse)), color, 195)
+
+
+def draw_whale_cannon(surf, now, fire_at, side, projectiles, *, visual_scale=1):
+    # The actual volley carries its launch time even after the next side is scheduled.
+    firing = False
+    for shot in reversed(projectiles):
+        if (isinstance(shot, TrenchBolt) and shot.kind in ('fire', 'ice')
+                and 0 <= now - shot.spawn_time < WHALE_HEAD_VISIBLE_MS):
+            side = int(shot.kind == 'ice')
+            firing = True
+            break
+    if not firing and not 0 <= fire_at - now <= config.TRENCH_CANNON['warning']:
+        return
+    muzzle = cannon_muzzle(side, whale=True)
+    target = scaled_surface(surf, muzzle, visual_scale)
+    color = config.TRENCH_CANNON['colors']['ice' if side else 'fire']
+    if firing:
+        _draw_whale_head(target, muzzle, side, color)
+    else:
+        _draw_charge_glow(target, now, muzzle, 16, color)
+
+
+def draw_cannon_charge(surf, now, fire_at, side, *, visual_scale=1):
     width, height = config.TRENCH_CANNON['mouth_size'][_cannon_layout()]
     size = (round(width * config.SCREEN_WIDTH), round(height * config.SCREEN_HEIGHT))
-    radius = 16 if whale else max(size) / 2
     for index, kind in enumerate(('fire', 'ice')):
         color = config.TRENCH_CANNON['colors'][kind]
-        for muzzle, angles in _cannon_mounts(index, whale):
-            target = scaled_surface(surf, muzzle, visual_scale)
-            if whale:
-                angle = (angles[0] + angles[-1]) / 2
-                _draw_whale_cannon(target, muzzle, -angle if index else angle, color)
-            else:
-                layer = effect_layer(target, size)
-                mouth = pygame.Rect((0, 0), size)
-                Draw.ellipse(layer, (*color, 160), mouth)
-                mouth.center = muzzle
-                blit_effect(target, layer, mouth.topleft)
-            if index == side and 0 <= fire_at - now <= config.TRENCH_CANNON['warning']:
-                pulse = .5 + .5 * math.sin(now / 42)
-                draw_glow(target, muzzle, round(radius * (1 + .55 * pulse)), color, 195)
+        muzzle = cannon_muzzle(index)
+        target = scaled_surface(surf, muzzle, visual_scale)
+        layer = effect_layer(target, size)
+        mouth = pygame.Rect((0, 0), size)
+        Draw.ellipse(layer, (*color, 160), mouth)
+        mouth.center = muzzle
+        blit_effect(target, layer, mouth.topleft)
+        if index == side and 0 <= fire_at - now <= config.TRENCH_CANNON['warning']:
+            _draw_charge_glow(target, now, muzzle, max(size) / 2, color)
 
 
 class TrenchBolt(AbyssProjectile):
@@ -111,8 +133,8 @@ class TrenchBolt(AbyssProjectile):
               **config.TRENCH_CANNON['colors']}
 
     def __init__(self, kind, x, y, angle=0, *, speed, damage=1, delay=0,
-                 boss=None, offset=0, scale=1):
-        super().__init__('pearl_fragment', x, y, angle=angle, speed=speed,
+                 boss=None, offset=0, scale=1, skill='pearl_fragment'):
+        super().__init__(skill, x, y, angle=angle, speed=speed,
                          warning_ms=delay, active_ms=3400, damage=damage, scale=scale)
         self.kind = kind
         self.owner = boss
@@ -143,9 +165,17 @@ class TrenchBolt(AbyssProjectile):
     def draw(self, surf):
         if not self.alive or (not self.launched and self.kind != 'armor'):
             return
+        if self.skill == 'whale_ember':
+            super().draw(surf)
+            return
         color = self.COLORS[self.kind]
         if self.kind in ('fire', 'ice'):
             draw_glow(surf, (self.x, self.y), self.r + 6, color, 165)
+        if self.skill == 'whale_frost':
+            Draw.circle(surf, color, (self.x, self.y), self.r)
+            Draw.circle(surf, (181, 232, 255), (self.x, self.y), self.r, 2)
+            Draw.circle(surf, (230, 251, 255), (self.x - 3, self.y - 3), self.r // 2)
+            return
         rad = math.radians(self.angle)
         forward = pygame.Vector2(math.sin(rad), math.cos(rad)) * self.r
         across = forward.rotate(90) * .60

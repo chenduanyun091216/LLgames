@@ -15,7 +15,7 @@ from game_core import config, menu_dialogs, menu_ui
 from game_core.game import BACKGROUND_SCROLL_TICKS, Game, GameState
 from game_core.entities import Bullet, Enemy, GiftBox, SkillProjectile
 from game_core.entities import MagneticStorm, RadiationLaser, SpinningDarts
-from game_core.render import RenderSurface
+from game_core.render import Draw, RenderSurface
 from game_core.bosses.orochi import OrochiBoss
 from game_core.bosses.special import ReturningAxe
 from game_core import sounds
@@ -364,7 +364,10 @@ class MobileWebTests(unittest.TestCase):
             self.assertEqual(game.score, 0)
             with patch.object(game, '_draw_text_fit', wraps=game._draw_text_fit) as draw_text:
                 game.draw()
-            self.assertIn('用时 01:05', {call.args[0] for call in draw_text.call_args_list})
+            labels = {(call.args[0], call.args[1]) for call in draw_text.call_args_list}
+            self.assertIn(('用时', game.font_tiny), labels)
+            self.assertIn(('01:05', game.font_countdown), labels)
+            self.assertEqual(game.font_countdown.size('11:11'), game.font_countdown.size('88:88'))
 
     def test_cancelled_touch_restores_automatic_continue_when_time_is_up(self):
         game = self.game
@@ -517,6 +520,65 @@ class MobileWebTests(unittest.TestCase):
                 game._handle_click(game._mobile_shop_rects()['upgrade:rifle'].center)
                 self.assertEqual(game.player.gold, 0)
                 self.assertEqual(game.player.weapon_upgrades['rifle'], 1)
+
+    def test_landscape_edge_enemy_coins_can_be_collected(self):
+        for direction, boss_fight in ((-1, False), (1, True)):
+            with self.subTest(direction=direction), patch.object(config, 'campaign_time_ms', 1000):
+                config.update_mobile_view((844, 390))
+                game = Game(web=True, mobile_web=True)
+                game.fit_battlefield()
+                game._start_game('medium')
+                if boss_fight:
+                    game._trigger_boss()
+                enemy = Enemy(next(edef for edef in config.ENEMY_DEFS if edef['key'] == 'lobster'))
+                enemy.x = (config.GAME_AREA_LEFT + enemy.w // 2 if direction < 0 else
+                           config.GAME_AREA_RIGHT - (enemy.w + 1) // 2)
+                enemy.y = 130
+                game.enemies.append(enemy)
+                starting_gold = game.player.gold
+                with patch('game_core.game.random.randint',
+                           side_effect=lambda low, high: low if direction < 0 else high):
+                    game._kill_enemy(enemy)
+
+                game.update()
+                self.assertEqual(game.player.gold, starting_gold)
+                game._move_player(game.player, direction * config.SCREEN_WIDTH, game.coins[0].y - game.player.y)
+                game.update()
+                self.assertEqual(game.player.gold, starting_gold + enemy.gold_value)
+                self.assertFalse(game.coins)
+
+    def test_rotation_keeps_existing_coins_in_the_battlefield(self):
+        for infinite in (False, True):
+            with self.subTest(infinite=infinite), patch.object(config, 'campaign_time_ms', 1000):
+                config.update_mobile_view((480, 850))
+                game = Game(web=True, mobile_web=True)
+                game.fit_battlefield()
+                if infinite:
+                    game._begin_infinite_run()
+                else:
+                    game._start_game('medium')
+                enemy = Enemy(config.ENEMY_DEFS[0])
+                enemy.x, enemy.y = 102, 520
+                game.enemies.append(enemy)
+                with patch('game_core.game.random.randint', side_effect=lambda low, high: low):
+                    game._kill_enemy(enemy)
+                coin = game.coins[0]
+                x, y = coin.x, coin.y
+                previous_area = config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT, config.GAME_AREA_BOTTOM
+
+                config.update_mobile_view((844, 390))
+                game.fit_battlefield()
+                game.resize_view(previous_area)
+                old_left, old_right, old_bottom = previous_area
+                new_left, new_right = config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT
+                self.assertAlmostEqual((coin.x - new_left) / (new_right - new_left),
+                                       (x - old_left) / (old_right - old_left))
+                self.assertAlmostEqual(coin.y / config.GAME_AREA_BOTTOM, y / old_bottom)
+                starting_gold = game.player.gold
+                game._move_player(game.player, coin.x - game.player.x, coin.y - game.player.y)
+                game.update()
+                self.assertEqual(game.player.gold, starting_gold + enemy.gold_value)
+                self.assertFalse(game.coins)
 
     def test_campaign_boss_credits_gold_directly_and_advances_level(self):
         game = self.game
@@ -1266,29 +1328,40 @@ class MobileWebTests(unittest.TestCase):
             self.assertAlmostEqual(game._player_speed(game.player, 0), 5.2)
         game.state = GameState.PAUSED
         game.draw()
+        leave = game._choice_rects()[1]
 
-        def tap(rect):
-            event = pygame.event.Event(pygame.FINGERDOWN, finger_id=7,
-                                       x=rect.centerx / 480, y=rect.centery / 850)
-            self.assertTrue(game.handle_events([event]))
+        def touch(kind, pos):
+            return pygame.event.Event(kind, finger_id=7, x=pos[0] / 480, y=pos[1] / 850)
 
-        tap(game._choice_rects()[1])
-        self.assertIsNotNone(game.exit_prompt)
-        cancel, confirm = game._choice_rects()
+        press = touch(pygame.FINGERDOWN, leave.center)
+        release = touch(pygame.FINGERUP, leave.center)
         with patch.object(pygame.time, 'get_ticks', return_value=1000) as ticks:
-            game.handle_events([pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=confirm.center,
-                                                   button=1, touch=True)])
-            ticks.return_value = 3000
+            game.handle_events([press, release, pygame.event.Event(pygame.MOUSEBUTTONDOWN,
+                                                                  pos=leave.center, button=1, touch=True)])
+            ticks.return_value += config.EXIT_HOLD_MS
             game.handle_events([])
-            self.assertIsNotNone(game.exit_prompt)
-            game.draw()
-            tap(cancel)
+            self.assertEqual(game.state, GameState.PAUSED)
+            game.handle_events([press])
             self.assertIsNone(game.exit_prompt)
+            ticks.return_value += 500
+            with patch.object(Draw, 'arc', wraps=Draw.arc) as arc:
+                game.draw()
+            self.assertTrue(any(call.args[2].center == leave.center for call in arc.call_args_list))
+            game.handle_events([touch(pygame.FINGERMOTION, (0, 0))])
+            ticks.return_value += 500
+            game.handle_events([])
             self.assertEqual(game.state, GameState.PAUSED)
-            tap(game._choice_rects()[1])
-            tap(game._choice_rects()[1])
+
+            game.handle_events([press])
+            ticks.return_value += config.EXIT_HOLD_MS
+            game.handle_events([], touch_active=lambda finger_id: False)
             self.assertEqual(game.state, GameState.PAUSED)
-            ticks.return_value = 3000 + config.EXIT_HOLD_MS
+
+            game.handle_events([press])
+            ticks.return_value += config.EXIT_HOLD_MS - 1
+            game.handle_events([])
+            self.assertEqual(game.state, GameState.PAUSED)
+            ticks.return_value += 1
             game.handle_events([])
         self.assertIsNone(game.exit_prompt)
         self.assertEqual(game.state, GameState.MENU)
@@ -1483,7 +1556,7 @@ class MobileWebTests(unittest.TestCase):
                     game, '_desktop_font', wraps=game._desktop_font
                 ) as font:
                     game._draw_hud()
-                font.assert_any_call(target.length(16), False)
+                font.assert_any_call(target.length(16), 'regular')
                 self.assertFalse(any(row[0].startswith('HP ') for row in game._ui_labels))
 
     def test_modal_labels_do_not_reveal_covered_hud(self):
@@ -1834,7 +1907,7 @@ class MobileWebTests(unittest.TestCase):
         with patch('game_core.config.game_ticks', return_value=1000):
             controls.draw(pygame.Surface((config.SCREEN_WIDTH, config.SCREEN_HEIGHT)), game)
         countdown = next(row for row in game._ui_labels if row[0] == '3s')
-        self.assertEqual(countdown[1:3], (16, True))
+        self.assertEqual(countdown[1:3], (16, 'number'))
 
     def test_weapon_bullets_have_colored_round_heads_and_short_trails(self):
         for weapon, angle in (('pistol', 0), ('rifle', 0), ('sniper', 0), ('shotgun', 0), ('shotgun', 16)):
@@ -2134,10 +2207,13 @@ class MobileWebTests(unittest.TestCase):
         self.game.draw()
         self.game.state = GameState.SHOP
         self.game.draw()
+        rects = self.game._mobile_shop_rects()
         self.assertTrue(all(
             rect.bottom <= config.SCREEN_HEIGHT
-            for rect in self.game._mobile_shop_rects().values()
+            for rect in rects.values()
         ))
+        self.assertEqual(rects['feature'].top, rects['weapon:pistol'].top)
+        self.assertEqual(rects['feature'].bottom, rects['character:ice'].bottom)
 
     def test_landscape_confines_player_enemies_and_boss_to_battle_area(self):
         config.update_mobile_view((844, 390))
