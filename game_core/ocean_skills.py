@@ -43,13 +43,13 @@ def _launches(enemy, skill):
         yield enemy.x, enemy.y + enemy.h - 8, enemy.special_aim + angle
 
 
-def rush_endpoint(enemy, angle, distance):
+def rush_endpoint(enemy, angle, distance, *, player_bounds=None):
     x, y = enemy.rect().center
     rad = math.radians(angle)
     x += math.sin(rad) * distance
     y += math.cos(rad) * distance
-    return (max(config.GAME_AREA_LEFT + enemy.w // 2,
-                min(config.GAME_AREA_RIGHT - (enemy.w + 1) // 2, round(x))),
+    left, right = enemy.horizontal_limits(player_bounds)
+    return (max(left, min(right, round(x))),
             max(enemy.h // 2, min(config.GAME_AREA_BOTTOM - (enemy.h + 1) // 2 - 12, round(y))))
 
 
@@ -65,12 +65,12 @@ def make_ocean_shots(enemy, skill):
     return shots
 
 
-def draw_ocean_warning(surface, enemy, skill, now):
+def draw_ocean_warning(surface, enemy, skill, now, *, player_bounds=None):
     motion = skill.get('motion', 'straight')
     color = skill['color']
     if motion == 'rush':
         body = enemy.rect()
-        end = rush_endpoint(enemy, enemy.special_aim, skill['rush_distance'])
+        end = rush_endpoint(enemy, enemy.special_aim, skill['rush_distance'], player_bounds=player_bounds)
         Draw.line(surface, (30, 63, 72), body.center, end, 4)
         Draw.line(surface, color, body.center, end, 2)
         # Contact uses the entire rectangle, including its corners.

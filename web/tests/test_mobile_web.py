@@ -427,6 +427,69 @@ class MobileWebTests(unittest.TestCase):
                     self.assertEqual(game.player.gold, starting_gold + enemy.gold_value)
                     self.assertFalse(game.coins)
 
+    def test_edge_drops_are_collectible_in_pc_and_web_combat(self):
+        cases = (
+            ((1280, 720), True, False, False),
+            ((844, 390), False, True, True),
+            ((390, 844), False, True, False),
+        )
+        for size, desktop, mobile, infinite in cases:
+            with self.subTest(size=size, desktop=desktop, infinite=infinite), patch.dict(vars(config)):
+                config.update_mobile_view(size)
+                config.campaign_time_ms = 1000
+                game = Game(desktop_controls=desktop, web=not desktop, mobile_web=mobile)
+                game.fit_battlefield()
+                if infinite:
+                    game._begin_infinite_run()
+                    game.actor_scale_percent = 150
+                    self.assertTrue(game.try_switch_character('water'))
+                else:
+                    game._start_game('medium')
+                game.mobile_controls.auto_fire = False
+                for direction in (-1, 1):
+                    with self.subTest(direction=direction):
+                        game._move_player(game.player, direction * config.SCREEN_WIDTH,
+                                          config.GAME_AREA_BOTTOM // 2 - game.player.y)
+                        edge = min if direction < 0 else max
+                        with patch('game_core.entities.random.uniform', side_effect=edge):
+                            enemy = game.spawn_enemy()
+                        enemy.y = game.player.y - enemy.h // 2
+                        starting_gold = game.player.gold
+                        with patch('game_core.game.random.randint', return_value=direction * 10):
+                            game._kill_enemy(enemy)
+                        self.assertEqual(game.player.gold, starting_gold)
+                        game.update()
+                        self.assertEqual(game.player.gold, starting_gold + enemy.gold_value)
+                        self.assertFalse(game.coins)
+                        self.assertTrue(enemy.rect().collidepoint(game.player.x, enemy.rect().centery))
+
+    def test_pending_edge_coins_remain_collectible_after_rotation(self):
+        with patch.dict(vars(config)):
+            config.campaign_time_ms = 1000
+            game = Game(web=True, mobile_web=True)
+            game.fit_battlefield()
+            game._begin_infinite_run()
+            game.mobile_controls.auto_fire = False
+            enemy = Enemy(config.ENEMY_DEFS[0])
+            enemy.x = config.GAME_AREA_RIGHT - 50
+            enemy.y = config.GAME_AREA_BOTTOM - 80
+            game.enemies.append(enemy)
+            game._kill_enemy(enemy)
+            previous_area = (config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT, config.GAME_AREA_BOTTOM)
+
+            config.update_mobile_view((844, 390))
+            game.fit_battlefield()
+            game.resize_view(previous_area)
+
+            coin = game.coins[0]
+            self.assertGreater(coin.x, config.battle_center_x())
+            self.assertLess(coin.y, config.GAME_AREA_BOTTOM)
+            game._move_player(game.player, coin.x - game.player.x, coin.y - game.player.y)
+            starting_gold = game.player.gold
+            game.update()
+            self.assertEqual(game.player.gold, starting_gold + enemy.gold_value)
+            self.assertFalse(game.coins)
+
     def test_infinite_enemy_coins_fund_weapon_upgrades(self):
         for boss_fight in (False, True):
             with self.subTest(boss_fight=boss_fight), patch.object(config, 'campaign_time_ms', 1000):

@@ -370,18 +370,19 @@ class Game:
     def fit_battlefield(self):
         config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT = self.mobile_controls.battlefield_bounds(self)
 
-    def _horizontal_actor_scale(self, player):
+    def _player_horizontal_limits(self, player):
+        scale = None
         if (self.desktop_controls or self.web) and not self.online_view:
-            return self._player_visual_scale(player) * self._combat_zoom()
-        return None
+            scale = self._player_visual_scale(player) * self._combat_zoom()
+        return player.horizontal_limits(scale)
 
     def _clamp_player_x(self, player):
-        left, right = player.horizontal_limits(self._horizontal_actor_scale(player))
+        left, right = self._player_horizontal_limits(player)
         player.x = max(left, min(right, player.x))
 
     def _move_player(self, player, dx, dy):
         player.move(dx, dy, visual_scale=self._player_visual_scale(player),
-                    horizontal_scale=self._horizontal_actor_scale(player))
+                    horizontal_bounds=self._player_horizontal_limits(player))
 
     def resize_view(self, previous_area=None):
         self._desktop_fonts.clear()
@@ -390,12 +391,15 @@ class Game:
             config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT, config.GAME_AREA_BOTTOM)
         if arena_changed and self.salvage is not None:
             salvage.place_targets(self.salvage, self.chapter if self.infinite_mode else self.current_level)
-        if previous_area and not self.infinite_mode:
+        if arena_changed:
             old_left, old_right, old_bottom = previous_area
             horizontal_scale = (config.GAME_AREA_RIGHT - config.GAME_AREA_LEFT) / (old_right - old_left)
             vertical_scale = max(1, config.GAME_AREA_BOTTOM) / max(1, old_bottom)
-            for entities in (self.players, self.enemies, self.bullets,
-                             self.enemy_projectiles, self.boss_projectiles, self.gift_boxes):
+            resized_entities = (self.coins, self.gift_boxes)
+            if not self.infinite_mode:
+                resized_entities += (self.players, self.enemies, self.bullets,
+                                     self.enemy_projectiles, self.boss_projectiles)
+            for entities in resized_entities:
                 for entity in entities:
                     entity.x = config.GAME_AREA_LEFT + (entity.x - old_left) * horizontal_scale
                     entity.y *= vertical_scale
@@ -413,6 +417,10 @@ class Game:
         for player in self.players:
             self._clamp_player_x(player)
             player.y = max(80, min(player.bottom_limit(self._player_visual_scale(player)), player.y))
+        player_bounds = self._player_horizontal_limits(self.player)
+        left, right = player_bounds
+        for drop in (*self.coins, *self.gift_boxes):
+            drop.x = max(left, min(right, drop.x))
         for enemy in self.enemies:
             if arena_changed:
                 self._interrupt_ocean_skill(enemy, config.game_ticks())
@@ -422,10 +430,8 @@ class Game:
                 enemy.y = max(low, min(high, enemy.y))
             else:
                 enemy.set_size_scale(size_scale)
-            half_width = enemy.w // 2
-            right_half_width = (enemy.w + 1) // 2
-            enemy.x = max(config.GAME_AREA_LEFT + half_width,
-                          min(config.GAME_AREA_RIGHT - right_half_width, enemy.x))
+            left, right = enemy.horizontal_limits(player_bounds)
+            enemy.x = max(left, min(right, enemy.x))
         if self.boss:
             if arena_changed and isinstance(self.boss, (MechaLizardBoss, AncientWhaleBoss, ShieldfishBoss)):
                 # A telegraph belongs to the arena in which it was announced.
@@ -2229,6 +2235,7 @@ class Game:
         explosion.shockwave_radius = ms.radius
         self.explosions.append(explosion)
         self.particles.append(Particle(ms.x, ms.y, color, 30))
+        player_bounds = self._player_horizontal_limits(self.player)
         for e in self.enemies[:]:
             ex, ey = e.x, e.y + e.h // 2
             dist = math.hypot(ex - ms.x, ey - ms.y)
@@ -2243,11 +2250,9 @@ class Game:
                 else:
                     dx, dy = (ex - ms.x) / dist, (ey - ms.y) / dist
                 force = int(92 * (1 - dist / ms.radius)) + 28
-                half_width = e.w // 2
-                min_x = max(30, config.GAME_AREA_LEFT + half_width)
-                max_x = min(config.SCREEN_WIDTH - 30, config.GAME_AREA_RIGHT - (e.w + 1) // 2)
+                left, right = e.horizontal_limits(player_bounds)
                 previous = e.x, e.y
-                e.x = max(min_x, min(max_x, e.x + dx * force))
+                e.x = max(left, min(right, e.x + dx * force))
                 e.y = max(-e.h, min(config.GAME_AREA_BOTTOM - e.h, e.y + dy * force))
                 if (e.x, e.y) != previous:
                     self._interrupt_ocean_skill(e, now)
@@ -2763,7 +2768,7 @@ class Game:
                         continue
                     e.hit_by('sniper', (0.45 if self.infinite_mode else 1.0) * multiplier)
                     if now >= self.enemy_freeze_until:
-                        laser.push(e)
+                        laser.push(e, player_bounds=self._player_horizontal_limits(self.player))
                     self._spawn_hit_effect(e.x, e.y + e.h // 2, (120, 255, 120), e.is_large, element='radiation')
                     self._play_laser_hit_sound(now)
                     if e.is_killed('sniper'):
@@ -2978,7 +2983,14 @@ class Game:
         if not frozen:
             self._update_temple_enemies(now)
         speed_multiplier = self._enemy_speed_multiplier()
+        player_bounds = self._player_horizontal_limits(self.player)
         for e in self.enemies[:]:
+            left, right = e.horizontal_limits(player_bounds)
+            if not left <= e.x <= right:
+                e.x = max(left, min(right, e.x))
+                self._interrupt_ocean_skill(e, now)
+            elif e.rush_target and not left <= e.rush_target[0] <= right:
+                self._interrupt_ocean_skill(e, now)
             target = self._nearest_player(e.x, e.y) if e.chase_color is not None or e.temple_kind == 'worm' else None
             previous_burn_hits = e.burn_hits
             ocean_skill = config.OCEAN_WAVE_SKILLS.get(e.edef['key'])
@@ -2986,7 +2998,8 @@ class Game:
             if holding and (self.boss or e.frozen):
                 self._interrupt_ocean_skill(e, now)
                 holding = False
-            e.update(target, speed_multiplier=0 if holding else speed_multiplier, field_frozen=frozen)
+            e.update(target, speed_multiplier=0 if holding else speed_multiplier, field_frozen=frozen,
+                     player_bounds=player_bounds)
             if e.burn_hits > previous_burn_hits:
                 self._spawn_hit_effect(*e.rect().center, (255, 130, 35), e.is_large, element='fire')
                 self._play_skill_hit_sound(now)
@@ -3225,17 +3238,25 @@ class Game:
             if w and e.is_killed(w): self._kill_enemy(e)
         if factory:
             self._settle_factory_link(now)
-        for c in self.coins[:]:
-            c.update()
-            if self._hit_player(c.rect()):
-                self.player.gold += c.value
-                play_sound('coin'); self.coins.remove(c)
-            elif c.is_offscreen(): self.coins.remove(c)
+        self._update_drops()
+        self._update_combat_effects()
+
+    def _update_drops(self):
+        left, right = self._player_horizontal_limits(self.player)
+        for coin in self.coins[:]:
+            coin.x = max(left, min(right, coin.x))
+            coin.update()
+            if self._hit_player(coin.rect()):
+                self.player.gold += coin.value
+                play_sound('coin')
+                self.coins.remove(coin)
+            elif coin.is_offscreen():
+                self.coins.remove(coin)
         for box in self.gift_boxes[:]:
             box.update()
+            box.x = max(left, min(right, box.x))
             if box.is_offscreen():
                 self.gift_boxes.remove(box)
-        self._update_combat_effects()
 
     def _update_combat_effects(self):
         for p in self.particles[:]:
@@ -3457,7 +3478,8 @@ class Game:
         else:
             crab.max_hp = self.boss.max_hp * (.15, .20, .25)[self._campaign_tier()]
         crab.speed = 1.9 * .70
-        crab.x = x
+        left, right = crab.horizontal_limits(self._player_horizontal_limits(self.player))
+        crab.x = max(left, min(right, x))
         crab.y = max(Enemy.ENTRY_DAMAGE_Y, y - crab.h / 2)
         crab.last_contact_damage_time = now - CONTACT_DAMAGE_COOLDOWN + 450
         partner = signature.bubble_crabs[1 - index]
@@ -3974,16 +3996,7 @@ class Game:
             return
         if factory:
             self._settle_factory_link(now)
-        for c in self.coins[:]:
-            c.update()
-            if self._hit_player(c.rect()):
-                self.player.gold += c.value
-                play_sound('coin'); self.coins.remove(c)
-            elif c.is_offscreen(): self.coins.remove(c)
-        for box in self.gift_boxes[:]:
-            box.update()
-            if box.is_offscreen():
-                self.gift_boxes.remove(box)
+        self._update_drops()
         self._update_combat_effects()
 
     def _settle_boss_if_killed(self):
@@ -4135,7 +4148,7 @@ class Game:
                 ordinary = [e for e in ordinary if e['key'] != 'goldfish']
             definition = random.choice(ordinary)
 
-        enemy = Enemy(definition)
+        enemy = Enemy(definition, player_bounds=self._player_horizontal_limits(self.player))
         if level == 9 and definition['key'] in config.FACTORY_ENEMY_KEYS:
             enemy.factory_kind = 'original'
         self.last_spawn_was_elite = enemy.is_large or enemy.is_zongzong
@@ -4329,8 +4342,8 @@ class Game:
             else:
                 mini.max_hp = self._campaign_boss_hp() * (.12, .16, .20)[self._campaign_tier()]
             mini.factory_patrol_direction = 1
-            mini.x = max(config.GAME_AREA_LEFT + mini.w / 2,
-                         min(config.GAME_AREA_RIGHT - mini.w / 2, x))
+            left, right = mini.horizontal_limits(self._player_horizontal_limits(self.player))
+            mini.x = max(left, min(right, x))
             mini.y = max(Enemy.ENTRY_END_Y, min(config.GAME_AREA_BOTTOM * .46, y - mini.h / 2))
             mini.last_attack_time, mini.attack_interval = now, 1000
             self.enemies.append(mini)
@@ -4338,6 +4351,7 @@ class Game:
 
     def _split_factory_enemy(self, parent, now):
         count = random.randint(1, 3)
+        player_bounds = self._player_horizontal_limits(self.player)
         for index in range(count):
             child = Enemy(parent.edef)
             child.factory_kind = 'fragment'
@@ -4348,8 +4362,7 @@ class Game:
             child.max_hp = parent.max_hp * .25
             child.gold_value = 0
             child.speed = parent.speed
-            left = config.GAME_AREA_LEFT + child.w / 2
-            right = config.GAME_AREA_RIGHT - child.w / 2
+            left, right = child.horizontal_limits(player_bounds)
             step = min(child.w * 1.65, (right - left) / max(1, count - 1))
             half_spread = step * (count - 1) / 2
             center = max(left + half_spread, min(right - half_spread, parent.x))
@@ -4384,7 +4397,9 @@ class Game:
                     tier = 1 if self.infinite_mode else self._campaign_tier()
                     self.next_ocean_skill_at = now + config.OCEAN_SKILL_GAP_MS[tier]
                 if skill.get('motion') == 'rush':
-                    enemy.rush_target = rush_endpoint(enemy, enemy.special_aim, skill['rush_distance'])
+                    enemy.rush_target = rush_endpoint(
+                        enemy, enemy.special_aim, skill['rush_distance'],
+                        player_bounds=self._player_horizontal_limits(self.player))
                     return []
                 return make_ocean_shots(enemy, skill)
             if key in config.TRENCH_ATTACKS:
@@ -4470,14 +4485,15 @@ class Game:
         tier = self._campaign_tier()
         if now - self.last_spawn_time < (1150, 950, 800)[tier]:
             return
-        left, right = config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT
         whale = self.finale_whale
-        spread = (right - left) * .12
+        spread = (config.GAME_AREA_RIGHT - config.GAME_AREA_LEFT) * .12
+        player_bounds = self._player_horizontal_limits(self.player)
         available = max(0, (10, 12, 14)[tier] - len(self.enemies))
         for offset in (-spread, spread)[:available]:
             enemy = self.spawn_enemy()
             enemy.whale_summoned = True
-            enemy.x = max(left + enemy.w / 2, min(right - enemy.w / 2, whale.x + offset))
+            left, right = enemy.horizontal_limits(player_bounds)
+            enemy.x = max(left, min(right, whale.x + offset))
             enemy.y = whale.y + whale.h - enemy.h / 2
             self.particles.append(Particle(*enemy.rect().center, (127, 224, 229), 10))
         self.last_spawn_time = now
@@ -4501,7 +4517,7 @@ class Game:
         elif large_pool and random.random() < progression['large_spawn_chance']:
             edef = random.choice(large_pool)
         else: edef = random.choice(normal_pool or pool)
-        e = Enemy(edef)
+        e = Enemy(edef, player_bounds=self._player_horizontal_limits(self.player))
         if self.difficulty:
             e.speed *= self.difficulty.enemy_speed_mult
         e.max_hp = self._infinite_enemy_hp(edef)
@@ -4547,7 +4563,10 @@ class Game:
             self.spawn_interval = max(self.min_spawn_interval, self.spawn_interval - self.spawn_decrease)
         play_sound('kill')
         cx, cy = e.x, e.y+e.h//2
-        for _ in range(e.gold_value): self.coins.append(Coin(cx+random.randint(-10,10), cy+random.randint(-5,5), 1))
+        left, right = self._player_horizontal_limits(self.player)
+        for _ in range(e.gold_value):
+            x = max(left, min(right, cx + random.randint(-10, 10)))
+            self.coins.append(Coin(x, cy + random.randint(-5, 5), 1))
         add_defeat_effect(self.explosions, self.particles, cx, cy, heavy=e.is_large, frozen=e.frozen)
         whale = self.finale_whale
         if whale and self.boss is whale and e.whale_summoned:
@@ -4882,9 +4901,11 @@ class Game:
                 draw_electric_arc(config.SCR, start, end, (110, 230, 255), 235, config.game_ticks(), index,
                                   visual_scale=self._combat_zoom())
         mobile_solo = self.mobile_web and not self.online_view
+        player_bounds = self._player_horizontal_limits(self.player)
         for e in self.enemies:
             enemy_scale = actor_scale * 1.10 if mobile_solo and e.edef['key'] == 'octopus' else actor_scale
-            e.draw(self._combat_surface(e.rect().center, actor=True), visual_scale=enemy_scale, warning_surface=config.SCR)
+            e.draw(self._combat_surface(e.rect().center, actor=True), visual_scale=enemy_scale,
+                   warning_surface=config.SCR, player_bounds=player_bounds)
             if freeze_until > e.frozen_until and now < freeze_until + 420:
                 bounds = e.rect()
                 draw_ice_status(self._combat_surface(bounds.center, actor=True), *bounds.center, bounds.w, bounds.h, now,

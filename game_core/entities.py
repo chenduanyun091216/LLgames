@@ -156,9 +156,9 @@ class Player:
             left, right = max(left, radius), max(right, radius)
         return max(40, config.GAME_AREA_LEFT + left), min(config.SCREEN_WIDTH - 40, config.GAME_AREA_RIGHT - right)
 
-    def move(self, dx, dy=0, *, visual_scale=config.ACTOR_BASE_SCALE, horizontal_scale=None):
+    def move(self, dx, dy=0, *, visual_scale=config.ACTOR_BASE_SCALE, horizontal_bounds=None):
         previous = (self.x, self.y)
-        min_x, max_x = self.horizontal_limits(horizontal_scale)
+        min_x, max_x = self.horizontal_limits() if horizontal_bounds is None else horizontal_bounds
         self.x = max(min_x, min(max_x, self.x + dx))
         self.y = max(80, min(self.bottom_limit(visual_scale), self.y + dy))
         self.animation_moving = (self.x, self.y) != previous
@@ -302,7 +302,7 @@ class Enemy:
     ENTRY_END_Y = 10
     ENTRY_DURATION_SECONDS = 0.5
 
-    def __init__(self, edef):
+    def __init__(self, edef, *, player_bounds=None):
         self.edef = edef
         self.is_large = edef['is_large']
         self.is_zongzong = edef.get('zongzong', False)
@@ -320,10 +320,8 @@ class Enemy:
         self.base_h = round(self.unscaled_base_h * self.size_scale)
         self.w = self.base_w
         self.h = self.base_h
-        half_width = self.w // 2
-        min_x = max(50, config.GAME_AREA_LEFT + half_width)
-        max_x = min(config.SCREEN_WIDTH - 50, config.GAME_AREA_RIGHT - (self.w + 1) // 2)
-        self.x = random.uniform(min_x, max_x)
+        left, right = self.horizontal_limits(player_bounds)
+        self.x = random.uniform(max(50, left), min(config.SCREEN_WIDTH - 50, right))
         self.y = -self.h
         self.entry_steps_left = self.entry_steps = max(1, math.ceil(self.ENTRY_DURATION_SECONDS * config.FPS))
         self.hits = {}
@@ -408,7 +406,15 @@ class Enemy:
     def rect(self):
         return pygame.Rect(int(self.x - self.w // 2), int(self.y), self.w, self.h)
 
-    def update(self, target=None, *, speed_multiplier=1.0, field_frozen=False):
+    def horizontal_limits(self, player_bounds=None):
+        left = config.GAME_AREA_LEFT + self.w // 2
+        right = config.GAME_AREA_RIGHT - (self.w + 1) // 2
+        if player_bounds is not None:
+            left = max(left, player_bounds[0])
+            right = min(right, player_bounds[1])
+        return left, right
+
+    def update(self, target=None, *, speed_multiplier=1.0, field_frozen=False, player_bounds=None):
         now = config.game_ticks()
         if self.frozen:
             if now >= self.frozen_until:
@@ -435,13 +441,15 @@ class Enemy:
             return
         move_mult *= speed_multiplier
         if self.temple_kind == 'worm' and target is not None:
-            dx, dy = target.rect().centerx - self.x, target.rect().centery - self.rect().centery
+            left, right = self.horizontal_limits(player_bounds)
+            target_rect = target.rect()
+            target_x = max(left, min(right, target_rect.centerx))
+            dx, dy = target_x - self.x, target_rect.centery - self.rect().centery
             step = min(1, self.speed * move_mult / max(1, math.hypot(dx, dy)))
             self.x += dx * step
             self.y += dy * step
         elif self.factory_kind == 'mini_boss':
-            left = config.GAME_AREA_LEFT + self.w / 2
-            right = config.GAME_AREA_RIGHT - self.w / 2
+            left, right = self.horizontal_limits(player_bounds)
             self.x += self.factory_patrol_direction * self.speed * move_mult
             if self.x >= right:
                 self.x, self.factory_patrol_direction = right, -1
@@ -469,8 +477,7 @@ class Enemy:
                 if self.factory_link_until:
                     self.y = min(self.y, config.GAME_AREA_BOTTOM - self.h)
         elif target is not None:
-            left = config.GAME_AREA_LEFT + self.w / 2
-            right = config.GAME_AREA_RIGHT - self.w / 2
+            left, right = self.horizontal_limits(player_bounds)
             gap = self.w + 8
             center = max(left + gap / 2, min(right - gap / 2, target.x))
             target_x = center + self.chase_side * gap / 2 if self.chase_partner else target.x
@@ -478,9 +485,9 @@ class Enemy:
             step = min(1, self.speed * move_mult / max(1, math.hypot(dx, dy)))
             if self.chase_partner:
                 if self.chase_side < 0:
-                    right = min(right, self.chase_partner.x - gap)
+                    right = max(left, min(right, self.chase_partner.x - gap))
                 else:
-                    left = max(left, self.chase_partner.x + gap)
+                    left = min(right, max(left, self.chase_partner.x + gap))
             self.x = max(left, min(right, self.x + dx * step * .85))
             self.y += dy * step
 
@@ -605,7 +612,7 @@ class Enemy:
     def reached_bottom(self):
         return not self.temple_kind and not self.factory_link_until and self.chase_color is None and self.y > config.GAME_AREA_BOTTOM + 20
 
-    def draw(self, surf, *, visual_scale=1, warning_surface=None):
+    def draw(self, surf, *, visual_scale=1, warning_surface=None, player_bounds=None):
         if self.temple_kind == 'rift':
             age = max(0, config.game_ticks() - self.breath_start_time)
             opening = min(1, age / 420)
@@ -738,7 +745,8 @@ class Enemy:
         if self.special_attack_at:
             from .ocean_skills import draw_ocean_warning
             skill = config.CAMPAIGN_SPECIAL_ENEMY_ATTACKS[self.edef['key']]
-            draw_ocean_warning(surf if warning_surface is None else warning_surface, self, skill, now)
+            draw_ocean_warning(surf if warning_surface is None else warning_surface, self, skill, now,
+                               player_bounds=player_bounds)
         if now < self.slowed_until and now >= self.snowflake_until and not self.frozen:
             _circle(surf, (120, 210, 255, 100), (int(self.x), int(self.y + self.h // 2)),
                     max(round(14 * self.size_scale), self.w // 3), max(1, round(2 * self.size_scale)))
@@ -1717,13 +1725,12 @@ class RadiationLaser:
             return True
         return False
 
-    def push(self, target):
+    def push(self, target, *, player_bounds=None):
         dx = target.x - self.owner.x
         if abs(dx) < 1:
             dx = random.choice((-1, 1))
-        half_width = target.w // 2
-        min_x = max(30, config.GAME_AREA_LEFT + half_width)
-        max_x = min(config.SCREEN_WIDTH - 30, config.GAME_AREA_RIGHT - (target.w + 1) // 2)
+        left, right = target.horizontal_limits(player_bounds)
+        min_x, max_x = max(30, left), min(config.SCREEN_WIDTH - 30, right)
         target.x = max(min_x, min(max_x, target.x + (1 if dx > 0 else -1) * 8))
         target.y = max(-target.h, target.y - 14)
 
