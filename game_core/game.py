@@ -2779,11 +2779,21 @@ class Game:
         return max(progression['wave_spawn_min_ms'], progression['wave_spawn_start_ms']
                    - progression['wave_spawn_step_ms'] * self.infinite_boss_index)
 
-    def _infinite_enemy_hp(self, definition, *, summon_mult=1):
+    def _wave_enemy_hp(self, definition):
+        if self.infinite_mode:
+            return self._infinite_enemy_hp(definition)
+        solo_hp = config.wave_enemy_hp(definition) + self._campaign_value(config.CAMPAIGN_ENEMY_HP_BONUS)
+        return solo_hp * self.enemy_hp_mult
+
+    def _infinite_enemy_hp(self, definition, *, base_mult=1):
         progression = config.INFINITE_PROGRESSION
-        chapter_mult = (progression['enemy_health_start_percent']
-                        + self.infinite_boss_index * progression['enemy_health_per_chapter']) / 100
-        return config.wave_enemy_hp(definition) * chapter_mult * summon_mult * self.enemy_hp_mult
+        first_round_steps = min(self.infinite_boss_index, len(config.INFINITE_BOSS_HP) - 1)
+        later_steps = self.infinite_boss_index - first_round_steps
+        chapter_bonus = (progression['enemy_hp_start_bonus']
+                         + first_round_steps * progression['enemy_hp_first_round_step']
+                         + later_steps * progression['enemy_hp_later_step'])
+        base_hp = config.wave_enemy_hp(definition) * base_mult
+        return (base_hp + chapter_bonus) * self.enemy_hp_mult
 
     def _expire_radiation_lasers(self, now, cd_mult=None):
         if cd_mult is None:
@@ -3612,7 +3622,7 @@ class Game:
         # 召唤蟹按小怪曲线成长，进到后续轮次也能及时清掉。
         if self.infinite_mode:
             multiplier = self.boss.bdef.get('crab_summon_health_mult', 2.5)
-            crab.max_hp = self._infinite_enemy_hp(definition, summon_mult=multiplier)
+            crab.max_hp = self._infinite_enemy_hp(definition, base_mult=multiplier)
         else:
             crab.max_hp = self.boss.max_hp * (.15, .20, .25)[self._campaign_tier()]
         crab.speed = 1.9 * .70
@@ -4309,8 +4319,7 @@ class Game:
             enemy.factory_kind = 'original'
         self.last_spawn_was_elite = enemy.is_large or enemy.is_zongzong
         self.level_spawn_count += 1
-        solo_hp = config.wave_enemy_hp(definition) + self._campaign_value(config.CAMPAIGN_ENEMY_HP_BONUS)
-        enemy.max_hp = solo_hp * self.enemy_hp_mult
+        enemy.max_hp = self._wave_enemy_hp(definition)
         enemy.speed = definition['base_speed'] * random.uniform(0.88, 1.12)
         enemy.speed *= config.CAMPAIGN_SPEED[level - 1]
         enemy.speed *= (0.88, 1, 1.08)[tier]
@@ -4367,7 +4376,7 @@ class Game:
         rift = Enemy(TEMPLE_RIFT)
         rift.temple_kind = 'rift'
         rift.temple_side = side
-        rift.max_hp = 16 * self.enemy_hp_mult
+        rift.max_hp = self._wave_enemy_hp(TEMPLE_RIFT) * config.TEMPLE_RIFT_HP_RATIO
         self._open_temple_rift(rift, now, side or -1)
         self.enemies.append(rift)
 
@@ -4406,7 +4415,8 @@ class Game:
                     if worms >= worm_cap:
                         continue
                     offset = (enemy.temple_worms_left - ((3, 4, 6)[tier] + 1) / 2) * enemy.w / 7
-                    self._spawn_temple_worm(enemy, 2.4 * self.enemy_hp_mult, offset, (2.8, 3.1, 3.4)[tier])
+                    hp = self._wave_enemy_hp(TEMPLE_WORM) * config.TEMPLE_WORM_HP_RATIO
+                    self._spawn_temple_worm(enemy, hp, offset, (2.8, 3.1, 3.4)[tier])
                     worms += 1
                     enemy.temple_worms_left -= 1
                     enemy.temple_spawn_at = now + ((420, 350, 280)[tier] if enemy.temple_worms_left
@@ -4429,7 +4439,7 @@ class Game:
                     count = min(random.randint(1, (2, 2, 3)[tier]), worm_cap - worms)
                     for index in range(count):
                         offset = (index - (count - 1) / 2) * enemy.w / 3
-                        self._spawn_temple_worm(enemy, hp * .3, offset, 2.5)
+                        self._spawn_temple_worm(enemy, hp * config.TEMPLE_WORM_HP_RATIO, offset, 2.5)
                     worms += count
 
     def _reset_trench_cannons(self, now):
@@ -4784,7 +4794,7 @@ class Game:
         e = Enemy(edef, player_bounds=self._player_horizontal_limits(self.player))
         if self.difficulty:
             e.speed *= self.difficulty.enemy_speed_mult
-        e.max_hp = self._infinite_enemy_hp(edef)
+        e.max_hp = self._wave_enemy_hp(edef)
         if level == 9:
             e.factory_kind = 'original'
         e.speed *= 0.82

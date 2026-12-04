@@ -200,7 +200,7 @@ TRENCH_ENEMIES = (
     ('trench_hermit', '骨钳寄居蟹', 0.34, 5),
     ('trench_angler', '幽灯鮟鱇', 0.37, 4),
     ('trench_urchin', '刺冠海胆', 0.28, 4),
-    ('trench_ammonite', '裂壳菊石', 0.3, 5),
+    ('trench_ammonite', '裂壳菊石', 0.3, 6),
     ('trench_jelly', '骨伞水母', 0.38, 3),
     ('trench_worm', '钻骨海虫', 0.57, 3),
     ('trench_anomalocaris', '骨翼奇虾', 0.54, 4),
@@ -263,7 +263,7 @@ ENEMY_DEFS = [
     {'key': 'zongzong', 'name': '小棕棕', 'is_large': False, 'base_speed': 0.28,  'gold': 3,
      'health_mult': 3.0, 'zongzong': True},
     {'key': 'mecha_crab', 'name': '铁钳巡卫', 'is_large': False, 'base_speed': 0.29, 'gold': 2,
-     'campaign_hp': 4},
+     'campaign_hp': 6},
     {'key': 'mecha_ray', 'name': '涡轮机鳐', 'is_large': False, 'base_speed': 0.54, 'gold': 2,
      'campaign_hp': 3},
     {'key': 'mecha_jelly', 'name': '电核水母', 'is_large': False, 'base_speed': 0.36, 'gold': 2,
@@ -273,7 +273,7 @@ ENEMY_DEFS = [
     {'key': 'mecha_eel', 'name': '电缆机鳗', 'is_large': False, 'base_speed': 0.53, 'gold': 2,
      'campaign_hp': 3},
     {'key': 'mecha_forge', 'name': '熔炉河豚', 'is_large': False, 'base_speed': 0.28, 'gold': 2,
-     'campaign_hp': 4},
+     'campaign_hp': 5},
     {'key': 'ancient_nautilus', 'name': '符纹鹦鹉螺', 'is_large': False, 'base_speed': 0.28, 'gold': 2,
      'campaign_hp': 5},
     {'key': 'ancient_trilobite', 'name': '遗迹三叶虫', 'is_large': False, 'base_speed': 0.39, 'gold': 2,
@@ -281,7 +281,7 @@ ENEMY_DEFS = [
     {'key': 'ancient_ray', 'name': '圣殿古鳐', 'is_large': False, 'base_speed': 0.57, 'gold': 2,
      'campaign_hp': 3},
     {'key': 'ancient_turtle', 'name': '镇殿石龟', 'is_large': False, 'base_speed': 0.27, 'gold': 2,
-     'campaign_hp': 5},
+     'campaign_hp': 6},
     {'key': 'ancient_seahorse', 'name': '玉冠海马', 'is_large': False, 'base_speed': 0.49, 'gold': 2,
      'campaign_hp': 3},
     {'key': 'ancient_scallop', 'name': '藏珠灵贝', 'is_large': False, 'base_speed': 0.36, 'gold': 2,
@@ -484,11 +484,13 @@ CAMPAIGN_SPAWN_MS = ((2700, 2300, 2050), (2550, 2150, 1925), (2450, 2050, 1825),
 CAMPAIGN_ENEMY_CAP = ((4, 5, 6), (4, 6, 7), (5, 6, 7), (5, 7, 8),
                       (5, 7, 8), (0, 0, 0), (6, 7, 9), (6, 8, 10),
                       (5, 6, 7), (5, 6, 7), (5, 6, 8), (0, 0, 0))
-WAVE_ENEMY_HP = {'normal': 3, 'large': 9, 'zongzong': 8}
-# Total bonuses over species HP, including the previous balance pass.
-CAMPAIGN_ENEMY_HP_BONUS = ((-1, 0, 1), (-1, 0, 1), (-1, 0, 2), (0, 0, 2),
-                           (0, 1, 2), (0, 2, 4), (1, 3, 5), (1, 3, 5),
-                           (1, 3, 5), (1, 3, 5), (1, 3, 5), (0, 0, 0))
+WAVE_ENEMY_HP = {'normal': 3, 'large': 7, 'zongzong': 6}
+# Add to species HP. The dense whale waves use the same HP as the trench's light enemies.
+CAMPAIGN_ENEMY_HP_BONUS = (
+    (-1, 0, 1), (-1, 0, 1), (0, 1, 2), (0, 1, 3),
+    (1, 2, 3), (1, 2, 4), (1, 3, 5), (2, 4, 6),
+    (3, 5, 7), (4, 6, 8), (5, 7, 9), (5, 7, 9),
+)
 CAMPAIGN_MOVE_MULT = (1.05, 1.20, 1.38)
 CAMPAIGN_ENEMY_MOVE_BOOST = {'lobster': 1.12, 'seahorse': 1.15, 'mantis_shrimp': 1.18,
                              'mecha_eel': 1.15, 'ancient_trilobite': 1.16, 'trench_dragon': 1.15}
@@ -591,6 +593,8 @@ CAMPAIGN_ENEMY_ATTACK_MS = ((10500, 14500), (7500, 10500), (5500, 8200))
 INFINITE_ENEMY_ATTACK_MS = (4750, 7400)
 CAMPAIGN_TEMPLE_FAN_ENEMIES = ('ancient_ray', 'ancient_seahorse')
 CAMPAIGN_TEMPLE_FAN_ANGLES = ((0,), (-9, 9), (-16, 0, 16))
+TEMPLE_RIFT_HP_RATIO = 2
+TEMPLE_WORM_HP_RATIO = .30
 TRENCH_FAN_ANGLES = ((-24, 0, 24), (-24, -8, 8, 24), (-28, -14, 0, 14, 28))
 CAMPAIGN_BOSS_SKILL_DAMAGE = {'abyss_rush': (2, 3, 3), 'niu_slam': (1, 1, 2),
                               'orochi_hazard': (1, 2, 2)}
@@ -709,8 +713,9 @@ INFINITE_PROGRESSION = {
     'reinforcement_repeat_ms': 4300,
     'reinforcement_min_ms': 2600,
     'reinforcement_extra_cap': 2,
-    'enemy_health_start_percent': 114,
-    'enemy_health_per_chapter': 3,
+    'enemy_hp_start_bonus': 0.5,
+    'enemy_hp_first_round_step': 0.5,
+    'enemy_hp_later_step': 0.25,
     'enemy_attack_step_ms': 25,
     'enemy_attack_max_reduction_ms': 600,
     'enemy_special_opening_reduction_ms': 200,

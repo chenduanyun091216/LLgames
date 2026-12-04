@@ -187,18 +187,22 @@ class NewCampaignTests(unittest.TestCase):
         for old_level in config.LEVEL_CONFIGS[:8]:
             self.assertFalse(set(old_level['enemy_pool']) & set(config.FACTORY_ENEMY_KEYS + config.TEMPLE_ENEMY_KEYS))
 
-    def test_wave_hp_includes_both_balance_passes(self):
-        for difficulty, expected in (('easy', (2, 2, 2, 3, 3, 3, 4, 5)),
-                                     ('medium', (3, 3, 3, 3, 4, 5, 6, 7)),
-                                     ('hard', (4, 4, 5, 5, 5, 7, 8, 9))):
+    def test_campaign_wave_hp_rises_by_level_and_difficulty(self):
+        for difficulty, expected in (('easy', (2, 2, 3, 3, 4, 4, 4, 5, 6, 7, 8, 8)),
+                                     ('medium', (3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 10)),
+                                     ('hard', (4, 4, 5, 6, 6, 7, 8, 9, 10, 11, 12, 12))):
             game = self.game(difficulty=difficulty)
-            for level, hp in zip((1, 2, 3, 4, 5, 6, 7, 9), expected):
-                game._start_level(level, checkpoint=False)
-                key = 'mecha_crab' if level == 9 else 'jellyfish'
-                game.level_enemy_defs = [e for e in game.level_enemy_defs if e['key'] == key]
-                game.state = GameState.BOSS_FIGHT  # Skip scripted wave introductions.
-                game.spawn_enemy()
-                self.assertEqual(game.enemies[-1].max_hp, hp, (difficulty, level))
+            for level, hp in enumerate(expected, 1):
+                with self.subTest(difficulty=difficulty, level=level):
+                    game._start_level(level, checkpoint=False)
+                    game.state = GameState.BOSS_FIGHT  # Skip scripted wave introductions.
+                    if level == 11:
+                        wave = [game.spawn_enemy() for _ in config.TRENCH_ENEMY_KEYS]
+                        self.assertEqual(min(enemy.max_hp for enemy in wave), hp)
+                        continue
+                    key = {9: 'mecha_ray', 10: 'ancient_ray'}.get(level, 'jellyfish')
+                    game.level_enemy_defs = [e for e in game.level_enemy_defs if e['key'] == key]
+                    self.assertEqual(game.spawn_enemy().max_hp, hp)
 
     def test_enemy_haste_and_telegraphed_attacks(self):
         game = self.game()
@@ -293,26 +297,27 @@ class NewCampaignTests(unittest.TestCase):
         game._kill_enemy(boosted)
         self.assertAlmostEqual(before - whale.hp, boosted.max_hp * 1.2)
 
-    def test_whale_enters_first_trial_after_100_hp_of_minions(self):
+    def test_whale_enters_first_trial_after_defeating_seven_medium_minions(self):
         game = self.game()
         game._start_level(12)
         config.campaign_time_ms = game.level_title_until
         game.update()
         whale = game.boss
-        whale.hp = whale.max_hp = 400
-        for kills in range(1, 21):
+        start_hp = whale.max_hp
+        threshold = start_hp * .75
+        for kills in range(1, 8):
             if not game.enemies:
                 config.campaign_time_ms += config.WHALE_MINIONS['batch_steps_ms'][0]
                 game._spawn_whale_minions(config.game_ticks())
             enemy = game.enemies[0]
-            enemy.max_hp = 5
+            self.assertEqual(enemy.max_hp, 10)
             enemy.y = Enemy.ENTRY_END_Y
             enemy.hit_by('rifle', 10)
             self.assertTrue(enemy.is_killed('rifle'))
             game._kill_enemy(enemy)
-            self.assertEqual(whale.hp, 400 - 5 * kills)
-            self.assertEqual(whale.gate, int(kills == 20))
-            self.assertEqual(whale.phase, 'inhaling' if kills == 20 else 'outside')
+            self.assertEqual(whale.hp, max(threshold, start_hp - 10 * kills))
+            self.assertEqual(whale.gate, int(kills == 7))
+            self.assertEqual(whale.phase, 'inhaling' if kills == 7 else 'outside')
 
     def test_whale_heads_alternate_fire_and_ice_from_one_mouth_per_side(self):
         for size in ((960, 720), (844, 390), (390, 844)):
@@ -513,18 +518,18 @@ class NewCampaignTests(unittest.TestCase):
                 whale.hp = whale.max_hp * .75 + 3
                 game.player.current_weapon = 'rifle'
                 game.mobile_controls.auto_fire = True
-                hp = game.player_hp
                 for frame in range(410):
                     config.campaign_time_ms = 1000 + round(frame * 1000 / 60)
                     if game.enemies:
                         game.player.x = game.enemies[0].x
+                    hp = game.player_hp
                     game.update()
                     if whale.swallowing:
+                        self.assertEqual(game.player_hp, hp)
                         break
                 self.assertTrue(whale.swallowing)
                 self.assertEqual(game.kill_count, 1)
                 self.assertEqual(whale.hp, whale.max_hp * .75)
-                self.assertEqual(game.player_hp, hp)
 
     def test_temple_rift_reopens_with_a_second_eye_only_if_it_survives(self):
         for survives in (False, True):
@@ -536,7 +541,7 @@ class NewCampaignTests(unittest.TestCase):
                     game._update_temple_enemies(1000)
                     game._update_temple_enemies(9500)
                     first, = game.enemies
-                    self.assertEqual(first.max_hp, 16)
+                    self.assertEqual(first.max_hp, 18)
                     self.assertEqual((first.unscaled_base_w, first.unscaled_base_h), (378, 126))
                     if not survives:
                         game._kill_enemy(first)
@@ -549,7 +554,7 @@ class NewCampaignTests(unittest.TestCase):
                         self.assertFalse(left.rect().colliderect(right.rect()))
                         for eye in eyes:
                             self.assertLessEqual(eye.rect().bottom, config.SCREEN_HEIGHT / 2)
-                            self.assertEqual(eye.max_hp, 16)
+                            self.assertEqual(eye.max_hp, 18)
                         game._kill_enemy(left)
                         game._update_temple_enemies(right.temple_spawn_at)
                         self.assertEqual([e for e in game.enemies if e.temple_kind == 'rift'], [right])
@@ -638,6 +643,7 @@ class NewCampaignTests(unittest.TestCase):
                 self.assertIsInstance(game.boss, LeviathanBoss)
                 final_hp = game.boss.max_hp + sum(game.boss.trial_hp)
                 final_interval = game.boss.attack_interval
+                self.assertEqual(game.spawn_enemy().max_hp, 9)
                 self.assertTrue(game.try_switch_weapon('rifle'))
                 self.assertTrue(game.try_switch_character('fire'))
                 game.player.weapon_upgrades['rifle'] = 2
@@ -665,12 +671,12 @@ class NewCampaignTests(unittest.TestCase):
                 self.assertEqual(game._bullet_damage(game.bullets[0], clock.return_value), bullet_damage)
                 self.assertEqual(game._skill_projectile_damage(projectile, None, clock.return_value), skill_damage)
                 enemy, = game.enemies
-                self.assertAlmostEqual(enemy.max_hp, 3 * 1.50)
+                self.assertEqual(enemy.max_hp, 9.25)
                 self.assertEqual((enemy.attack_interval_min, enemy.attack_interval_max), (4450, 7100))
                 enemy.y = enemy.ENTRY_END_Y
-                enemy.hit_by('pistol', 3)
+                enemy.hit_by('pistol', 8)
                 self.assertFalse(enemy.is_killed('pistol'))
-                enemy.hit_by('rifle', 2.1)
+                enemy.hit_by('rifle', 1.5)
                 self.assertTrue(enemy.is_killed('rifle'))
                 game.background_scroll_ticks = BACKGROUND_SCROLL_TICKS - 1
                 game.update()
