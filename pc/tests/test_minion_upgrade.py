@@ -69,7 +69,7 @@ class MinionUpgradeTests(unittest.TestCase):
         return shot
 
     def test_bursts_retarget_the_requested_species_and_water_arrows_stay_in_lane(self):
-        specifications = [('crab', 2, 2, True), ('crab_red', 4, 2, True),
+        specifications = [('crab', 2, 2, True), ('crab_red', 4, 2, True), ('lobster', 4, 2, False),
                           ('mantis_shrimp', 5, 2, True), ('seahorse', 2, 3, False),
                           ('ancient_ray', 10, 3, False), ('ancient_seahorse', 10, 3, True)]
         for key, level, count, retarget in specifications:
@@ -187,9 +187,17 @@ class MinionUpgradeTests(unittest.TestCase):
                 game = self.game(5)
                 game.player.x, game.player.y = 570, 405
                 enemy = self.enemy(game, key, x=300, y=210)
-                self.release(game, enemy)
+                now = config.game_ticks()
+                game._update_enemies(now, [])
+                locked_position, locked_aim = enemy.ocean_dash_target, enemy.special_aim
+                self.assertIsNotNone(locked_position)
+                game.player.x = 170
+                config.campaign_time_ms = enemy.special_attack_at
+                game._update_enemies(config.game_ticks(), [])
                 self.assertFalse(game.enemy_projectiles)
                 sx, sy, tx, ty, start, end = enemy.ocean_dash
+                self.assertEqual((tx, ty), locked_position)
+                self.assertEqual(enemy.special_aim, locked_aim)
                 self.assertGreater(tx, sx + 50)
                 self.assertGreater(ty, sy + 50)
                 self.assertLess(end - start, 550)
@@ -198,6 +206,8 @@ class MinionUpgradeTests(unittest.TestCase):
                 strike, = game.enemy_projectiles
                 self.assertEqual(strike.shape, shape)
                 self.assertIsNone(enemy.ocean_dash)
+                self.assertFalse(strike.hits_rect(game.player.rect()))
+                game.player.x = 570
                 self.assertTrue(strike.hits_rect(game.player.rect()))
                 hp = game.player_hp
                 game._damage_player_on_contacts(end)

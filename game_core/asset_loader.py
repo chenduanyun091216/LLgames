@@ -195,13 +195,16 @@ def web_atlas_frame(sheet_path, index):
     return None
 
 
-def image_asset(name, size=None):
+def image_asset(name, size=None, *, shared_art=False):
     if os.environ.get('TTGAMES_DISABLE_IMAGE_ASSETS') == '1':
         return None
-    path = _image_path(ASSET_DIR, name, image_variant())
+    variant = image_variant()
+    if shared_art and variant == 'images_lg':
+        variant = ''
+    path = _image_path(ASSET_DIR, name, variant)
     if path is None:
         return None
-    use_4k = pc_4k_assets and not path.startswith(ASSET_DIR + os.sep)
+    use_4k = variant == 'images_lg' and not path.startswith(ASSET_DIR + os.sep)
     cache = _PC_4K_IMAGE_CACHE if use_4k else _IMAGE_CACHE
     surf = cache.get(path)
     if surf is None:

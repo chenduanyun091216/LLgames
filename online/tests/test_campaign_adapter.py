@@ -108,12 +108,17 @@ class CampaignAdapterTests(unittest.TestCase):
             draw.choice.return_value = 6
             for _ in range(96):
                 game.step()
+        game._suppress_damage = True
+        for _ in range(156):
+            game.step()
         view = Presentation(pygame.Surface(game.world_size))
         view.apply(game.snapshot(), 2)
         remote = view.view.finale_whale
         self.assertEqual((remote.phase, remote.deadline, remote.trial_hp), ('inside', whale.deadline, whale.trial_hp))
         self.assertEqual(view.view.boss.bdef['campaign_level'], 6)
-        self.assertAlmostEqual(view.view.boss.max_hp, remote.max_hp * .60)
+        self.assertAlmostEqual(view.view.boss.max_hp, remote.max_hp * .69)
+        self.assertEqual(len(view.view.enemies), 1)
+        self.assertEqual(view.view.enemies[0].edef['key'], game.enemies[0].edef['key'])
         self.assertEqual((game.chapter, game.score), (24, 0))
 
     def test_signatures_preserve_original_geometry_and_per_player_hits(self):
@@ -141,6 +146,38 @@ class CampaignAdapterTests(unittest.TestCase):
                 if level == 6:
                     self.assertEqual((p1.hp, p2.hp), (2, 2))
                     self.assertTrue(p1.alive and p2.alive)
+
+    def test_trident_knockback_controls_only_the_hit_teammate(self):
+        game = self.boss_game(4)
+        game.boss.fight_start_time = 0
+        p1, p2 = game.all_players
+        self.stack(game, config.battle_center_x(), 350)
+        p2.x += 120
+        self.assertTrue(game._try_boss_signature(0, opening=True))
+        for _ in range(48):
+            game.step()
+            if p1.hp < 5:
+                break
+        self.assertEqual((p1.hp, p2.hp), (3, 5))
+
+        game.set_input(1, 0, -1, False)
+        game.set_input(2, 1, 0, False)
+        y1, x2 = p1.y, p2.x
+        game.step()
+        frame = game.snapshot()
+        first, second = frame['players']
+        self.assertGreater(first['y'], y1)
+        self.assertEqual(first['move_speed'], 0)
+        self.assertGreater(second['x'], x2)
+        self.assertGreater(second['move_speed'], 0)
+        view = Presentation(pygame.Surface(game.world_size))
+        view.apply(frame, 2)
+        self.assertAlmostEqual(view.view.all_players[0].y, p1.y)
+        for _ in range(15):
+            game.step()
+        y1 = p1.y
+        game.step()
+        self.assertLess(p1.y, y1)
 
     def test_crab_bubbles_release_two_summons_once_and_chase_living_player(self):
         game = self.boss_game(2)

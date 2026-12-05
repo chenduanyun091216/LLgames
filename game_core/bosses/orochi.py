@@ -435,6 +435,24 @@ class OrochiBoss(Boss):
             return self.storm_warning_age
         return age // (self.SLAM_ROUND if self.skill == 'slam' else 1000)
 
+    def hazard_knockback(self, rect, now, age):
+        if self.skill == 'slam':
+            index, elapsed = divmod(age, self.SLAM_ROUND)
+            if elapsed < self.SLAM_IMPACT:
+                return 0, 1, 92
+            lane = min(self._slam_pair(index), key=lambda i: abs(rect.centerx - self._lane_x(i)))
+            return rect.centerx - self._lane_x(lane), min(-24, rect.centery - config.GAME_AREA_BOTTOM), 92
+        if self.skill == 'split':
+            for i, (hp, (x, y)) in enumerate(zip(self.split_hp, self.split_xy)):
+                if hp <= 0 or not rect.colliderect(self._snake_rect(x, y)):
+                    continue
+                if now < self.split_charge_until[i]:
+                    dx, dy = self.split_velocity[i]
+                    return dx, dy, 80
+                if i == self.split_dive:
+                    return 0, 1, 80
+        return None
+
     def hazard_hits(self, rect, age):
         if self.skill == 'laser' and self.LASER_WARNING <= age < self.LASER_END:
             return any(rect.inflate(width, 0).clipline(*path)

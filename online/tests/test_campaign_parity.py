@@ -1,5 +1,6 @@
 """Shared-core numerical parity at the same logical geometry, not browser QA."""
 import json
+import math
 import random
 import unittest
 from unittest.mock import patch
@@ -28,6 +29,8 @@ class CampaignParityTests(unittest.TestCase):
         room.step()
         self.assertGreater(enemy.special_attack_at, config.game_ticks())
         self.assertGreater(enemy.special_aim, 0)
+        initial_aim = enemy.special_aim
+        first, second = room.players
         warning = json.loads(json.dumps(room.snapshot()))
         for slot, view in enumerate(views, 1):
             view.apply(warning, slot)
@@ -36,13 +39,19 @@ class CampaignParityTests(unittest.TestCase):
             self.assertEqual(restored.special_aim, enemy.special_aim)
             view.draw()
 
+        room.set_input(2, 1, 0, False)
         for _ in range(config.FPS):
             room.step()
             if room.enemy_projectiles:
                 break
+        room.set_input(2, 0, 0, False)
         shot, = room.enemy_projectiles
         self.assertIsInstance(shot, OceanSkillShot)
         self.assertEqual(shot.shape, 'arrow')
+        self.assertGreater(abs(second.x - enemy.x), abs(first.x - enemy.x))
+        self.assertGreater(shot.angle, initial_aim + 20)
+        px, py = second.rect().center
+        self.assertAlmostEqual(shot.angle, math.degrees(math.atan2(px - shot.prev_x, py - shot.prev_y)))
         frame = json.loads(json.dumps(room.snapshot()))
         expected = pygame.Surface(room.world_size, pygame.SRCALPHA)
         shot.draw(expected)
@@ -56,12 +65,47 @@ class CampaignParityTests(unittest.TestCase):
             self.assertEqual(pygame.image.tobytes(actual, 'RGBA'), pygame.image.tobytes(expected, 'RGBA'))
             view.draw()
 
-        first, second = room.players
         first_hp, second_hp = first.hp, second.hp
         second.x, second.y = shot.x, shot.y
         room._update_enemy_projectiles(config.game_ticks(), [])
         self.assertEqual((first.hp, second.hp), (first_hp, second_hp - 1))
         self.assertFalse(room.enemy_projectiles)
+
+    def test_lure_tracks_the_same_seat_until_that_player_leaves(self):
+        room = OnlineGame(start_level=5)
+        first, second = room.players
+        enemy = Enemy(next(e for e in config.ENEMY_DEFS if e['key'] == 'anglerfish'))
+        enemy.x, enemy.y, enemy.speed = 400, 120, 0
+        enemy.last_attack_time, enemy.attack_interval = 0, 1000
+        room.enemies.append(enemy)
+        room.tick, room.last_spawn_time = 8 * config.FPS, 100000
+        first.x, first.y, second.x, second.y = 400, 400, 650, 400
+        room.step()
+        self.assertIs(enemy.special_target, first)
+        for _ in range(config.FPS):
+            room.step()
+            if room.enemy_projectiles:
+                break
+        shot, = room.enemy_projectiles
+        launch_angle = shot.angle
+        first.x += 120
+        second.x, second.y = shot.x - 50, shot.y + 100
+        room.step()
+        self.assertGreater(shot.angle, launch_angle)
+        self.assertTrue(shot.homing)
+
+        view = Presentation(pygame.Surface(room.world_size), integrated=True)
+        view.apply(json.loads(json.dumps(room.snapshot())), local_slot=2)
+        self.assertTrue(view.view.enemy_projectiles[0].homing)
+        view.draw()
+
+        last_angle = shot.angle
+        room.remove_player(1)
+        room.step()
+        self.assertFalse(shot.homing)
+        self.assertEqual(shot.angle, last_angle)
+        view.apply(json.loads(json.dumps(room.snapshot())), local_slot=2)
+        self.assertFalse(view.view.enemy_projectiles[0].homing)
 
     def test_flounder_aims_past_a_teammate_behind_it_and_cancels_if_its_target_leaves(self):
         room = OnlineGame(start_level=4)
@@ -229,6 +273,31 @@ class CampaignParityTests(unittest.TestCase):
                     self.assertFalse(enemy.is_killed('pistol'))
                     enemy.hit_by('pistol', 1)
                     self.assertTrue(enemy.is_killed('pistol'))
+
+    def test_hit_protection_matches_solo_in_every_mode_and_party_size(self):
+        self.addCleanup(setattr, config, 'campaign_time_ms', config.campaign_time_ms)
+        cases = (('campaign', 'easy', 850), ('campaign', 'medium', 650),
+                 ('campaign', 'hard', 550), ('infinite', 'hard', 650))
+        for mode, difficulty, protection_ms in cases:
+            for count in range(1, 5):
+                with self.subTest(mode=mode, difficulty=difficulty, players=count):
+                    room = OnlineGame(difficulty, mode=mode, player_slots=tuple(range(1, count + 1)))
+                    solo = Game()
+                    if mode == 'infinite':
+                        solo._begin_infinite_run()
+                    else:
+                        solo._start_game(difficulty)
+                    target = room.all_players[-1]
+                    room._damage_target = target
+                    initial_hp = solo.player_hp
+                    self.assertEqual(target.hp, initial_hp)
+                    for now, hits in ((1000, 1), (1000 + protection_ms - 1, 1),
+                                      (1000 + protection_ms, 2)):
+                        solo._damage_player(now, 1, '保护时间边界')
+                        room._damage_player(now, 1, '保护时间边界')
+                        self.assertEqual(solo.player_hp, initial_hp - hits)
+                        self.assertEqual(target.hp, solo.player_hp)
+                        self.assertEqual(target.invincible_until, solo.player_invincible_until)
 
     def test_final_stage_starts_boss_after_card_and_new_stages_have_waves(self):
         game = OnlineGame()

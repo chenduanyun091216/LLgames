@@ -16,6 +16,7 @@ from ..visuals import blit_label, draw_electric_arc
 class ReturningAxe(BossProjectile):
     OUTBOUND_MS = 1320
     RETURN_MS = 1270
+    blast_knockback_distance = 90
 
     def __init__(self, boss, side, target_x, red):
         x = boss.x + side * 42
@@ -66,6 +67,9 @@ class ReturningAxe(BossProjectile):
 
     def rect(self):
         return self.block_rect()
+
+    def impact_knockback(self, rect):
+        return self.x - self.prev_x, self.y - self.prev_y, 82
 
     @staticmethod
     @lru_cache(maxsize=96)
@@ -159,6 +163,7 @@ class NiuShieldShard(BossProjectile):
 
 class CrescentWave(BossProjectile):
     HALF_WIDTH = 42
+    knockback_distance = 64
 
     def __init__(self, x, y, half_width=HALF_WIDTH, angle=0):
         super().__init__(x, y, angle, 12, damage=1)
@@ -190,6 +195,8 @@ def _small_zongzi_art(sprite, radius, scale):
 
 
 class ZongBomb(BossProjectile):
+    blast_knockback_distance = 72
+
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.proximity_detonated = False
@@ -532,6 +539,12 @@ class NiuBoss(Boss):
         bottom = round(top + (ground - top) * reach)
         width = max(30, round(self.w * .75))
         return pygame.Rect(round(self.x - width / 2), top, width, max(1, bottom - top))
+
+    def axe_slam_knockback(self, rect, slam, now):
+        age = (now - self.axe_slam_start) % self.AXE_SLAM_CYCLE_MS
+        if age < self.AXE_SLAM_LAND_MS:
+            return 0, 1, 92
+        return rect.centerx - slam.centerx, min(-24, rect.centery - slam.bottom), 92
 
     @staticmethod
     @lru_cache(maxsize=4)

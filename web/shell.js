@@ -297,7 +297,8 @@
     const fonts = {
         regular: [400, 'TTgames UI'],
         medium: [500, 'TTgames UI'],
-        title: [400, 'TTgames Title'],
+        bold: [700, 'TTgames UI'],
+        title: [900, 'TTgames Title'],
         number: [600, 'TTgames Numbers'],
     };
     let previous = '';

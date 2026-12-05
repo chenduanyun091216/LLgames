@@ -11,7 +11,8 @@ import pygame
 from game_core import config, menu_dialogs
 from game_core.entities import BossProjectile, Bullet, Enemy, Lightning, SkillProjectile
 from game_core.game import Game, GameState
-from game_core.render import Draw, RenderSurface
+from game_core.menu_style import DANGER
+from game_core.render import RenderSurface
 from run import main
 
 
@@ -66,9 +67,8 @@ class DesktopGameTests(unittest.TestCase):
             game.handle_events([press])
             ticks.return_value += config.EXIT_HOLD_MS * 3 // 4
             game.update()
-            with patch.object(Draw, 'arc', wraps=Draw.arc) as arc:
-                game._draw_infinite_continue()
-            self.assertEqual(arc.call_args.args[2].center, end.center)
+            game._draw_infinite_continue()
+            self.assertEqual(config.SCR.get_at((end.centerx + 11, end.centery))[:3], DANGER)
             ticks.return_value = 5500 + config.EXIT_HOLD_MS - 1
             game.update()
             self.assertEqual(game.state, GameState.INFINITE_CONTINUE)

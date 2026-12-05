@@ -32,7 +32,8 @@ FONT_SOURCE = ROOT / 'assets' / 'fonts'
 FONT_FACES = (
     ('NotoSansSC-Regular.otf', 'TTgames UI', 400),
     ('NotoSansSC-Medium.otf', 'TTgames UI', 500),
-    ('SmileySans-Oblique.otf', 'TTgames Title', 400),
+    ('GlowSansSC-Normal-Bold.otf', 'TTgames UI', 700),
+    ('GlowSansSC-Normal-Heavy.otf', 'TTgames Title', 900),
     ('TTgamesNumbers-SemiBold.ttf', 'TTgames Numbers', 600),
 )
 APP_ICON_SOURCE = ROOT / 'assets' / 'icons' / 'app.png'
@@ -199,7 +200,7 @@ def prepare_image(path, target_images, hd_images):
 
     evacuation = path.stem.startswith('evacuation-')
     background = evacuation or re.fullmatch(
-        r'bg[0-9]+|background|trench-boss-(wide|portrait)|whale-(eye-wide|eye-portrait|overview|water|swim|mouth(-closed)?|belly)',
+        r'bg[0-9]+|background|trench-boss-(wide|portrait)|whale-(water|mouth(-closed)?|belly)',
         path.stem)
     atlas = path.stem.startswith('anim_')
     # UI icons are small on both tiers. A single copy also keeps the startup title shared.
@@ -215,7 +216,7 @@ def prepare_image(path, target_images, hd_images):
         original = source.convert('RGB' if background else 'RGBA')
         if background:
             max_size = (1600, 2400) if source.height > source.width else (2160, 2160)
-            if evacuation or path.stem == 'whale-swim':
+            if evacuation:
                 max_size = source.size
         elif atlas:
             columns, rows, edge = _atlas_layout(source, path.stem)
@@ -224,7 +225,7 @@ def prepare_image(path, target_images, hd_images):
             max_size = (limit, limit) if limit else source.size
 
         previous_size = None
-        default_scale = 1 if category in ('ui', 'weapons') or path.stem == 'whale-swim' else DEFAULT_ASSET_SCALE
+        default_scale = 1 if category in ('ui', 'weapons') else DEFAULT_ASSET_SCALE
         variants = [(target_images, default_scale)]
         if default_scale < 1:
             variants.append((hd_images, 1))
@@ -325,7 +326,7 @@ def prepare_sources(target):
     text += ''.join(chr(code) for code in range(32, 127))
     options = subset.Options()
     for name, family, _ in FONT_FACES:
-        if family == 'TTgames UI':
+        if family != 'TTgames Numbers':
             path = str(font_dir / name)
             with subset.load_font(path, options) as font:
                 subsetter = subset.Subsetter(options=options)

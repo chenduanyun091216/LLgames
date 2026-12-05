@@ -1236,6 +1236,47 @@ class IllustratedHomeTests(unittest.TestCase):
         transport.begin.assert_called_once_with('join', '0123')
         self.assertEqual(client.page, 'room')
 
+    def test_home_button_glyphs_are_visually_centered(self):
+        from unittest.mock import patch
+
+        import pygame
+
+        from game_core import config, menu_ui
+        from game_core.game import Game
+        from game_core.render import RenderSurface
+
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        pygame.display.set_mode((1, 1))
+        for size, mobile in (((1536, 864), False), ((780, 1688), True)):
+            config.update_mobile_view(size)
+            game = Game(desktop_controls=not mobile, web=mobile, mobile_web=mobile)
+            pixels = pygame.Surface(size, pygame.SRCALPHA)
+            target = RenderSurface(pixels, config.SCR.get_size(), size, (0, 0), desktop_ui=True)
+            with patch.object(config, 'SCR', target), patch.object(game, '_draw_panel'), \
+                    patch.object(menu_ui, '_draw_entrance_icon'):
+                layout = menu_ui.entrance_rects()
+                for key in ('single', 'create', 'join', 'modes'):
+                    rect = layout[key]
+                    pixels.fill((0, 0, 0, 0))
+                    menu_ui._draw_entrance_button(game, key, rect)
+                    label = pygame.Rect(target.rect(rect))
+                    if mobile:
+                        areas = (label,)
+                    else:
+                        shortcut = label.copy()
+                        shortcut.w = target.length(32)
+                        shortcut.right = label.right
+                        label.w -= shortcut.w
+                        areas = (label, shortcut)
+                    for index, area in enumerate(areas):
+                        with self.subTest(size=size, key=key, text=index):
+                            ink = pixels.subsurface(area).get_bounding_rect()
+                            self.assertGreater(ink.h, 0)
+                            self.assertLessEqual(abs(ink.top - (area.h - ink.bottom)), 2)
+                            if index == 1:
+                                self.assertAlmostEqual(ink.w, ink.h, delta=2)
+
     def test_home_buttons_match_layout_and_dispatch_actions(self):
         from types import SimpleNamespace
         from unittest.mock import Mock, patch

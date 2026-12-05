@@ -300,7 +300,7 @@ class OnlineGame(Game):
                            and not self.campaign_boss_intro_active() and not self._whale_transition_active())
         for p in self.players if accepting_input else ():
             dx, dy, shooting = self._inputs[p.slot]
-            if not p.ocean_move_locked(now) and now >= max(p.niu_freeze_until, p.geyser_lift_until):
+            if not p.movement_locked(now):
                 speed = self._player_speed(p, now)
                 p.move(dx * speed, dy * speed)
             if shooting and p.can_shoot(now, self._player_fire_interval_multiplier(now)):
@@ -373,7 +373,7 @@ class OnlineGame(Game):
         p = self._damage_target or self._focus or self.player
         return not p.alive or now < p.invincible_until
 
-    def _damage_player(self, now, amount, reason, *, hit_feedback=False):
+    def _damage_player(self, now, amount, reason, *, hit_feedback=False, knockback=None):
         # The shared loop can request local-only sound and screen feedback.
         if self._suppress_damage:
             return False
@@ -383,9 +383,10 @@ class OnlineGame(Game):
         p.hp = max(0, p.hp - amount)
         if amount > 0:
             p.animation_hit_at = now
-        p.invincible_until = now + (850, 650, 550)[self._campaign_tier()]
+        p.invincible_until = now + (650 if self.infinite_mode else (850, 650, 550)[self._campaign_tier()])
         if p.hp <= 0:
             p.alive = False
+            p.knockback = None
             self._inputs[p.slot] = (0., 0., False)
             self.game_over_reason = reason
             if self.infinite_mode:
@@ -404,6 +405,8 @@ class OnlineGame(Game):
                     self.phase = 'lost'
                     self.state = GameState.GAME_OVER
                 return True
+        elif amount > 0 and knockback is not None:
+            p.start_knockback(now, knockback)
         self._legacy_sync()
         return False
 
@@ -455,12 +458,12 @@ class OnlineGame(Game):
                     continue
                 self._contact_hits[key] = now
                 self._damage_target = p
-                if not self._player_is_invincible(now):
-                    self._play_contact_impact(p, contact, heavy=entity is self.boss or entity.is_large)
                 if entity is self.boss:
-                    p.move(0, contact.bottom - p.rect().top + 2)
-                amount = 2 if entity is self.boss else self._enemy_contact_damage(entity)
-                self._damage_player(now, amount, '被敌人撞击击败！')
+                    self._damage_boss_contact(p, contact, now, '被敌人撞击击败！')
+                    continue
+                if not self._player_is_invincible(now):
+                    self._play_contact_impact(p, contact, heavy=entity.is_large)
+                self._damage_player(now, self._enemy_contact_damage(entity), '被敌人撞击击败！')
         self._damage_target = None
         # This core hook runs immediately before the legacy singleton laser block.
         # Resolve the same geometry per player, then mark that block consumed.
@@ -474,14 +477,14 @@ class OnlineGame(Game):
             boss.last_laser_hit_until = boss.laser_active_until
         return not self.players
 
-    def _area_damage(self, player, token, now, amount, reason):
+    def _area_damage(self, player, token, now, amount, reason, *, knockback=None):
         # Keep only the latest strike per hazard/player, bounded over long fights.
         key = (token[0], player.slot)
         if now < player.invincible_until or self._area_hits.get(key) == token:
             return
         self._area_hits[key] = token
         self._damage_target = player
-        self._damage_player(now, amount, reason)
+        self._damage_player(now, amount, reason, knockback=knockback)
         self._damage_target = None
 
     @contextmanager
@@ -520,14 +523,14 @@ class OnlineGame(Game):
                 continue
             last_hit, tridents = self._signature_hits.get(p.slot, (-1, set()))
             signature.last_hit, signature.trident_hits = last_hit, tridents
-            hit = signature.hit(self.boss, p.rect(), now)
+            knockback = signature.hit(self.boss, p.rect(), now)
             self._signature_hits[p.slot] = (signature.last_hit, signature.trident_hits)
-            if hit:
+            if knockback is not None:
                 self._damage_target = p
                 damage = (self._boss_skill_damage('abyss_rush') if signature.key == 'boss'
                           else min(signature.damage, self.boss.bdef.get('damage_cap', 2)))
                 core_game.play_sound('hit')
-                self._damage_player(now, damage, f'被{signature.name}击败！')
+                self._damage_player(now, damage, f'被{signature.name}击败！', knockback=knockback)
         self._damage_target = None
         return not self.players
 
@@ -558,7 +561,8 @@ class OnlineGame(Game):
             self._apply_niu_ice_axe_effect(projectile, player, now)
             core_game.play_sound('hit')
             self._damage_player(now, getattr(projectile, 'damage', 1),
-                                getattr(projectile, 'blast_reason', '被小粽粽炸弹击败！'))
+                                getattr(projectile, 'blast_reason', '被小粽粽炸弹击败！'),
+                                knockback=self._blast_knockback(projectile, rect))
         self._damage_target = None
         return not self.players
 
@@ -574,16 +578,18 @@ class OnlineGame(Game):
             if isinstance(boss, core_game.OrochiBoss) and boss.skill in ('slam', 'split', 'laser', 'storm'):
                 age = boss.age(now)
                 strike = boss.hazard_strike(age)
-                if boss.hazard_hits(player.rect(), age):
+                rect = player.rect()
+                if boss.hazard_hits(rect, age):
                     self._area_damage(player, ('orochi', now - age - self._ice_phase_offset, boss.skill, strike), now,
                                       self._boss_skill_damage('orochi_hazard'),
-                                      f'被{boss.name}击败！')
+                                      f'被{boss.name}击败！', knockback=boss.hazard_knockback(rect, now, age))
             elif isinstance(boss, core_game.NiuBoss):
                 slam = boss.axe_slam_rect(now)
                 if slam is not None and slam.colliderect(player.rect()):
                     strike = (now - boss.axe_slam_start) // boss.AXE_SLAM_CYCLE_MS
                     self._area_damage(player, ('axe', boss.axe_slam_start - self._ice_phase_offset, strike), now,
-                                      self._boss_skill_damage('niu_slam'), '被牛魔王的巨斧击败！')
+                                      self._boss_skill_damage('niu_slam'), '被牛魔王的巨斧击败！',
+                                      knockback=boss.axe_slam_knockback(player.rect(), slam, now))
                 if lightning_due and any(r.colliderect(player.rect()) for r in boss.lightning_rects(now)):
                     self._area_damage(player, ('lightning', boss.lightning_next_tick), now,
                                       min(2, boss.bdef.get('damage_cap', 2)), '被牛魔王的雷电击败！')
@@ -792,8 +798,7 @@ class OnlineGame(Game):
                             'shop_open': p.shop_open, 'weapon': p.current_weapon,
                             'character': p.character or 'fisher', 'x': p.x, 'y': p.y,
                             'move_speed': self._player_speed(p, now) * 60
-                            if moving and p.alive and not p.ocean_move_locked(now)
-                             and now >= max(p.niu_freeze_until, p.geyser_lift_until) else 0,
+                            if moving and p.alive and not p.movement_locked(now) else 0,
                             'cooldowns': dict(p.skill_cooldowns),
                             'active_until': dict(p.skill_active_until),
                             'continue_ms': (self.continuing.get(p.slot, 0) * 1000 + 59) // 60,

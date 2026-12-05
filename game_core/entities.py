@@ -62,6 +62,7 @@ def _mobile_entity_scale():
 
 class Player:
     GEYSER_LIFT_MS = 450
+    KNOCKBACK_MS = 220
     SIZE = (56, 66)
     SPEED = 4
     BREATH_SOURCE_SCALE = 1.5
@@ -101,6 +102,7 @@ class Player:
         self.snow_slow_until = 0
         self.niu_freeze_until = 0
         self.clear_ocean_effects()
+        self.knockback = None
         self.geyser_lift_until = 0
         self.geyser_lift_y = 0
         self.niu_slow_until = 0
@@ -167,6 +169,27 @@ class Player:
     def ocean_move_locked(self, now):
         return (getattr(self, 'ocean_push', None) is not None
                 or now < getattr(self, 'ocean_grip_until', 0))
+
+    def movement_locked(self, now):
+        return (self.knockback is not None or self.ocean_move_locked(now)
+                or now < max(self.niu_freeze_until, self.geyser_lift_until))
+
+    def start_knockback(self, now, impact):
+        dx, dy, distance = impact
+        length = math.hypot(dx, dy)
+        if length:
+            scale = _mobile_entity_scale() / config.MOBILE_PORTRAIT_ENTITY_SCALE
+            strength = distance * scale / length
+            self.knockback = (dx * strength, dy * strength, now, now)
+
+    def knockback_step(self, now):
+        dx, dy, started, previous = self.knockback
+        before = 1 - (previous - started) / self.KNOCKBACK_MS
+        remaining = max(0, 1 - (now - started) / self.KNOCKBACK_MS)
+        # Use the change in eased distance so the total is independent of frame timing.
+        step = before ** 2 - remaining ** 2
+        self.knockback = (dx, dy, started, now) if remaining else None
+        return dx * step, dy * step
 
     def move(self, dx, dy=0, *, visual_scale=config.ACTOR_BASE_SCALE, horizontal_scale=None):
         previous = (self.x, self.y)
@@ -455,8 +478,6 @@ class Enemy:
                 self.burn_damage = False
             elif self.burn_damage and self.y + self.h > 0 and now - self.last_burn_tick >= 500:
                 multiplier = self.burn_owner.damage_multiplier(now) if self.burn_owner else 1
-                if field_frozen:
-                    multiplier *= config.CHARACTER_FIELDS['ice']['damage']
                 self.burn_hits += ((0.5 if self.y < self.ENTRY_END_Y else 1) * multiplier * burn_damage_mult
                                    * self._incoming_damage_multiplier(now))
                 self._clamp_factory_health()
@@ -543,7 +564,7 @@ class Enemy:
     def _incoming_damage_multiplier(self, now):
         if self.trench_shielded(now):
             return 0
-        return .5 if now < self.ocean_guard_until else 1
+        return .5 if self.special_attack_at or now < self.ocean_guard_until else 1
 
     def hit_by(self, weapon_name, amount=1.0):
         if self.y + self.h <= 0:
@@ -2166,6 +2187,8 @@ class SpinningDarts:
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class BossProjectile:
+    knockback_distance = 0
+
     def __init__(self, x, y, angle, speed, homing=False, damage=1, big_fireball=False,
                  bomb=False, explode_radius=72):
         self.x = x
@@ -2229,6 +2252,12 @@ class BossProjectile:
             self.alive = False
     def rect(self):
         return pygame.Rect(int(self.x - self.r), int(self.y - self.r), self.r * 2, self.r * 2)
+
+    def impact_knockback(self, rect):
+        if self.knockback_distance:
+            angle = math.radians(self.angle)
+            return math.sin(angle), math.cos(angle), self.knockback_distance
+        return None
 
     def block_rect(self):
         r = self.r + (10 if self.big_fireball else 0)
@@ -2311,6 +2340,8 @@ class BossProjectile:
 
 
 class DragonFireball(BossProjectile):
+    blast_knockback_distance = 62
+
     def __init__(self, x, y, damage):
         super().__init__(x, y, 0, 5.5, damage=damage, bomb=True, explode_radius=55)
         self.blast_reason = '被火龙追踪火球击败！'
@@ -2440,6 +2471,9 @@ class Boss:
 
     def hitboxes(self):
         return (self.rect(),)
+
+    def contact_knockback(self, now):
+        return None
 
     def update(self):
         now = config.game_ticks()

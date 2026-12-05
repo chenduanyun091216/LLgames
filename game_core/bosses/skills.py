@@ -1,4 +1,4 @@
-"""Animated Web-only Boss attacks, with collision geometry shared by their art."""
+"""Animated Boss attacks, with collision geometry shared by their art."""
 import math
 from functools import lru_cache
 
@@ -61,6 +61,17 @@ def _tentacle_hits_rect(rect, points):
     return False
 
 
+def lash_knockback(rect, points, previous, distance):
+    # Use the motion of the nearby joint. The lash can be moving either way at contact.
+    center = rect.center
+    joint = min(range(1, len(points)), key=lambda i: math.dist(center, points[i][:2]))
+    x, y = points[joint][:2]
+    dx, dy = x - previous[joint][0], y - previous[joint][1]
+    if not (dx or dy):
+        dx, dy = x - points[0][0], y - points[0][1]
+    return dx, dy, distance
+
+
 def _ripples(surface, x, y, radius, color, phase):
     for i in range(2):
         r = max(2, round(radius * (.53 + .47 * ((phase + i / 2) % 1))))
@@ -109,6 +120,9 @@ class BossSignature:
         if self.origin is not None:
             boss.x, boss.y = self.origin
 
+    def _dive_end_y(self, boss):
+        return self.bottom + boss.h * .22 + 22
+
     def move(self, boss, now, player=None):
         """Update timed throws and move the abyss boss during its chase."""
         age = now - self.impact_at
@@ -126,7 +140,7 @@ class BossSignature:
         rush_age = age - BITE_REPEAT_MS if second else age
         self.chasing = rush_age < CHASE_MS
         self.chasing_up = second and self.chasing
-        below = self.bottom + boss.h * .22 + 22
+        below = self._dive_end_y(boss)
         if self.chasing:
             boss.x = (self.second_target_x if second else
                       self.origin[0] + (self.target_x - self.origin[0]) * rush_age / CHASE_MS)
@@ -189,23 +203,26 @@ class BossSignature:
                 for index, (launch, x) in enumerate(self.trident_lanes) if age >= launch]
 
     def hit(self, boss, rect, now):
+        """Consume a new hit and return its direction and knockback distance."""
         age = now - self.impact_at
         if age < 0 or now >= self.end_at:
-            return False
+            return None
         tick = 0
+        knockback = None
         if self.key == 'boss_lobster':
-            hit = any(circle_hits_rect(rect, x, y, radius)
-                      or rect.colliderect(pygame.Rect(round(x) - 10, round(y) - 95, 20, 60))
-                      for index, (x, y, radius) in enumerate(self._claws(age))
-                      if 110 <= age - index * CLAW_DELAY_MS < CLAW_DROP_MS)
-        elif self.key == 'boss_crab':
-            return False
+            if any(circle_hits_rect(rect, x, y, radius)
+                   or rect.colliderect(pygame.Rect(round(x) - 10, round(y) - 95, 20, 60))
+                   for index, (x, y, radius) in enumerate(self._claws(age))
+                   if 110 <= age - index * CLAW_DELAY_MS < CLAW_DROP_MS):
+                knockback = (0, 1, 64)
         elif self.key == 'boss_octopus':
             tick = age // LASH_MS
-            if not 150 <= age % LASH_MS < 475:
-                return False
-            hit = tick != self.last_hit and any(
-                _tentacle_hits_rect(rect, points) for points in self._tentacles(boss, age))
+            if tick != self.last_hit and 150 <= age % LASH_MS < 475:
+                for side, points in enumerate(self._tentacles(boss, age)):
+                    if _tentacle_hits_rect(rect, points):
+                        previous = list(self._tentacles(boss, age - 16))[side]
+                        knockback = lash_knockback(rect, points, previous, 80)
+                        break
         elif self.key == 'boss_shark':
             for index, x, y in self._tridents(age):
                 if index in self.trident_hits:
@@ -213,19 +230,19 @@ class BossSignature:
                 shaft = pygame.Rect(round(x) - 5, round(y) - 53, 11, 80)
                 if rect.colliderect(shaft) or circle_hits_rect(rect, x, y + 21, 20):
                     self.trident_hits.add(index)
-                    return True
-            return False
-        elif self.key == 'boss_dragon':
-            return False
-        else:
-            if not self.chasing:
-                return False
+                    return 0, 1, 76
+        elif self.key == 'boss' and self.chasing:
             tick = int(age >= BITE_REPEAT_MS)
-            hit = circle_hits_rect(rect, boss.x, boss.y + boss.h * .80, boss.w * .28)
-        if tick != self.last_hit and hit:
+            if circle_hits_rect(rect, boss.x, boss.y + boss.h * .80, boss.w * .28):
+                if self.chasing_up:
+                    knockback = (0, -1, 104)
+                else:
+                    start_x, start_y = self.origin
+                    knockback = (self.target_x - start_x, self._dive_end_y(boss) - start_y, 104)
+        if tick != self.last_hit and knockback is not None:
             self.last_hit = tick
-            return True
-        return False
+            return knockback
+        return None
 
     def draw(self, surface, boss, now):
         age = now - self.impact_at

@@ -14,6 +14,7 @@ from ..asset_loader import image_asset, scale_surface_cached
 from ..entities import Boss, BossProjectile
 from ..render import Draw, RenderSurface, blit_effect, effect_layer
 from ..visuals import draw_glow, draw_missile_trail
+from .skills import lash_knockback
 
 
 ABYSS_PROJECTILE_FIELDS = (
@@ -104,10 +105,14 @@ class AbyssProjectile(BossProjectile):
     Persistent attacks keep their path after contact. They record which players
     they hit so a single pass cannot keep dealing damage every frame.
     """
+    KNOCKBACK_DISTANCES = {'guided_missile': 72, 'tidal_crescent': 64,
+                           'fluke_wave': 88, 'ancient_pearl': 72}
+
     def __init__(self, skill, x, y, *, angle=0, speed=0, warning_ms=1000,
                  active_ms=4000, damage=1, scale=1):
         super().__init__(x, y, angle, speed, damage=damage)
         self.skill = skill
+        self.knockback_distance = self.KNOCKBACK_DISTANCES.get(skill, 0)
         self.warning_ms = warning_ms
         self.active_ms = active_ms
         self.max_lifetime = warning_ms + active_ms
@@ -247,8 +252,9 @@ class AbyssProjectile(BossProjectile):
         lash, phase = divmod(age - RAIL_EXTEND_MS, RAIL_CYCLE_MS)
         return lash if 0 <= lash < 3 and phase < RAIL_LASH_MS else None
 
-    def _rail_points(self):
-        age = self._active_age()
+    def _rail_points(self, age=None):
+        if age is None:
+            age = self._active_age()
         height = self.height * min(1, age / RAIL_EXTEND_MS)
         lash_age = max(0, age - RAIL_EXTEND_MS)
         lash, progress = divmod(lash_age, RAIL_CYCLE_MS)
@@ -334,6 +340,12 @@ class AbyssProjectile(BossProjectile):
             return pygame.Rect(0, 0, 0, 0)
         return self.bounds() if self.skill in RINGS + LANES else self.bounds().union(
             self.bounds().move(round(self.prev_x - self.x), round(self.prev_y - self.y)))
+
+    def impact_knockback(self, rect):
+        if self.skill == 'plasma_rail':
+            age = self._active_age()
+            return lash_knockback(rect, self._rail_points(age), self._rail_points(max(0, age - 16)), 84)
+        return super().impact_knockback(rect)
 
     def hits_rect(self, rect):
         """Shared narrow phase; never treat a ring's transparent center as solid."""
@@ -555,6 +567,7 @@ class AbyssBoss(Boss):
         self._pending_attack_skill = None
         self.current_skill = ''
         self.skill_started_at = 0
+        self.knockback_contacts = set()
         self.signature_opening_pending = False
         self.self_telegraphed = True
         self.sprite_asset = 'bosses/' + bdef['key'] + '.png'
@@ -575,6 +588,7 @@ class AbyssBoss(Boss):
             return []
         self.last_attack_time = self.skill_started_at = now
         self.current_skill = self._next_attack_skill()
+        self.knockback_contacts.clear()
         self._pending_attack_skill = None
         shots = self._skill_shots(self.current_skill, player_x, player_y)
         for shot in shots:
@@ -654,6 +668,12 @@ class MechaLizardBoss(AbyssBoss):
 
     def hitboxes(self):
         return self._emp_dash_hitboxes or super().hitboxes()
+
+    def contact_knockback(self, now):
+        if self._emp_dash_hitboxes and self._emp_dash_origin is not None:
+            x, y = self._emp_dash_origin
+            return config.SCREEN_WIDTH / 2 - x, (config.SCREEN_HEIGHT - self.h) / 2 - y, 100
+        return None
 
     def draw(self, surf, *, visual_scale=1):
         now = config.game_ticks()

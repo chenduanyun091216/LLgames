@@ -42,18 +42,20 @@ class FireSpeedTests(unittest.TestCase):
                 gift.kind = 'haste'
                 with patch('game_core.game.random.random', return_value=0):
                     game._handle_mobile_action('skill2')
-                self.assert_shot_gap(player, 10000, 334)
+                self.assert_shot_gap(player, 10000, 297)
                 game._open_gift_box(gift, 10000)
-                self.assert_shot_gap(player, 10000, 250)
+                self.assert_shot_gap(player, 10000, 239)
                 player.current_weapon = 'rifle'
                 player.weapon_upgrades['rifle'] = 3
-                self.assert_shot_gap(player, 10000, 138)
+                self.assert_shot_gap(player, 10000, 132)
                 player.current_weapon = 'pistol'
                 game._activate_rage()
-                self.assert_shot_gap(player, 10000, 223)
+                self.assert_shot_gap(player, 10000, 218)
                 config.campaign_time_ms = 12000
                 game._activate_rage()
-                self.assert_shot_gap(player, 12000, 223)
+                self.assert_shot_gap(player, 12000, 218)
+                self.assert_shot_gap(player, 14999, 218)
+                self.assert_shot_gap(player, 15000, 223)
                 self.assert_shot_gap(player, 16000, 229)
                 self.assert_shot_gap(player, 20000, 267)
                 self.assert_shot_gap(player, 31999, 267)
@@ -103,7 +105,9 @@ class FireSpeedTests(unittest.TestCase):
             self.assertIsNone(game.action(2, 'character', 'water'))
             self.assertIsNone(game.action(2, 'skill2'))
         for player in (first, second):
-            self.assert_shot_gap(player, 11000, 229)
+            self.assert_shot_gap(player, 11000, 221)
+            self.assert_shot_gap(player, 15999, 221)
+            self.assert_shot_gap(player, 16000, 229)
             self.assert_shot_gap(player, 19999, 229)
             self.assert_shot_gap(player, 20000, 267)
             self.assert_shot_gap(player, 21000, 400)

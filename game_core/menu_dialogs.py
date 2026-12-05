@@ -4,11 +4,11 @@ import math
 
 import pygame
 
-from . import config
+from . import config, keycaps
 from .controls import CONTROL_DEFS
 from .menu_style import BRASS, DANGER, DANGER_EDGE, EDGE, GOLD, INK, MUTED, PAPER, SIGNAL
 from .menu_ui import (HOLD_HINT_SPACE, _art, _boss_art, _button, _draw_entrance_scene,
-                      _hold_button, _keycap, _panel, _text)
+                      _hold_button, _panel, _text)
 from .render import Draw
 from .sounds import music_volume_percent
 
@@ -104,9 +104,13 @@ def draw_key_settings(game):
     panel, groups, rows, (reset, back) = key_settings_layout()
     _panel(game, panel, fill=PAPER, edge=BRASS, radius=14)
     _heading(game, '按键设置', panel)
-    hint = ('按下新键 · Esc 取消' if game.setting_key_action else
-            '点击按键修改' if game.mobile_web else '↑ ↓ 选择 · Enter 修改')
-    _caption(game, panel, hint, y=63, color=SIGNAL if game.setting_key_action else MUTED)
+    hint = pygame.Rect(panel.x + 16, panel.y + 63, panel.w - 32, 27)
+    if game.setting_key_action:
+        keycaps.draw_key_hints(config.SCR, hint, ('按下新键 ·', ('Esc',), '取消'), size=16, color=SIGNAL)
+    elif game.mobile_web:
+        _caption(game, panel, '点击按键修改', y=63)
+    else:
+        keycaps.draw_key_hints(config.SCR, hint, (('↑', '↓'), '选择 ·', ('Enter',), '修改'), size=16)
     for title, rect in groups:
         _text(game, title, rect, font=game.font_tiny, color=GOLD)
     for index, (action, label, rect) in enumerate(rows):
@@ -117,7 +121,7 @@ def draw_key_settings(game):
         _text(game, label.removeprefix('P1 '), pygame.Rect(rect.x + 8, rect.y, rect.w - cap_w - 20, rect.h),
               font=game.font_tiny)
         cap = pygame.Rect(rect.right - cap_w - 5, rect.y + 2, cap_w, rect.h - 4)
-        _keycap(game, '按下新键…' if active else game._control_name(action), cap)
+        keycaps.draw_keycap(config.SCR, '按下新键…' if active else game._control_name(action), cap)
     _button(game, reset, '恢复默认', hint='R')
     _button(game, back, '返回首页', primary=True, hint='Esc')
 

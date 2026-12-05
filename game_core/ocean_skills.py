@@ -15,6 +15,7 @@ from .visuals import draw_glow
 
 
 _LIFETIME_MS = 6500
+_HOMING_TURN_PER_SECOND = 48
 _SHOT_SIZE = 1.76
 _SHOT_CONTACT_SIZE = 1.55
 _SHOT_CIRCLES = {'pearl': 8, 'electric_ring': 12, 'bubble': 10, 'shell': 10, 'bone_ring': 11}
@@ -45,6 +46,9 @@ _SHOT_OUTLINES = {
                   (-6, 13), (-8, 9), (-8, 4), (-5, -2), (-2, -7)),
     'claw_wave': ((-14, -1), (-11, -5), (-6, -6), (0, -3), (6, -6), (11, -5), (14, -1), (13, 4),
                   (8, 6), (3, 5), (0, 2), (-3, 5), (-8, 6), (-13, 4)),
+    'lobster_claw': ((-13, -6), (-11, -10), (-6, -12), (-2, -12), (4, -8), (10, -3), (13, 3),
+                     (13, 7), (10, 12), (7, 7), (3, 2), (-2, 1), (-2, 5), (1, 11), (-1, 12),
+                     (-6, 10), (-10, 6), (-13, 1)),
     'water_wave': ((-16, 0), (-12, -5), (-7, -8), (7, -8), (12, -5), (16, 0), (13, 5), (8, 8),
                    (-8, 8), (-13, 5)),
     'armor_shard': ((0, 12), (-9, 4), (-8, -5), (1, -10), (10, -4), (7, 5)),
@@ -75,16 +79,19 @@ _SHOT_VARIANTS = {
         ('cuttlefish', 'cuttlefish_ink', 'ink'),
         ('jellyfish', 'jellyfish_discharge', 'electric_ring'),
         ('nudibranch', 'nudibranch_glob', 'slime_glob'),
-        ('lobster', 'lobster_claws_closed', 'claw_wave'),
+        ('lobster', 'lobster_claws_open', 'lobster_claw'),
         ('turtle', 'turtle_water_wave_wide', 'water_wave'),
         ('flounder', 'flounder_sand_wave', 'sand_wave'),
     )
 }
+# Older hosts sent the paired claw under this shape and tint.
+_SHOT_VARIANTS[('fist', (255, 142, 131))] = ('lobster_claws_closed', 'claw_wave')
 _LEGACY_AREA_TEXTURES = {'shock': 'jellyfish_discharge', 'slime': 'nudibranch_slime', 'claws': 'lobster_claws_closed'}
 _SHOT_DEFEAT_REASONS = {
     'electric_ring': '被水母电击击败！',
     'slime_glob': '被海蛞蝓黏液击败！',
     'claw_wave': '被龙虾钳击击败！',
+    'lobster_claw': '被龙虾钳击击败！',
     'water_wave': '被海龟的水浪击败！',
     'sand_wave': '被比目鱼的沙浪击败！',
 }
@@ -96,7 +103,7 @@ def _texture_path(stem):
 
 OCEAN_EFFECT_IMAGES = tuple(map(_texture_path, dict.fromkeys((
     *_SHOT_TEXTURES.values(), *(texture for texture, _ in _SHOT_VARIANTS.values()),
-    'lobster_claws_open', 'ancient_nautilus_tucked', *_LEGACY_AREA_TEXTURES.values(),
+    'ancient_nautilus_tucked', *_LEGACY_AREA_TEXTURES.values(),
 ))))
 
 
@@ -120,9 +127,8 @@ def ocean_skill_origin(enemy):
 
 def _launches(enemy, skill):
     x, y = ocean_skill_origin(enemy)
-    aim = 0 if skill.get('effect') == 'straight_down' else enemy.special_aim
     for angle in skill['angles']:
-        yield x, y, aim + angle
+        yield x, y, enemy.special_aim + angle
 
 
 def _turned_points(center, angle, points, scale=1.0):
@@ -140,12 +146,21 @@ def _oriented_image(image, size, angle):
     return pygame.transform.rotate(fitted, angle) if angle else fitted
 
 
+@lru_cache(maxsize=3)
+def _lobster_claw_image(pair):
+    claw = pair.subsurface((0, 0, pair.get_width() // 2, pair.get_height()))
+    # Aim the opening down for a shot with a heading of zero.
+    return pygame.transform.rotate(claw.subsurface(claw.get_bounding_rect(min_alpha=128)), -90)
+
+
 def _blit_ocean_image(surface, stem, center, size, angle=0, opacity=255):
     if stem is None:
         return False
     image = image_asset(_texture_path(stem))
     if image is None:
         return False
+    if stem == 'lobster_claws_open':
+        image = _lobster_claw_image(image)
     rendered = isinstance(surface, RenderSurface)
     if rendered:
         center = surface.point(center)
@@ -187,12 +202,15 @@ def rush_strike_pose(enemy, center, shape):
 
 def make_ocean_shots(enemy, skill):
     linked = skill.get('effect') == 'chain'
+    homing_ms = skill.get('homing_ms', 0)
+    homing_target = enemy.special_target if homing_ms else None
     shots = []
     for index, (x, y, angle) in enumerate(_launches(enemy, skill)):
         side = -1 if index == 0 else 1
         shot = OceanSkillShot(x, y, angle, skill['speed'], skill.get('motion', 'straight'),
                               skill['shape'], skill['color'], reach=skill.get('reach'),
-                              size=skill.get('size', (1., 1.)), effect=skill.get('effect'), side=side)
+                              size=skill.get('size', (1., 1.)), effect=skill.get('effect'), side=side,
+                              homing_ms=homing_ms, homing_target=homing_target)
         if linked:
             shot.chain_key = (x, y, config.game_ticks())
             shot.chain_index = index
@@ -276,8 +294,7 @@ def draw_ocean_release(surface, enemy, skill, now):
     duration = 550 if action == 'dive' else 260
     age = now + duration - enemy.ocean_action_until
     if action is None and 0 <= age < 145:
-        aim = 0 if skill.get('effect') == 'straight_down' else enemy.special_aim
-        draw_cast_flash(surface, ocean_skill_origin(enemy), aim, skill['color'], age / 145)
+        draw_cast_flash(surface, ocean_skill_origin(enemy), enemy.special_aim, skill['color'], age / 145)
     elif action in ('dive', 'divide') and not enemy.ocean_dash and 0 <= age < 240:
         anchor = enemy.rect().midbottom if action == 'dive' else enemy.rect().center
         draw_minion_burst(surface, anchor, round(enemy.w * .74), skill['color'], age / 240,
@@ -321,8 +338,6 @@ def draw_ocean_warning(surface, enemy, skill, now):
                          progress, 2 if action == 'guard' else 3)
         return
     texture, outline = _shot_style(skill['shape'], color)
-    if outline == 'claw_wave':
-        texture = 'lobster_claws_open'
     bounds = _shot_art_bounds(outline)
     factor = .55 + progress * .25
     across, length = skill.get('size', (1., 1.))
@@ -347,8 +362,10 @@ def draw_ocean_warning(surface, enemy, skill, now):
 
 class OceanSkillShot(BossProjectile):
     def __init__(self, x, y, angle, speed, motion, shape, color, *, reach=None, size=(1., 1.),
-                 effect=None, side=1):
-        super().__init__(x, y, angle, speed)
+                 effect=None, side=1, homing_ms=0, homing_target=None):
+        super().__init__(x, y, angle, speed, homing=bool(homing_ms))
+        self.homing_duration = homing_ms or None
+        self.homing_target = homing_target
         self.motion = motion
         self.shape = shape
         self.max_lifetime = STRIKE_MS if motion == 'strike' else _LIFETIME_MS
@@ -378,7 +395,8 @@ class OceanSkillShot(BossProjectile):
         self.r = round(radius * _SHOT_CONTACT_SIZE * max(self._scale()))
 
     def update(self, target_x=None, target_y=None):
-        if config.game_ticks() - self.spawn_time >= self.max_lifetime:
+        age = config.game_ticks() - self.spawn_time
+        if age >= self.max_lifetime:
             self.alive = False
             return
         if self.motion == 'strike':
@@ -397,6 +415,15 @@ class OceanSkillShot(BossProjectile):
         self.travel = distance
         if self.motion == 'grow':
             self._update_radius()
+        if self.homing:
+            if age >= self.homing_duration or target_x is None or target_y is None:
+                self.homing = False
+                self.homing_target = None
+            else:
+                desired = math.degrees(math.atan2(target_x - self.x, target_y - self.y))
+                delta = (desired - self.angle + 180) % 360 - 180
+                turn = _HOMING_TURN_PER_SECOND / config.FPS
+                self.angle += max(-turn, min(turn, delta))
         rad = math.radians(self.angle)
         dx, dy = math.sin(rad), math.cos(rad)
         self.x += dx * step + dy * sway
@@ -481,7 +508,8 @@ class OceanSkillShot(BossProjectile):
             angle += 180
             if outline == 'shell':
                 angle += self.travel * 2
-        if (width := _WAKES.get(outline)) is not None:
+        width = _WAKES.get(outline, 0) + (4 if getattr(self, 'homing', False) else 0)
+        if width:
             dx, dy = center[0] - self.prev_x, center[1] - self.prev_y
             draw_minion_wake(surface, (center[0] - dx * 4, center[1] - dy * 4), center, self.tint, width)
         if getattr(self, 'effect', None) == 'shatter':

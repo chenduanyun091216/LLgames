@@ -312,7 +312,7 @@ html, body {
     border-bottom: 1px solid #5b4f39;
     font-size: 24px;
     font-family: var(--menu-title-font);
-    font-weight: 400;
+    font-weight: 900;
     color: var(--menu-gold);
 }
 #ttgames-lan-join label { color: var(--menu-muted); }
@@ -333,6 +333,6 @@ html, body {
     outline-offset: 2px;
 }
 #ttgames-lan-join form div { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 6px; }
-#ttgames-lan-join button { cursor: pointer; touch-action: manipulation; }
+#ttgames-lan-join button { font-weight: 700; cursor: pointer; touch-action: manipulation; }
 #ttgames-lan-join button[value=join] { background: #c99c59; color: var(--menu-paper); border-color: var(--menu-gold); }
 #ttgames-lan-join button[value=join]:hover { background: #e5bb70; }

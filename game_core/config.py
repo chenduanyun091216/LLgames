@@ -183,17 +183,16 @@ CHARACTER_DEFS = {
 }
 _CHAR_KEYS_ORDERED = ['ice', 'water', 'fire', 'radiation']
 
-CHARACTER_FIELD_CHANCE = 0.25
 CHARACTER_FIELDS = {
-    'ice': {'name': '冰冻结界', 'duration_ms': (1500, 2000, 2500),
-            'detail': '冻结全场敌人（含首领），期间受到的伤害 +50%', 'damage': 1.5},
-    'water': {'name': '迅猛结界', 'duration_ms': (4000, 6000, 8000),
-              'detail': '全队移速 +25%，攻速 +15%', 'move_speed': 1.25, 'fire_speed_bonus': 0.15},
-    'fire': {'name': '火甲结界', 'duration_ms': (10000, 10000, 10000),
-             'detail': '每人抵挡 4/5/6 次伤害', 'hits': (4, 5, 6)},
-    'radiation': {'name': '强化结界', 'duration_ms': (8000, 8000, 8000),
-                  'detail': '全队伤害 +80/90/100%，到期清除飞行敌弹',
-                  'damage': (1.8, 1.9, 2.0), 'wave_ms': 500},
+    'ice': {'name': '冰冻结界', 'chance': 0.50, 'duration_ms': (1050, 1750, 2000),
+            'detail': '冻结敌人和首领，受伤 +20/25/30%', 'damage': (1.20, 1.25, 1.30)},
+    'water': {'name': '迅猛结界', 'chance': 0.25, 'duration_ms': (5000, 6000, 7000),
+              'detail': '全队移速 +15%，攻速 +25%', 'move_speed': 1.15, 'fire_speed_bonus': 0.25},
+    'fire': {'name': '火甲结界', 'chance': 0.50, 'duration_ms': (8000, 8000, 8000),
+             'detail': '每人抵挡 3/4/5 次伤害', 'hits': (3, 4, 5)},
+    'radiation': {'name': '强化结界', 'chance': 0.25, 'duration_ms': (8000, 8000, 8000),
+                  'detail': '全队伤害 +50/65/80%，到期清除飞行敌弹',
+                  'damage': (1.50, 1.65, 1.80), 'wave_ms': 500},
 }
 
 TRENCH_ENEMIES = (
@@ -218,6 +217,7 @@ TRENCH_WAVES = (
     ('trench_clam', 'trench_brittle', 'trench_jelly', 'trench_ammonite'),
 )
 TRENCH_CANNON = {'opening': 2700, 'interval': 3250, 'warning': 550, 'freeze': 2000,
+                 'whale_outside_opening': 4800, 'whale_outside_interval': 4800,
                  'angles': {'portrait': (2, 9, 16, 23, 30, 37),
                             'wide': (14, 24, 34, 44, 54, 64)},
                  'colors': {'fire': (255, 48, 42), 'ice': (57, 155, 255)},
@@ -454,7 +454,8 @@ _FONT_DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), 'assets', '
 _FONT_FILES = {
     'regular': 'NotoSansSC-Regular.otf',
     'medium': 'NotoSansSC-Medium.otf',
-    'title': 'SmileySans-Oblique.otf',
+    'bold': 'GlowSansSC-Normal-Bold.otf',
+    'title': 'GlowSansSC-Normal-Heavy.otf',
     'number': 'TTgamesNumbers-SemiBold.ttf',
 }
 
@@ -477,10 +478,11 @@ def make_font(size, bold=False, *, face=None):
 # PC、Web 与联机共用的权威战役数值。三元组按简单、中等、困难排列。
 CAMPAIGN_KILLS = ((12, 14, 15), (15, 17, 18), (17, 20, 21), (19, 22, 24),
                   (21, 24, 26), (0, 0, 0), (23, 27, 29), (22, 26, 29), (22, 27, 30), (23, 28, 31), (24, 29, 32), (0, 0, 0))
+# 后段物种血量和招式同时增长，刷新间隔小幅留出余量；三档与多人共用此表。
 CAMPAIGN_SPAWN_MS = ((2700, 2300, 2050), (2550, 2150, 1925), (2450, 2050, 1825),
                      (2400, 1950, 1725), (2300, 1850, 1650), (0, 0, 0),
-                     (2200, 1750, 1550), (2100, 1650, 1450), (2150, 1750, 1550),
-                     (2100, 1700, 1500), (2050, 1650, 1450), (0, 0, 0))
+                     (2250, 1800, 1600), (2150, 1700, 1500), (2250, 1825, 1625),
+                     (2200, 1775, 1575), (2150, 1725, 1525), (0, 0, 0))
 CAMPAIGN_ENEMY_CAP = ((4, 5, 6), (4, 6, 7), (5, 6, 7), (5, 7, 8),
                       (5, 7, 8), (0, 0, 0), (6, 7, 9), (6, 8, 10),
                       (5, 6, 7), (5, 6, 7), (5, 6, 8), (0, 0, 0))
@@ -499,10 +501,11 @@ CAMPAIGN_ELITE_FANS = {'octopus': (-14, 0, 14), 'shark': (-22, 0, 22)}
 
 
 def _ocean_skill(level, motion, warning_ms, speed, color, *, shape, forward_only=False,
-                 angles=(0,), reach=None, size=(1., 1.), burst=None, retarget=False, effect=None, action=None):
+                 angles=(0,), reach=None, size=(1., 1.), burst=None, retarget=False, effect=None, action=None,
+                 homing_ms=0):
     return dict(level=level, motion=motion, warning_ms=warning_ms, speed=speed, color=color,
                 shape=shape, forward_only=forward_only, angles=angles, reach=reach,
-                size=size, burst=burst, retarget=retarget, effect=effect, action=action)
+                size=size, burst=burst, retarget=retarget, effect=effect, action=action, homing_ms=homing_ms)
 
 
 # One cast replaces an ordinary volley. A burst keeps its own spacing after the warning.
@@ -513,8 +516,8 @@ OCEAN_WAVE_SKILLS = {
                                 forward_only=True, burst=(2, 145), retarget=True),
     'goldfish':     _ocean_skill(2, 'straight', 950, 8.6, (114, 230, 255), shape='bubble',
                                 forward_only=True, effect='bubble'),
-    'lobster':      _ocean_skill(3, 'straight', 1175, 4.5, (255, 142, 131), shape='fist',
-                                reach=465, size=(3.75, 1.36)),
+    'lobster':      _ocean_skill(3, 'straight', 1175, 4.5, (255, 107, 86), shape='blade',
+                                reach=465, size=(1.2, 1.2), burst=(2, 240)),
     'jellyfish':    _ocean_skill(3, 'grow', 1050, 4.0, (151, 223, 255), shape='pearl', reach=365),
     'turtle':       _ocean_skill(3, 'straight', 1125, 4.3, (101, 231, 211), shape='ripple',
                                 reach=400, size=(2.45, .69)),
@@ -544,7 +547,7 @@ CAMPAIGN_SPECIAL_ENEMY_ATTACKS = {
                'speed': 3.7, 'forward_only': True, 'shape': 'spine', 'color': (255, 180, 99),
                'effect': 'chain'},
     'anglerfish': {'level': 4, 'opening_ms': 2300, 'warning_ms': 900, 'angles': (0,),
-                   'speed': 6.1, 'shape': 'lure', 'color': (123, 241, 194), 'size': (1.32, 1.3)},
+                   'speed': 6.1, 'shape': 'lure', 'color': (123, 241, 194), 'size': (1.32, 1.3), 'homing_ms': 400},
 }
 
 ELITE_MINION_SKILLS = {
@@ -564,7 +567,8 @@ TEMPLE_MINION_SKILLS = {
     'ancient_turtle': _ocean_skill(0, 'grow', 680, 0, (115, 240, 179), shape='bone_ring', action='guard'),
     'ancient_seahorse': _ocean_skill(0, 'straight', 860, 4.95, (254, 219, 109), shape='trident',
                                       burst=(3, 160), retarget=True),
-    'ancient_scallop': _ocean_skill(0, 'pearl', 790, 5.8, (255, 232, 171), shape='pearl', size=(1.35, 1.35)),
+    'ancient_scallop': _ocean_skill(0, 'pearl', 790, 5.8, (255, 232, 171), shape='pearl',
+                                     size=(1.35, 1.35), homing_ms=500),
 }
 
 TRENCH_MINION_SKILLS = {
@@ -577,7 +581,7 @@ TRENCH_MINION_SKILLS = {
     'trench_anomalocaris': _ocean_skill(0, 'sweep', 775, 5.0, (255, 151, 116), shape='rune_blade',
                                          angles=(-24, 24), forward_only=True),
     'trench_tubeworm': _ocean_skill(0, 'straight', 660, 11.7, (141, 239, 252), shape='tube_copy',
-                                     forward_only=True, effect='straight_down'),
+                                     forward_only=True),
     'trench_comb': _ocean_skill(0, 'straight', 740, 0, (162, 247, 235), shape='bone_ring', action='divide'),
     'trench_clam': _ocean_skill(0, 'straight', 870, 4.25, (255, 220, 171), shape='shell_half',
                                  forward_only=True, angles=(-33, 33), burst=(2, 230)),
@@ -603,15 +607,18 @@ CAMPAIGN_BOSS_HP = ((16, 24, 32), (26, 38, 50), (38, 54, 72), (52, 72, 96),
                     (66, 92, 124), (82, 116, 154), (96, 138, 182), (108, 156, 208),
                     (120, 174, 232), (132, 190, 252), (144, 206, 274), (180, 260, 340))
 WHALE_MINIONS = {
-    'spawn_ms': (1200, 1100, 1000),
-    'batch_steps_ms': (1800, 4000, 6400),
-    'alive_cap': (12, 16, 20),
+    'damage_ratio': (1.0, .75, .50),
+    'spawn_ms': (2100, 1800, 1550),
+    'batch_steps_ms': (1800, 11000, 26000),
+    'alive_cap': (6, 8, 11),
     'crossing_ms': (6700, 6200, 6300),
-    'campaign_speed_mult': .8,
+    'campaign_speed_mult': .64,
     'opening_ms': (1300, 1050, 850),
     'attack_ms': ((2050, 2750), (1700, 2300), (1450, 1950)),
     'skill_gap_ms': (1050, 800, 650),
-    'volley_cap': (2, 2, 3),
+    'volley_cap': (1, 1, 2),
+    'trial_spawn_ms': 2500,
+    'trial_alive_cap': 3,
 }
 CAMPAIGN_WHALE_INTERRUPT_CAP = (8, 10, 12)
 CAMPAIGN_BOSS_ATTACK_MS = ((5400, 4500, 3900), (5200, 4300, 3700), (5000, 4100, 3500),
@@ -672,7 +679,7 @@ WEAPON_UPGRADE_DESCRIPTIONS = {
     ),
 }
 
-# 无限模式首轮首领参数，按关卡顺序排列。巨鲸的数值包含四次鲸腹战。
+# 无限模式首轮首领参数，按关卡顺序排列。巨鲸的数值为腹内强化前的总血量基准。
 INFINITE_BOSS_HP = (40, 58, 90, 122, 156, 204, 237, 268, 358, 408, 455, 489)
 INFINITE_BOSS_ATTACK_MS = (4200, 3975, 3775, 3600, 3510, 3460, 3400, 3340, 3275, 3200, 3040, 2700)
 # 补偿首领体型、可持续命中的时间与回轮招式的差异。

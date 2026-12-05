@@ -21,5 +21,6 @@
   .actions button{padding:4px 2px;font-size:13px;white-space:nowrap}
 }
 :root { font-family: "TTgames UI", system-ui, sans-serif; }
-.panel h1 { font: 400 25px "TTgames Title", "TTgames UI", system-ui, sans-serif; }
-button.primary { font-weight: 500; }
+.panel h1 { font: 900 25px "TTgames Title", "TTgames UI", system-ui, sans-serif; }
+button.primary { font-weight: 700; }
+.hint kbd { display: inline-block; padding: 0 4px; border: 1px solid #92794d; border-radius: 4px; background: #051a1f; color: #f9dda5; font: inherit; }

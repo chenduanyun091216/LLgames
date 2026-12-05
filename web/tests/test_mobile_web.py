@@ -15,6 +15,7 @@ from game_core import config, menu_dialogs, menu_ui
 from game_core.game import BACKGROUND_SCROLL_TICKS, Game, GameState
 from game_core.entities import Bullet, Enemy, GiftBox, SkillProjectile
 from game_core.entities import MagneticStorm, RadiationLaser, SpinningDarts
+from game_core.menu_style import DANGER, DANGER_EDGE
 from game_core.render import Draw, RenderSurface
 from game_core.bosses.orochi import OrochiBoss
 from game_core.bosses.special import ReturningAxe
@@ -610,7 +611,7 @@ class MobileWebTests(unittest.TestCase):
     def test_campaign_boss_health_and_final_victory_timeout(self):
         game = self.game
         game._start_game('easy')
-        for level, hp in ((7, 96), (8, 108), (9, 120), (10, 132), (11, 144), (12, 156)):
+        for level, hp in ((7, 96), (8, 108), (9, 120), (10, 132), (11, 144), (12, 180)):
             game.boss = None
             game._start_level(level)
             game._trigger_boss()
@@ -1067,14 +1068,19 @@ class MobileWebTests(unittest.TestCase):
                 self.assertEqual(game.infinite_boss_index, defeated)
                 stage = config.LEVEL_CONFIGS[defeated % cycle]
                 self.assertEqual(boss.bdef['key'], config.BOSS_DEFS[stage['boss_idx']]['key'])
-                total_hp = boss.max_hp + (sum(boss.trial_hp) if game.finale_whale else 0)
-                self.assertEqual(total_hp, game._infinite_boss_hp())
-                self.assertGreater(total_hp, previous_hp)
+                chapter_hp = game._infinite_boss_hp()
+                if game.finale_whale:
+                    self.assertAlmostEqual(boss.max_hp, chapter_hp / 4)
+                    self.assertAlmostEqual(sum(boss.trial_hp), chapter_hp * .75 * 1.15)
+                else:
+                    self.assertEqual(boss.max_hp, chapter_hp)
+                # The whale's existing trial bonus is additional to the chapter budget.
+                self.assertGreater(chapter_hp, previous_hp)
                 self.assertLessEqual(boss.attack_interval, previous_interval)
                 self.assertGreaterEqual(boss.attack_interval, config.INFINITE_PROGRESSION['boss_attack_min_ms'])
                 if boss.bdef['key'] == 'boss_niu':
                     self.assertEqual(len(boss.shield_thresholds), 2 if defeated < 2 * cycle else 3)
-                previous_hp, previous_interval = total_hp, boss.attack_interval
+                previous_hp, previous_interval = chapter_hp, boss.attack_interval
                 if isinstance(boss, OrochiBoss):
                     boss._start_death(config.game_ticks() - boss.DEATH_DURATION)
                 else:
@@ -1344,9 +1350,9 @@ class MobileWebTests(unittest.TestCase):
             game.handle_events([press])
             self.assertIsNone(game.exit_prompt)
             ticks.return_value += 500
-            with patch.object(Draw, 'arc', wraps=Draw.arc) as arc:
-                game.draw()
-            self.assertTrue(any(call.args[2].center == leave.center for call in arc.call_args_list))
+            game.draw()
+            self.assertEqual(config.SCR.get_at((leave.centerx + 11, leave.centery))[:3], DANGER)
+            self.assertEqual(config.SCR.get_at((leave.centerx - 13, leave.centery))[:3], DANGER_EDGE)
             game.handle_events([touch(pygame.FINGERMOTION, (0, 0))])
             ticks.return_value += 500
             game.handle_events([])
@@ -2700,6 +2706,76 @@ class MobileWebTests(unittest.TestCase):
         self.assertTrue(attack.hit(boss, shaft, 1100))
         self.assertFalse(attack.hit(boss, shaft, 1100))
 
+    def test_shark_trident_pushes_down_during_opposite_movement_then_releases(self):
+        game = self.game
+        with patch.object(config, 'campaign_time_ms', 1000):
+            game._start_game('medium', 4)
+            game._trigger_boss()
+            game.boss.entered, game.boss.y = True, 60
+            game.player.y = 350
+            self.assertTrue(game._try_boss_signature(1000, opening=True))
+            x, y = game.player.x, game.player.y
+            hp = game.player_hp
+            for hit_at in range(1000, 1800, 17):
+                config.campaign_time_ms = hit_at
+                game.update()
+                if game.player_hp < hp:
+                    break
+            self.assertEqual(game.player_hp, hp - 2)
+
+            game.mobile_controls.axis = (0, -1)
+            positions = [y]
+            for elapsed in (50, 100, 150, 200, 220):
+                config.campaign_time_ms = hit_at + elapsed
+                game.update()
+                positions.append(game.player.y)
+                self.assertEqual(game.player.x, x)
+            self.assertGreater(positions[1] - positions[0], positions[2] - positions[1])
+            self.assertAlmostEqual(positions[-1] - y, 76)
+            config.campaign_time_ms += 17
+            game.update()
+            self.assertLess(game.player.y, positions[-1])
+
+    def test_boss_knockback_requires_damage_and_stops_at_the_battlefield_edge(self):
+        from game_core.bosses.special import CrescentWave
+        from game_core.entities import BossProjectile
+
+        game = self.game
+        with patch.object(config, 'campaign_time_ms', 1000):
+            game._start_game('medium', 8)
+            game._trigger_boss()
+            game.boss.entered, game.boss.y = True, 60
+            player = game.player
+            bottom = player.bottom_limit(game._player_visual_scale(player))
+            player.y = bottom - 5
+            hp = game.player_hp
+
+            def hit_with(shot):
+                config.campaign_time_ms += 17
+                game.boss_projectiles.append(shot)
+                game.update()
+
+            hit_with(BossProjectile(player.x, player.y - 4, 0, 4))
+            self.assertEqual(game.player_hp, hp - 1)
+            self.assertFalse(player.movement_locked(config.game_ticks()))
+            hit_with(CrescentWave(player.x, player.y - 12))
+            self.assertEqual(game.player_hp, hp - 1)
+            self.assertFalse(player.movement_locked(config.game_ticks()))
+            game.player_invincible_until = 0
+            player.fire_shield_hits, player.fire_shield_until = 1, 2000
+            hit_with(CrescentWave(player.x, player.y - 12))
+            self.assertEqual(player.fire_shield_hits, 0)
+            self.assertEqual(game.player_hp, hp - 1)
+            self.assertFalse(player.movement_locked(config.game_ticks()))
+
+            hit_with(CrescentWave(player.x, player.y - 12))
+            self.assertEqual(game.player_hp, hp - 2)
+            for _ in range(2):
+                config.campaign_time_ms += 17
+                game.update()
+            self.assertEqual(player.y, bottom)
+            self.assertFalse(player.movement_locked(config.game_ticks()))
+
     def test_dragon_sprays_downward_homing_fireballs_that_burst_near_player(self):
         game = self.game
         game._start_game('medium')
@@ -2734,7 +2810,10 @@ class MobileWebTests(unittest.TestCase):
         points = next(attack._tentacles(boss, 300))
         a, b = points[-2:]
         target = pygame.Rect(round((a[0] + b[0]) / 2), round((a[1] + b[1]) / 2), 1, 1)
-        self.assertTrue(attack.hit(boss, target, 1300))
+        dx, dy, distance = attack.hit(boss, target, 1300)
+        tip_x, tip_y, _ = next(attack._tentacles(boss, 284))[-1]
+        self.assertGreater(dx * (b[0] - tip_x) + dy * (b[1] - tip_y), 0)
+        self.assertGreater(distance, 0)
         self.assertFalse(attack.hit(boss, target, 1300))
 
     def test_octopus_lashes_three_times_and_abyss_bite_is_lethal(self):
@@ -2778,7 +2857,13 @@ class MobileWebTests(unittest.TestCase):
             for now in range(2000, 3400, 17):
                 if game._update_boss_signature(now):
                     break
-            damage.assert_called_once_with(now, game._boss_skill_damage('abyss_rush'), '被深渊封潮击败！', hit_feedback=True)
+            damage.assert_called_once()
+            self.assertEqual(damage.call_args.args, (now, game._boss_skill_damage('abyss_rush'), '被深渊封潮击败！'))
+            self.assertTrue(damage.call_args.kwargs['hit_feedback'])
+            dx, dy, distance = damage.call_args.kwargs['knockback']
+            self.assertEqual(dx, 0)
+            self.assertGreater(dy, 0)
+            self.assertGreater(distance, 0)
         self.assertGreater(boss.y, original[1])
         game._update_boss_signature(attack.end_at)
         self.assertEqual((boss.x, boss.y), original)

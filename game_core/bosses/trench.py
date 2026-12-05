@@ -203,6 +203,9 @@ class TrenchSpire(BossProjectile):
     def rise(self, age):
         return self.height * min(1, max(0, (age - self.warning_ms) / 135))
 
+    def impact_knockback(self, rect):
+        return 0, -1, 76
+
     def hits_rect(self, rect):
         age = config.game_ticks() - self.spawn_time
         if not self.alive or not self.warning_ms <= age < self.max_lifetime:
@@ -346,6 +349,20 @@ class ShieldfishBoss(AbyssBoss):
         return self.current_skill == 'trench_roll' and (
             self.skill_started_at + self.TIMINGS['trench_roll'][0] <= now < self.recovery_at)
 
+    def _roll_segment(self, now):
+        warning, active, _ = self.TIMINGS['trench_roll']
+        fraction = (now - self.skill_started_at - warning) / active
+        if fraction < self.roll_fraction:
+            return self.motion_start, self.roll_target, fraction / self.roll_fraction
+        progress = (fraction - self.roll_fraction) / (1 - self.roll_fraction)
+        return self.roll_target, self.motion_end, progress
+
+    def contact_knockback(self, now):
+        if self.rolling(now):
+            start, end, _ = self._roll_segment(now)
+            return end[0] - start[0], end[1] - start[1], 100
+        return None
+
     def hitboxes(self):
         now = config.game_ticks()
         if self.rolling(now):
@@ -371,17 +388,10 @@ class ShieldfishBoss(AbyssBoss):
             target_y = 38 + 17 * math.sin((now - self.fight_start_time) / 530)
             self.y += max(-5, min(5, target_y - self.y))
         elif self.rolling(now):
-            warning, active, _ = self.TIMINGS['trench_roll']
             if target is not None and not self.roll_locked:
                 self._aim_roll(*target.rect().center)
                 self.roll_locked = True
-            fraction = (now - self.skill_started_at - warning) / active
-            if fraction < self.roll_fraction:
-                start, end = self.motion_start, self.roll_target
-                step = fraction / self.roll_fraction
-            else:
-                start, end = self.roll_target, self.motion_end
-                step = (fraction - self.roll_fraction) / (1 - self.roll_fraction)
+            start, end, step = self._roll_segment(now)
             self.x, self.y = (a + (b - a) * step for a, b in zip(start, end))
         elif self.current_skill == 'trench_roll' and now >= self.recovery_at:
             fraction = (now - self.recovery_at) / (self.skill_end_at - self.recovery_at)

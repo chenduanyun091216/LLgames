@@ -5,7 +5,7 @@ import sys
 
 import pygame
 
-from ... import config
+from ... import config, keycaps
 from ...arcade import font_at
 from ...controls import key_name
 from ...render import Draw
@@ -81,7 +81,7 @@ def draw_combat_status(actor, surface, x, y, size, *, bold=False):
 
 def objective(actor):
     mission, world = actor.mission, actor.encounter
-    use = '操作' if actor.touch else 'F'
+    use = '操作' if actor.touch else key_name(INTERACT)
     ops = mission.operations
     sortie = mission.sortie
     if ops.active:
@@ -139,20 +139,34 @@ def objective(actor):
     return (f'{label}   {done} / 2' if world.boss['hp'] <= 0 else approach), AMBER
 
 
+def _draw_objective(surface, task, rect, size, color, *, center=False):
+    interact = key_name(INTERACT)
+    before, shortcut, after = task.partition(f'{interact} ')
+    if shortcut:
+        keycaps.draw_key_hints(surface, rect, (before.rstrip(), (interact,), after.lstrip()),
+                               size=size, color=color, palette=keycaps.BATTLE_KEYS,
+                               align='center' if center else 'left', bold=True)
+    else:
+        text(surface, task, rect.centerx if center else rect.x, rect.y, size, color, True, center=center)
+
+
 def draw_sortie_hud(actor, surface, controls, portrait):
     sortie = actor.mission.sortie
     phase, order = sortie.episode.brief()
     if not actor.touch:
         bindings = actor.bindings | {'use': INTERACT}
-        actions = sortie_actions(sortie.episode)
-        keys = '方向键移动   ' + '   '.join(f'{key_name(bindings[action])} {name}' for action, name in actions.items())
+        hints = [keycaps.ARROWS, '移动']
+        for action, name in sortie_actions(sortie.episode).items():
+            hints.extend(((key_name(bindings[action]),), name))
+        hints = tuple(hints)
     if portrait:
         panel(controls, (18, -224, 924, 164 if actor.touch else 192), MINT)
         text(controls, actor.title, 38, -210, 26, MUTED)
         text(controls, phase, 38, -174, 35, AMBER, True)
         text(controls, order, 38, -126 if not actor.touch else -114, 27)
         if not actor.touch:
-            text(controls, keys, 38, -83, 24, MUTED)
+            keycaps.draw_key_hints(controls, pygame.Rect(38, -84, 898, 38), hints,
+                                   size=24, color=MUTED, palette=keycaps.BATTLE_KEYS)
     else:
         panel(surface, (10, 5, 205, 53))
         text(surface, actor.title, 22, 8, 13, MINT)
@@ -161,9 +175,11 @@ def draw_sortie_hud(actor, surface, controls, portrait):
         text(surface, phase, 236, 8, 17, AMBER, True)
         text(surface, order, 236, 32, 16)
         if not actor.touch:
-            image = label_image(keys, surface.length(13), MUTED, False)
+            phase_width = math.ceil(label_image(phase, surface.length(17), AMBER, True).get_width() / surface.scale)
+            hint_left = 248 + phase_width
             hint_right = 910 if sys.platform == 'emscripten' else 938
-            surface.blit_pixels(image, image.get_rect(topright=surface.point((hint_right, 11))))
+            keycaps.draw_key_hints(surface, pygame.Rect(hint_left, 7, hint_right - hint_left, 23), hints,
+                                   color=MUTED, palette=keycaps.BATTLE_KEYS, align='right')
     if actor.touch:
         cooldowns = {'jump': sortie.episode.missile_cooldown} if sortie.episode.phase == 'canal' else {}
         draw_touch(actor, controls, portrait, cooldowns, {'use': '交互'})
@@ -188,7 +204,7 @@ def draw_hud(actor, surface, control_surface, *, portrait):
     text(surface, sector, 28, 45, 13, MUTED)
 
     panel(surface, (312, 13, 325, 57), color)
-    text(surface, task, 474, 20, 18, color, True, center=True)
+    _draw_objective(surface, task, pygame.Rect(320, 20, 309, 24), 18, color, center=True)
     detail = '物资已收集 · 撤离后结算' if mission.cargo else ''
     if mission.operations.active:
         detail = mission.operations.current.title
@@ -233,19 +249,21 @@ def draw_hud(actor, surface, control_surface, *, portrait):
         remaining = cooldowns[action]
         panel(surface, (x, 499, 138, 29))
         key = key_name(actor.bindings[action])
-        text(surface, f'{key}  {name}', x + 8, 504, 13, MUTED if remaining else AMBER)
+        keycaps.draw_key_hints(surface, pygame.Rect(x + 8, 501, 105, 25), ((key,), name),
+                               color=MUTED if remaining else AMBER, palette=keycaps.BATTLE_KEYS)
         if remaining:
             text(surface, str(remaining), x + 117, 505, 12, TEXT, face='number')
     panel(surface, (615, 499, 331, 29))
     jump = key_name(actor.bindings['jump'])
     shoot = key_name(actor.bindings['shoot'])
-    commands = [f'{jump} 跳跃', f'{shoot} 射击', 'F 交互']
+    commands = [(jump,), '跳跃', (shoot,), '射击', (key_name(INTERACT),), '交互']
     if len(actor.player.owned_weapons) > 1:
-        weapons = '/'.join(key_name(actor.bindings[action]) for action in ('weapon_prev', 'weapon_next'))
-        commands.append(f'{weapons} 换枪')
+        weapons = tuple(key_name(actor.bindings[action]) for action in ('weapon_prev', 'weapon_next'))
+        commands.extend((weapons, '换枪'))
     if actor.player.owned_characters:
-        commands.append('C 换人')
-    text(surface, '   '.join(commands), 631, 504, 13, MUTED)
+        commands.extend((('C',), '换人'))
+    keycaps.draw_key_hints(surface, pygame.Rect(627, 501, 307, 25), tuple(commands),
+                           color=MUTED, palette=keycaps.BATTLE_KEYS)
 
 
 def draw_portrait_hud(actor, surface, sector, task, color):
@@ -265,7 +283,7 @@ def draw_portrait_hud(actor, surface, sector, task, color):
                   (515 + index * 31, -207, 23, 13), border_radius=3)
 
     panel(surface, (18, -135, 924, 78), color)
-    text(surface, task, 35, -127, 31, color, True)
+    _draw_objective(surface, task, pygame.Rect(35, -127, 700, 42), 31, color)
     draw_combat_status(actor, surface, 746, -121, 26)
     if actor.mission.winch_at is not None:
         progress = actor.mission.elapsed / WINCH_TICKS

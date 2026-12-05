@@ -10,6 +10,7 @@ from .abyss import AncientWhaleBoss
 class LeviathanBoss(AncientWhaleBoss):
     THRESHOLDS = (.75, .50, .25, .01)
     TRIAL_HP_PERCENT = (60, 70, 80, 90)
+    TRIAL_HP_MULTIPLIER = 1.15
     TRIAL_MS = 30000
     HEAL_FRACTION = .08
     COMBAT_PHASES = ('outside', 'inside')
@@ -20,10 +21,11 @@ class LeviathanBoss(AncientWhaleBoss):
 
     def __init__(self, bdef, difficulty):
         if 'encounter_hp' in bdef:
-            # Endless chapters budget the exterior and its four opponents together.
+            # Preserve the exterior's share of the Endless budget when strengthening the trials.
             bdef = {**bdef, 'fixed_hp': bdef['encounter_hp'] * 100 / (100 + sum(self.TRIAL_HP_PERCENT))}
         super().__init__(bdef, difficulty)
-        self.trial_hp = tuple(self.max_hp * percent / 100 for percent in self.TRIAL_HP_PERCENT)
+        self.trial_hp = tuple(self.max_hp * percent / 100 * self.TRIAL_HP_MULTIPLIER
+                              for percent in self.TRIAL_HP_PERCENT)
         self.phase = 'outside'
         self.phase_at = self.fight_start_time = config.game_ticks()
         self.entered = True
@@ -164,6 +166,7 @@ class LeviathanBoss(AncientWhaleBoss):
         self.phase_at = now
         self.deadline = now + self.TRIAL_MS
         self.overdue = False
+        game.last_spawn_time = now
         game._reset_trench_cannons(now)
         self.place_players(game)
 
@@ -192,6 +195,7 @@ class LeviathanBoss(AncientWhaleBoss):
             player.x = min(config.GAME_AREA_RIGHT - 32, max(config.GAME_AREA_LEFT + 32, x * config.SCREEN_WIDTH))
             player.y = player.bottom_limit(game._player_visual_scale(player))
             player.geyser_lift_until = 0
+            player.knockback = None
 
     @staticmethod
     def clear_arena(game, now):

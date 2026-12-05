@@ -1,11 +1,11 @@
 """Shared title screen, campaign picker and shop presentation for PC and Web."""
 from functools import lru_cache
-from math import ceil, cos, pi, tau
+from math import ceil, cos, sin, tau
 from textwrap import wrap
 
 import pygame
 
-from . import animation, config
+from . import animation, config, keycaps
 from .asset_loader import home_art, image_asset, scale_surface_cached
 from .menu_style import (BRASS, DANGER, DANGER_EDGE, EDGE, GOLD, INK, MUTED, PAPER, SIGNAL, SURFACE, button_colors)
 from .mobile_controls import _CHAR_ASSETS, _WEAPON_ASSETS
@@ -69,20 +69,14 @@ SHOP_SHELVES = (
 )
 
 
-def _text(game, value, rect, *, font=None, color=INK, align='left'):
+def _text(game, value, rect, *, font=None, color=INK, align='left', center_ink_y=False):
     if rect.w > 0 and rect.h > 0:
-        game._draw_text_fit(value, font or game.font_small, color, rect, align=align)
+        game._draw_text_fit(value, font or game.font_small, color, rect, align=align, center_ink_y=center_ink_y)
 
 
 def _panel(game, rect, *, selected=False, fill=SURFACE, radius=8, edge=None, alpha=249):
     if rect.w > 0 and rect.h > 0:
         game._draw_panel(*rect, accent=edge or (GOLD if selected else EDGE), fill=fill, r=radius, alpha=alpha)
-
-
-def _keycap(game, hint, rect, *, primary=False):
-    _panel(game, rect, fill=(152, 109, 60) if primary else PAPER, radius=4,
-           edge=(178, 134, 71) if primary else EDGE)
-    _text(game, hint, rect.inflate(-6, -2), font=game.font_home_hint, color=PAPER if primary else GOLD, align='center')
 
 
 def _button(game, rect, label, *, active=False, primary=False, style=None, hint='', font=None,
@@ -97,17 +91,21 @@ def _button(game, rect, label, *, active=False, primary=False, style=None, hint=
         font = game.font_button_small
     label_rect = rect.inflate(-12, -4)
     if hint and not game.mobile_web and rect.w >= 57:
-        width = min(rect.w // 3, max(min_keycap_width, game.font_home_hint.size(hint)[0] + 9))
+        width = min(rect.w // 3, max(min_keycap_width, keycaps.key_width(hint, 13)))
         cap = pygame.Rect(rect.right - width - 6, rect.centery - 10, width, 20)
-        _keycap(game, hint, cap, primary=style == 'primary')
+        palette = keycaps.PRIMARY_KEYS if style == 'primary' else keycaps.MENU_KEYS
+        keycaps.draw_keycap(config.SCR, hint, cap, palette=palette)
         label_rect.w = cap.left - label_rect.x - 4
     _text(game, label, label_rect, font=font, color=color, align='center')
 
 
 def _hold_button(game, rect, label, *, hint='N', font=None, style='danger'):
-    hint_rect = pygame.Rect(rect.x, rect.bottom + _HOLD_HINT_GAP, rect.w, _HOLD_HINT_HEIGHT)
-    _text(game, f'长按 {config.EXIT_HOLD_MS / 1000:g} 秒', hint_rect,
-          font=game.font_home_hint, color=GOLD, align='center')
+    hold_hint = f'长按 {config.EXIT_HOLD_MS / 1000:g} 秒'
+    hint_width = min(rect.w, game.font_hold_hint.size(hold_hint)[0] + 12)
+    hint_rect = pygame.Rect(0, rect.bottom + _HOLD_HINT_GAP, hint_width, _HOLD_HINT_HEIGHT)
+    hint_rect.centerx = rect.centerx
+    Draw.rect(config.SCR, PAPER, hint_rect, border_radius=6)
+    _text(game, hold_hint, hint_rect, font=game.font_hold_hint, color=INK, align='center', center_ink_y=True)
     progress = game.exit_hold_progress(pygame.time.get_ticks(), rect)
     if progress is None:
         _button(game, rect, label, style=style, hint=hint, font=font)
@@ -118,9 +116,39 @@ def _hold_button(game, rect, label, *, hint='N', font=None, style='danger'):
     ring = pygame.Rect(0, 0, size, size)
     ring.center = rect.center
     edge, color = (DANGER_EDGE, DANGER) if style == 'danger' else (EDGE, GOLD)
-    Draw.circle(config.SCR, edge, ring.center, ring.w // 2, 2)
+    _draw_hold_ring(config.SCR, ring, edge, color, progress)
+
+
+def _draw_hold_ring(target, rect, track, color, progress):
+    if isinstance(target, RenderSurface):
+        rect = pygame.Rect(target.rect(rect))
+        blit = target.blit_pixels
+    else:
+        blit = target.blit
+
+    # Supersample at the output resolution so both ring edges and the moving tip stay smooth.
+    supersampling = 4
+    radius = rect.w * supersampling // 2
+    stroke_scale = radius / 13  # The full-size ring has a logical radius of 13.
+    center = radius, radius
+    layer = pygame.Surface((2 * radius, 2 * radius), pygame.SRCALPHA)
+    layer.fill((*track, 0))
+    pygame.draw.circle(layer, track, center, radius, max(1, round(1.25 * stroke_scale)))
     if progress > 0:
-        Draw.arc(config.SCR, color, ring, pi / 2 - tau * progress, pi / 2, 3)
+        cap = max(1, round(stroke_scale))
+        segments = ceil(64 * progress)
+        angles = [tau * progress * i / segments for i in range(segments + 1)]
+        directions = [(sin(angle), -cos(angle)) for angle in angles]
+        outer = [(round(radius + x * radius), round(radius + y * radius)) for x, y in directions]
+        inner_radius = radius - 2 * cap
+        inner = [(round(radius + x * inner_radius), round(radius + y * inner_radius))
+                 for x, y in reversed(directions)]
+        pygame.draw.polygon(layer, color, outer + inner)
+        middle = radius - cap
+        for x, y in (directions[0], directions[-1]):
+            tip = round(radius + x * middle), round(radius + y * middle)
+            pygame.draw.circle(layer, color, tip, cap)
+    blit(pygame.transform.smoothscale(layer, rect.size), rect.topleft)
 
 
 def _blit(image, rect):
@@ -309,7 +337,7 @@ def _entrance_title(size):
     return title
 
 
-def _draw_entrance_scene(*, title_visible=True):
+def _draw_entrance_scene(*, title_visible=True, web=False):
     target = config.SCR
     rendered = isinstance(target, RenderSurface)
     size = config.VIEW_SIZE if rendered else target.get_size()
@@ -330,7 +358,9 @@ def _draw_entrance_scene(*, title_visible=True):
     frame = _entrance_frame()
     portrait = frame.w < frame.h
     if portrait:
-        top = max(frame.h * 3 // 100, config.WEB_SAFE_INSETS[1] + 33)
+        # Keep the wide title below the Web shell's fullscreen control.
+        title_inset = 72 if web else 33
+        top = max(frame.h * 3 // 100, config.WEB_SAFE_INSETS[1] + title_inset)
         box = pygame.Rect(frame.w * 8 // 100, top, frame.w * 84 // 100, frame.h * 10 // 100)
     else:
         box = pygame.Rect(frame.x + round(frame.w * .041), frame.y + round(frame.h * .07),
@@ -371,7 +401,7 @@ def _draw_entrance_button(game, key, rect):
         return
     if key == 'keys':
         _button(game, rect, _ENTRANCE_LABELS[key], hint='K',
-                min_keycap_width=game.font_home_hint.size('Esc')[0] + 9)
+                min_keycap_width=keycaps.key_width('Esc', 13))
         return
     hover = rect.collidepoint(game.cursor_pos)
     accent = (244, 200, 116) if hover or key == 'single' else _HOME_BRASS
@@ -382,12 +412,12 @@ def _draw_entrance_button(game, key, rect):
     label.x += 34
     label.w -= 34
     if not game.mobile_web:
-        cap_width = 19
-        cap = pygame.Rect(label.right - cap_width, label.y, cap_width, label.h)
+        cap_width = 22
+        cap = pygame.Rect(label.right - cap_width, rect.y, cap_width, rect.h)
         hint = pygame.key.name(ENTRANCE_SHORTCUTS[key]).upper()
-        _text(game, hint, cap, font=game.font_tiny, color=(211, 201, 173), align='center')
+        keycaps.draw_keycap(config.SCR, hint, cap, size=18)
         label.w -= cap_width + 6
-    _text(game, _ENTRANCE_LABELS[key], label, font=game.font_med, color=_HOME_GOLD)
+    _text(game, _ENTRANCE_LABELS[key], label, font=game.font_entrance, color=_HOME_GOLD, center_ink_y=True)
 
 
 @lru_cache(maxsize=8)
@@ -432,7 +462,7 @@ def _draw_web_entry(game, rect, url, modules):
 
 
 def _draw_entrances(game, detail, entry_url, entry_qr, can_create):
-    _draw_entrance_scene()
+    _draw_entrance_scene(web=game.web)
     rects = entrance_rects(can_create=can_create, show_web=bool(entry_url), entry_qr=entry_qr)
     for key, rect in rects.items():
         if key == 'web':
@@ -507,7 +537,7 @@ def draw_home(game, *, entrances=False, detail='', entry_url='', entry_qr='', ca
         actions.h += HOLD_HINT_SPACE
         _panel(game, actions, fill=PAPER, radius=12)
     for key, label, shortcut in HOME_ACTIONS:
-        keycap_width = game.font_home_hint.size('Esc')[0] + 9 if key == 'keys' else 18
+        keycap_width = keycaps.key_width('Esc', 13) if key == 'keys' else 18
         _button(game, rects[key], label, primary=key == 'easy', hint=pygame.key.name(shortcut).upper(),
                 min_keycap_width=keycap_width)
     _hold_button(game, rects['quit'], _ENTRANCE_LABELS['quit'], hint='Esc')
@@ -539,7 +569,7 @@ def room_action_rects(count, *, hold_last=False):
 
 
 def draw_room(game, rows, rects, status, invite, *, title='联机房间', hold_last=False):
-    _draw_entrance_scene()
+    _draw_entrance_scene(web=game.web)
     panel = _room_panel_rect()
     gold, rim = _HOME_GOLD, _HOME_BRASS
     game._draw_panel(*panel, accent=rim, fill=(4, 29, 33), r=12, alpha=255)
@@ -675,8 +705,8 @@ def draw_campaign(game):
     title = pygame.Rect(home.right + 14, home.y, min(124, right - home.right - 14), home.h)
     _text(game, '战役选关', title, font=game.font_heading, color=GOLD)
     if not game.mobile_web:
-        _text(game, '↑ ↓ ← → / WASD', pygame.Rect(title.right + 6, home.y, right - title.right - 6, home.h),
-              font=game.font_tiny, color=MUTED)
+        hint = pygame.Rect(title.right + 6, home.y, right - title.right - 6, home.h)
+        keycaps.draw_key_hints(config.SCR, hint, keycaps.MOVEMENT_KEYS)
     if 'easy' in rects:
         for key, label, shortcut in CAMPAIGN_OPTIONS:
             _button(game, rects[key], label, active=key == game.selected_difficulty,
@@ -818,7 +848,9 @@ def _draw_skills(game, key, rect):
 def _shop_weapon_art(key):
     path = _WEAPON_ASSETS[key]
     filename = path.rsplit('/', 1)[1]
-    return image_asset(f'ui/weapon_showcase/{filename}') or image_asset(path)
+    # Keep the same weapon design in the shop at every quality setting.
+    return (image_asset(f'ui/weapon_showcase/{filename}', shared_art=True)
+            or image_asset(path, shared_art=True))
 
 
 def _draw_damage_upgrade(game, rect, coin):
@@ -861,9 +893,8 @@ def draw_shop(game):
     _text(game, str(game.player.gold), pygame.Rect(panel.x + 113, panel.y + 6, damage.x - panel.x - 121, 36), color=GOLD)
     _draw_damage_upgrade(game, damage, coin)
     if game.desktop_controls:
-        _text(game, '数字购买或切换 · Shift+数字加强',
-              pygame.Rect(damage.right + 12, panel.y + 6, close.x - damage.right - 25, 36),
-              font=game.font_tiny, color=MUTED, align='right')
+        hint = pygame.Rect(damage.right + 12, panel.y + 6, close.x - damage.right - 25, 36)
+        keycaps.draw_key_hints(config.SCR, hint, ('数字购买或切换 ·', ('Shift',), '+数字加强'), align='right')
     _button(game, close, '关闭', hint='B')
     if fisher := rects.get('character:fisher'):
         equipped = game.player.character is None
@@ -893,11 +924,13 @@ def draw_shop(game):
                         art.w -= 14
                 price = game._character_upgrade_cost(key) if characters else game._weapon_upgrade_cost(key)
                 _button(game, upgrade, f'加强 {price}', font=game.font_tiny)
+            if key == 'pistol':
+                art = art.inflate(-round(art.w * 0.2), -round(art.h * 0.2))
             source = image_asset(_CHAR_ASSETS[key]) if characters else _shop_weapon_art(key)
             _art(source, art)
             if game.desktop_controls:
                 number = index + (5 if characters else 1)
-                _keycap(game, str(number), pygame.Rect(tile.x + 4, tile.y + 4, 19, 18))
+                keycaps.draw_keycap(config.SCR, str(number), pygame.Rect(tile.x + 4, tile.y + 4, 19, 18))
             upgrades = game.player.character_upgrades if characters else game.player.weapon_upgrades
             level = upgrades.get(key, 0)
             name = f'{definitions[key].name} Lv.{level}' if level else definitions[key].name
@@ -928,8 +961,11 @@ def draw_shop(game):
     wide = config.MOBILE_LANDSCAPE_VIEW
     if characters:
         field = config.CHARACTER_FIELDS[selected]
-        durations = '/'.join(f'{ms / 1000:g}' for ms in field['duration_ms'])
-        label = f'{field["name"]} · 施放技能 {config.CHARACTER_FIELD_CHANCE:.0%} 触发 · {durations} 秒'
+        duration_ms = field['duration_ms']
+        if len(set(duration_ms)) == 1:
+            duration_ms = duration_ms[:1]
+        durations = '/'.join(f'{ms / 1000:g}' for ms in duration_ms)
+        label = f'{field["name"]} · 施放技能 {field["chance"]:.0%} 触发 · {durations} 秒'
         _text(game, label, pygame.Rect(inner.x, inner.y + 52, inner.w, 18), font=game.font_tiny, color=GOLD)
         _text(game, field['detail'], pygame.Rect(inner.x, inner.y + 71, inner.w, 17), font=game.font_tiny, color=MUTED)
         columns = 2 if inner.w >= 310 else 1

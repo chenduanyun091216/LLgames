@@ -75,22 +75,28 @@ class OceanWarningTests(unittest.TestCase):
         self.assertEqual(enemy.special_attack_at, 0)
         self.assertFalse(enemy.should_attack(config.game_ticks() + 1))
 
-    def test_lobster_wave_rotates_its_art_and_contact_area(self):
+    def test_lobster_single_claw_rotates_its_art_and_contact_area(self):
         enemy = self.wind_up('lobster')
         skill = config.OCEAN_WAVE_SKILLS['lobster']
-        for angle in (0, 90):
+        for angle, body, opening, far_edge in (
+            (0, (0, -12), (7, 16), (60, 0)),
+            (90, (-12, 0), (16, -7), (0, -60)),
+        ):
             with self.subTest(angle=angle):
                 enemy.special_aim = angle
                 shot, = make_ocean_shots(enemy, skill)
                 x, y = round(shot.x), round(shot.y)
-                horizontal, vertical = (x + 12, y), (x, y + 12)
-                inside, outside = (horizontal, vertical) if angle == 0 else (vertical, horizontal)
+                inside = (x + body[0], y + body[1])
                 canvas = pygame.Surface((960, 720), pygame.SRCALPHA)
                 shot.draw(canvas)
-                self.assertGreater(canvas.get_at(inside).a, 0)
-                self.assertEqual(canvas.get_at(outside).a, 0)
+                pixel = canvas.get_at(inside)
+                self.assertGreater(pixel.a, 200)
+                self.assertGreater(pixel.r, max(pixel.g, pixel.b))
                 self.assertTrue(shot.hits_rect(pygame.Rect(*inside, 1, 1)))
-                self.assertFalse(shot.hits_rect(pygame.Rect(*outside, 1, 1)))
+                for dx, dy in (opening, far_edge):
+                    outside = (x + dx, y + dy)
+                    self.assertEqual(canvas.get_at(outside).a, 0)
+                    self.assertFalse(shot.hits_rect(pygame.Rect(*outside, 1, 1)))
 
     def test_rush_marker_uses_the_center_of_the_stop_pose_at_both_render_scales(self):
         cases = (('octopus', 440), ('shark', 607), ('ancient_nautilus', 440))

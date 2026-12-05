@@ -6,7 +6,7 @@ from typing import NamedTuple
 
 import pygame
 
-from ... import config
+from ... import config, keycaps
 from ...asset_loader import cover_image_asset, image_variant
 from ...menu_dialogs import _caption, _heading, _stats, action_pair, centered_panel, results_panel
 from ...menu_style import BRASS, DANGER, DANGER_EDGE, EDGE, GOLD, INK, MUTED, PAPER
@@ -150,7 +150,7 @@ def draw_picker(game, actor):
     _text(game, '撤离路线', title, font=game.font_heading, color=GOLD)
     if not game.mobile_web:
         hint = pygame.Rect(title.right + 6, back.y, footer.right - title.right - 6, back.h)
-        _text(game, '↑ ↓ ← → / WASD', hint, font=game.font_tiny, color=MUTED)
+        keycaps.draw_key_hints(config.SCR, hint, keycaps.MOVEMENT_KEYS)
     for index, (card, preview, (name, *_)) in enumerate(zip(cards, BACKDROPS, STAGES)):
         active = index == selected
         hover = card.collidepoint(game.cursor_pos)

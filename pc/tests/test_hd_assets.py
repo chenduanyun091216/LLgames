@@ -15,6 +15,30 @@ from game_core.render import RenderSurface
 
 
 class DesktopHDAssetsTests(unittest.TestCase):
+    def test_shop_weapon_uses_shared_art_in_pc_4k_and_web_hd_art_on_web(self):
+        from game_core import menu_ui
+
+        name = 'ui/weapon_showcase/weapon_shortgun.png'
+        with TemporaryDirectory() as folder:
+            assets = Path(folder)
+            for pack in ('images', 'images_lg', 'images-hd'):
+                path = assets / pack / name
+                path.parent.mkdir(parents=True)
+                path.touch()
+            self.addCleanup(asset_loader._image_path.cache_clear)
+            art = pygame.Surface((1, 1))
+            with patch.object(asset_loader, 'ASSET_DIR', str(assets / 'images')), \
+                    patch.object(asset_loader, '_load_image', return_value=art) as load, \
+                    patch.object(asset_loader, '_remember_image', return_value=art):
+                for pc_4k, web_hd, expected in ((False, False, 'images'),
+                                                (True, False, 'images'),
+                                                (False, True, 'images-hd')):
+                    with self.subTest(pc_4k=pc_4k, web_hd=web_hd), \
+                            patch.object(asset_loader, 'pc_4k_assets', pc_4k), \
+                            patch.object(asset_loader, 'web_hd_assets', web_hd):
+                        self.assertIs(menu_ui._shop_weapon_art('shotgun'), art)
+                        self.assertEqual(load.call_args, call(str(assets / expected / name)))
+
     def test_4k_pack_overrides_both_effects_and_missing_files_fall_back(self):
         effects = ('effects/lightning_reactor.png', 'bosses/mecha_lizard/effects/mecha_emp_ring.png')
         clean = 'ui/coin.png'
@@ -63,21 +87,39 @@ class DesktopHDAssetsTests(unittest.TestCase):
                     self.assertEqual(Path(asset_loader._image_path(directory, name, 'images_lg')),
                                      assets / 'images_lg' / name)
 
-    def test_pc_image_packs_have_identical_relative_paths(self):
+    def test_local_pc_4k_pack_covers_game_art(self):
         standard = Path(asset_loader.ASSET_DIR)
         large = standard.with_name('images_lg')
+        if not large.is_dir():
+            self.skipTest('本地未安装可选的 PC 4K 素材包')
         images = {'.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp'}
+
         def paths(root):
-            return {p.relative_to(root).as_posix() for p in root.rglob('*')
+            return {p.relative_to(root) for p in root.rglob('*')
                     if p.is_file() and p.suffix.lower() in images}
 
-        expected = paths(standard)
-        self.assertTrue(expected)
-        self.assertEqual(paths(large), expected)
-        for name in expected:
-            path = asset_loader._image_path(str(standard), name, 'images_lg')
-            self.assertIsNotNone(path, name)
-            self.assertEqual(Path(path), large / name)
+        names = {path.with_suffix('') if path.parts[0] == 'backgrounds' else path
+                 for path in paths(standard) if path.parts[:2] != ('ui', 'weapon_showcase')}
+        self.assertTrue(names)
+        selected = set()
+        for name in sorted(names):
+            with self.subTest(name=name):
+                path = asset_loader._image_path(str(standard), name.as_posix(), 'images_lg')
+                self.assertIsNotNone(path)
+                path = Path(path)
+                self.assertTrue(path.is_relative_to(large), path)
+                selected.add(path.relative_to(large))
+        self.assertEqual(paths(large), selected)
+
+    def test_local_pc_4k_whale_swim_art_preserves_transparency_and_framing(self):
+        large = Path(asset_loader.ASSET_DIR).with_name('images_lg')
+        if not large.is_dir():
+            self.skipTest('本地未安装可选的 PC 4K 素材包')
+        whale = pygame.image.load(large / 'ui' / 'leviathan.png')
+        self.assertGreaterEqual(whale.get_width(), 3840)
+        self.assertEqual(whale.get_width(), whale.get_height() * 3)
+        self.assertTrue(whale.get_masks()[3])
+        self.assertLess(whale.get_at((0, 0)).a, 255)
 
     def test_background_prefers_the_formats_of_the_selected_pack(self):
         with TemporaryDirectory() as folder:

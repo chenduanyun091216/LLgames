@@ -164,6 +164,30 @@ class OceanSkillTests(unittest.TestCase):
         self.assertEqual(enemy.special_attack_at, 0)
         self.assertTrue(game.enemy_projectiles)  # The regular attack still uses its turn.
 
+    def test_fan_and_tubeworm_warnings_follow_a_moving_target(self):
+        for key, level in (('flounder', 4), ('trench_tubeworm', 11)):
+            with self.subTest(key=key):
+                config.campaign_time_ms = 10000
+                game = self.wave(level)
+                enemy = self.ready_enemy(game, key)
+                game.player.x, game.player.y = enemy.x - 120, 400
+                game.update()
+                deadline = enemy.special_attack_at
+                self.assertGreater(deadline, config.game_ticks())
+                initial_aim = enemy.special_aim
+                game.player.x += 240
+                config.campaign_time_ms = deadline - 17
+                game.update()
+                self.assertGreater(enemy.special_aim, initial_aim)
+                self.assertFalse(game.enemy_projectiles)
+                game.player.x -= 60
+                config.campaign_time_ms = deadline
+                game.update()
+                shot = game.enemy_projectiles[-1]
+                px, py = game.player.rect().center
+                aim = math.degrees(math.atan2(px - shot.prev_x, py - shot.prev_y))
+                self.assertAlmostEqual(shot.angle, aim)
+
     def test_fans_and_waves_hit_a_stationary_player_off_axis(self):
         for key in ('crab', 'crab_red', 'flounder', 'goldfish', 'starfish', 'sea_cucumber', 'puffer'):
             with self.subTest(key=key):
@@ -251,10 +275,10 @@ class OceanSkillTests(unittest.TestCase):
                         released = False
                         for frame in range(1, 190):
                             elapsed = round(frame * 1000 / config.FPS)
-                            config.campaign_time_ms = start + elapsed
-                            game.mobile_controls.axis = (int(dodge and 300 <= elapsed < 720), 0)
+                            now = config.campaign_time_ms = start + elapsed
+                            game.mobile_controls.axis = (int(dodge and 100 <= now - deadline < 520), 0)
                             game.update()
-                            if config.campaign_time_ms < deadline:
+                            if now < deadline:
                                 self.assertFalse(game.enemy_projectiles)
                                 self.assertEqual(game.player_hp, hp)
                             elif not released:
@@ -284,26 +308,64 @@ class OceanSkillTests(unittest.TestCase):
                 self.assertTrue(shot.hits_rect(pygame.Rect(*tip, 1, 1)))
                 self.assertFalse(shot.hits_rect(pygame.Rect(*beyond_shaft, 1, 1)))
 
-    def test_seahorse_hits_stationary_target_but_allows_a_delayed_sidestep(self):
-        for dodge in (False, True):
-            with self.subTest(dodge=dodge):
+    def test_seahorse_targets_the_release_position_and_can_be_dodged_in_flight(self):
+        for sidestep in ('charge', 'flight'):
+            with self.subTest(sidestep=sidestep):
+                start = config.campaign_time_ms = 10000
                 game = self.wave(2)
                 enemy = self.ready_enemy(game, 'seahorse')
                 game.player.y = 420
                 hp = game.player_hp
-                start = config.game_ticks()
                 game.update()
                 self.assertGreater(enemy.special_attack_at, start)
                 release = enemy.special_attack_at
+                move_at = start + 300 if sidestep == 'charge' else release + 100
                 self.assertFalse(game.enemy_projectiles)
                 saw_shot = False
                 for elapsed in range(17, 3001, 17):
-                    config.campaign_time_ms = start + elapsed
-                    game.mobile_controls.axis = (int(dodge and 300 <= elapsed < 720), 0)
+                    now = config.campaign_time_ms = start + elapsed
+                    game.mobile_controls.axis = (int(move_at <= now < move_at + 420), 0)
                     game.update()
-                    if config.game_ticks() < release:
+                    if now < release:
                         self.assertEqual(game.player_hp, hp)
                         self.assertFalse(game.enemy_projectiles)
-                    saw_shot |= bool(game.enemy_projectiles)
+                    elif not saw_shot:
+                        shot, = game.enemy_projectiles
+                        px, py = game.player.rect().center
+                        aim = math.degrees(math.atan2(px - shot.prev_x, py - shot.prev_y))
+                        self.assertAlmostEqual(shot.angle, aim)
+                        saw_shot = True
                 self.assertTrue(saw_shot)
-                self.assertEqual(game.player_hp, hp if dodge else hp - 1)
+                self.assertEqual(game.player_hp, hp - 1 if sidestep == 'charge' else hp)
+
+    def test_lure_and_temple_pearl_turn_briefly_and_allow_a_sidestep(self):
+        for key, level, maximum_ms in (('anglerfish', 5, 400), ('ancient_scallop', 10, 500)):
+            with self.subTest(key=key):
+                config.campaign_time_ms = 10000
+                game = self.wave(level)
+                game.temple_rifts_at = math.inf
+                enemy = self.ready_enemy(game, key)
+                game.player.y = 445
+                hp = game.player_hp
+                game.update()
+                release = enemy.special_attack_at
+                config.campaign_time_ms = release
+                game.update()
+                shot, = game.enemy_projectiles
+                self.assertTrue(shot.homing)
+                launch_angle = shot.angle
+                for frame in range(1, 101):
+                    elapsed = round(frame * 1000 / config.FPS)
+                    config.campaign_time_ms = release + elapsed
+                    game.mobile_controls.axis = (int(130 <= elapsed < 640), 0)
+                    before = shot.angle
+                    game.update()
+                    self.assertLessEqual(abs(shot.angle - before), 1)
+                    if elapsed < maximum_ms:
+                        self.assertTrue(shot.homing)
+                    else:
+                        self.assertFalse(shot.homing)
+                        self.assertEqual(shot.angle, before)
+                self.assertGreater(shot.angle - launch_angle, 5)
+                self.assertLessEqual(shot.angle - launch_angle, 25)
+                self.assertEqual(game.player_hp, hp)

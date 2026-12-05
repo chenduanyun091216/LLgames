@@ -93,3 +93,30 @@ class OceanSkillTimingTests(unittest.TestCase):
             game.update()
         self.assertEqual(caster.last_attack_time, self.start + 1000)
         self.assertEqual(caster.special_attack_at, 0)
+
+    def test_windup_halves_direct_and_burn_damage_until_release(self):
+        game = self.wave(7)
+        caster = self.add_enemy(game, 'octopus', game.player.x, 0)
+        caster.max_hp = 20
+        caster.hit_by('pistol', 2)
+        self.assertEqual(caster.damage_taken, 2)
+        game.update()
+        release = caster.special_attack_at
+        self.assertGreater(release, self.start)
+
+        caster.burning = caster.burn_damage = True
+        caster.burn_start = caster.last_burn_tick = self.start
+        config.campaign_time_ms = release - 1
+        caster.hit_by('pistol', 2)
+        game.update()
+        self.assertEqual(caster.damage_taken, 3)
+        self.assertEqual(caster.burn_hits, .5)
+
+        config.campaign_time_ms = release
+        game.update()
+        self.assertIsNotNone(caster.ocean_dash)
+        caster.hit_by('pistol', 2)
+        self.assertEqual(caster.damage_taken, 5)
+        config.campaign_time_ms = release + 500
+        game.update()
+        self.assertEqual(caster.burn_hits, 1.5)
