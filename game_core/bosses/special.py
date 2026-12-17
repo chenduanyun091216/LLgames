@@ -8,6 +8,7 @@ from ..render import Draw, RenderSurface, blit_effect, effect_layer
 from .. import animation, config
 from ..asset_loader import image_asset, scale_surface_cached
 from ..entities import Boss, BossProjectile, Enemy
+from ..skill_art import draw_sprite, skill_image, skill_sprite
 from ..sounds import play_sound
 from ..sprites import _circle, _rect, blit_lit_sprite
 from ..visuals import blit_label, draw_electric_arc
@@ -166,7 +167,7 @@ class CrescentWave(BossProjectile):
     knockback_distance = 64
 
     def __init__(self, x, y, half_width=HALF_WIDTH, angle=0):
-        super().__init__(x, y, angle, 12, damage=1)
+        super().__init__(x, y, angle, 16, damage=1)
         self.r = max(1, round(half_width * .65))
         self.unblockable = True
 
@@ -258,9 +259,12 @@ def _zong_bomb_art(color, radius, scale):
 
 class ZongFireball(BossProjectile):
     def draw(self, surf):
-        super().draw(surf)
         rad = math.radians(self.angle)
         dx, dy = math.sin(rad), math.cos(rad)
+        center = (self.x - dx * self.r * .65, self.y - dy * self.r * .65)
+        if skill_sprite(surf, 'zong-fireball', center, (self.r * 2.2, self.r * 3.25), angle=round(self.angle)):
+            return
+        super().draw(surf)
         tail = (int(self.x - dx * 26), int(self.y - dy * 26))
         Draw.line(surf, (255, 85, 30), tail, (int(self.x), int(self.y)), 10)
         Draw.line(surf, (255, 230, 105), tail, (int(self.x), int(self.y)), 3)
@@ -278,6 +282,8 @@ class ZongReflectBullet(BossProjectile):
             self.x += max(-2, min(2, (target_x - self.x) * 0.01))
 
     def draw(self, surf):
+        if skill_sprite(surf, 'zong-reflect-shot', (self.x, self.y - 7), (28, 40)):
+            return
         center = (int(self.x), int(self.y))
         _circle(surf, (75, 190, 255), center, 16)
         _circle(surf, (160, 240, 255), center, 11)
@@ -293,6 +299,11 @@ class NiuFanBullet(BossProjectile):
 
     def draw(self, surf):
         center = (int(self.x), int(self.y))
+        image = 'niu-red-fan-orb' if self.red else 'niu-blue-fan-orb'
+        diameter = (self.r + 2) * 2
+        angle = config.game_ticks() // 52 % 60 * 6
+        if skill_sprite(surf, image, center, (diameter, diameter), angle=angle):
+            return
         glow = (255, 65, 45, 65) if self.red else (55, 135, 255, 65)
         body = (235, 45, 35) if self.red else (35, 100, 235)
         core = (255, 170, 95) if self.red else (130, 225, 255)
@@ -597,6 +608,11 @@ class NiuBoss(Boss):
         progress = age / 400
         width = max(100, round(self.w * 2.6))
         height = max(60, round(self.h * 1.4))
+        span = width * (.28 + .72 * progress)
+        rise = min(height * .62, span * .41)
+        if skill_sprite(surf, 'axe-impact', (x, y - rise * .30), (span, rise),
+                        opacity=round(255 * (1 - progress) ** .78)):
+            return
         art = effect_layer(surf, (width, height))
         cx, cy = width // 2, height * .78
         fade = 1 - progress
@@ -636,6 +652,10 @@ class NiuBoss(Boss):
 
     def _draw_shield_break(self, surf, now):
         progress = (now - self.shield_break_at) / 900
+        diameter = (72 + 258 * progress) * self.size_scale
+        if skill_sprite(surf, 'shield-break', (self.x, self.y + self.h), (diameter, diameter * .68),
+                        angle=round(28 * progress), opacity=round(255 * max(0, 1 - progress))):
+            return
         width = max(1, round(self.w * 3.8))
         height = max(1, round(self.h * 1.5))
         effect = effect_layer(surf, (width, height))
@@ -743,8 +763,19 @@ def _snowflake(radius, branched):
     return flake
 
 
+@lru_cache(maxsize=2)
+def _blizzard_flakes(sheet):
+    """Use individual cutouts so falling snow only touches a few tiles per flake."""
+    pieces = pygame.mask.from_surface(sheet, 115).get_bounding_rects()
+    return tuple(sheet.subsurface(piece.inflate(4, 4).clip(sheet.get_rect()))
+                 for piece in pieces if min(piece.size) >= 5)
+
+
 class ZongBoss(Boss):
     SNOW_DURATION_MS = (3000, 4000, 5000)
+    CRESCENT_CHARGE_MS = 1500
+    CRESCENT_SHOT_INTERVAL_MS = 225
+    CRESCENT_SHOT_COUNT = 5
 
     def __init__(self, bdef, difficulty):
         super().__init__(bdef, difficulty)
@@ -777,13 +808,18 @@ class ZongBoss(Boss):
     def body_x(self, index):
         return self.x + (-110 if index == 0 else 110) * self.size_scale
 
-    def hitboxes(self):
+    @staticmethod
+    def _vulnerable_body(source):
+        return 1 if source == 'bullet' else 0
+
+    def hitboxes(self, *, source=None):
         if self.fusion_mode:
             return (pygame.Rect(int(self.x - self.w * 0.68),
                                 int(self.y - 14 * self.size_scale),
                                 int(self.w * 1.36), self.h + round(28 * self.size_scale)),)
+        indices = (0, 1) if source is None else (self._vulnerable_body(source),)
         return tuple(pygame.Rect(int(self.body_x(i) - self.w // 2), int(self.y), self.w, self.h)
-                     for i in range(2) if self.body_hp[i] > 0)
+                     for i in indices if self.body_hp[i] > 0)
 
     def rect(self):
         boxes = self.hitboxes()
@@ -823,19 +859,21 @@ class ZongBoss(Boss):
         now = config.game_ticks()
         tier = self.bdef.get('campaign_tier')
         if self.crescent_started_at is not None:
-            width_scale = (config.GAME_AREA_RIGHT - config.GAME_AREA_LEFT) / 480
-            half_width = CrescentWave.HALF_WIDTH
-            if tier is not None:
-                half_width = round(half_width * width_scale)
-            while self.crescent_count < 4 and now >= self.crescent_started_at + 1500 + self.crescent_count * 300:
+            next_shot_at = (self.last_attack_time + self.CRESCENT_SHOT_INTERVAL_MS if self.crescent_count
+                            else self.crescent_started_at + self.CRESCENT_CHARGE_MS)
+            if now >= next_shot_at:
+                half_width = CrescentWave.HALF_WIDTH
+                if tier is not None:
+                    width_scale = (config.GAME_AREA_RIGHT - config.GAME_AREA_LEFT) / 480
+                    half_width = round(half_width * width_scale)
                 x, y = self.crescent_target if target_x is None or target_y is None else (target_x, target_y)
-                angle = math.degrees(math.atan2(x - self.crescent_origin, y - (self.y + self.h - 8)))
-                self.crescent_projectiles.append(CrescentWave(self.crescent_origin, self.y + self.h - 8,
-                                                              half_width, angle))
+                launch_y = self.y + self.h - 8
+                angle = math.degrees(math.atan2(x - self.crescent_origin, y - launch_y))
+                self.crescent_projectiles.append(CrescentWave(self.crescent_origin, launch_y, half_width, angle))
                 self.crescent_count += 1
-            if self.crescent_count == 4:
-                self.crescent_started_at = None
                 self.last_attack_time = now
+                if self.crescent_count == self.CRESCENT_SHOT_COUNT:
+                    self.crescent_started_at = None
             return
         alive = [i for i in range(2) if self.body_hp[i] > 0]
         if tier is not None:
@@ -868,8 +906,7 @@ class ZongBoss(Boss):
                 self.hp = sum(self.body_hp)
             elif self.fusion_mode == 'rage' and not self.fusion_end_volley:
                 self.pending_projectiles.extend(self._fireball_fan())
-            self.fusion_mode = None
-            self.next_fusion_time = now + (14000 if self.easy_campaign else 8500)
+            self._end_fusion(now)
         elif self.fusion_mode == 'rage' and not self.fusion_end_volley and now >= self.fusion_until - 500:
             self.pending_projectiles.extend(self._fireball_fan())
             self.fusion_end_volley = True
@@ -928,46 +965,48 @@ class ZongBoss(Boss):
         self.crescent_count = 0
         return []
 
-    def _resisted_damage_mult(self):
-        tier = self.bdef.get('resistance_tier', self.bdef.get('campaign_tier'))
-        return (1, .75, .5)[tier] if tier is not None else int(self.easy_campaign)
+    def _end_fusion(self, now):
+        self.fusion_mode = None
+        self.fusion_warning_mode = None
+        self.next_fusion_time = now + (14000 if self.easy_campaign else 8500)
 
     def hit_by(self, weapon_name, amount=1.0, source='skill', hit_rect=None):
         if self.y < Enemy.ENTRY_DAMAGE_Y or self.fusion_mode == 'shield':
             return
-        previous_hp = self.hp
-        hitbox = self.rect()
         damage = amount * getattr(self, 'damage_mult', 1.0)
-        alive = [i for i in range(2) if self.body_hp[i] > 0]
-        if len(alive) == 1:
-            i = alive[0]
-            self.body_hp[i] = max(0, self.body_hp[i] - damage * self.bdef.get('solo_body_damage_mult', 2))
-        elif self.fusion_mode == 'rage':
-            for i in alive:
-                self.body_hp[i] = max(0, self.body_hp[i] - damage / len(alive))
+        if self.fusion_mode == 'rage':
+            hitbox = self.rect()
+            self.body_hp[:] = [max(0, hp - damage / 2) for hp in self.body_hp]
         else:
-            strong_side = 1 if source == 'bullet' else 0
-            for i in alive:
-                effectiveness = 1 if i == strong_side else self._resisted_damage_mult()
-                if not effectiveness:
-                    continue
-                box = pygame.Rect(int(self.body_x(i) - self.w // 2), int(self.y), self.w, self.h)
-                if hit_rect is None or hit_rect.colliderect(box):
-                    hitbox = box
-                    self.body_hp[i] = max(0, self.body_hp[i] - damage * effectiveness)
-                    break
+            boxes = self.hitboxes(source=source)
+            if not boxes or (hit_rect is not None and not hit_rect.colliderect(boxes[0])):
+                return
+            hitbox = boxes[0]
+            i = self._vulnerable_body(source)
+            if self.body_hp[1 - i] <= 0:
+                damage *= 2
+            self.body_hp[i] = max(0, self.body_hp[i] - damage)
+        previous_hp = self.hp
         self.hp = sum(self.body_hp)
         if self.hp < previous_hp:
             self.expression_hit_at = config.game_ticks()
+            if (self.fusion_mode or self.fusion_warning_mode) and not all(self.body_hp):
+                self._end_fusion(self.expression_hit_at)
             self._hit_feedback(hit_rect, self.expression_hit_at, hitbox=hitbox)
 
     def _draw_aura(self, surf, x, cy, index, now):
         accent = ((65, 220, 255), (185, 115, 255))[index] if not self.fusion_mode else (
             (120, 225, 255) if self.fusion_mode == 'shield' else (255, 95, 50))
         radius = round((108 if self.fusion_mode else 80) * self.size_scale)
+        pulse = round(5 * math.sin(now * .009) * self.size_scale)
+        if self.fusion_mode:
+            diameter = 2 * (radius + pulse + 9 * self.size_scale)
+            angle = now // 82 % 90 * (4 if self.fusion_mode == 'shield' else -4)
+            image = 'zong-fusion-shield' if self.fusion_mode == 'shield' else 'zong-fusion-rage'
+            if skill_sprite(surf, image, (x, cy), (diameter, diameter), angle=angle, opacity=231):
+                return
         halo = effect_layer(surf, (300, 300))
         center = (150, 150)
-        pulse = round(5 * math.sin(now * 0.009) * self.size_scale)
         Draw.circle(halo, (*accent, 30), center, radius + round(22 * self.size_scale))
         Draw.circle(halo, (*accent, 100), center, radius + pulse,
                            max(1, round(10 * self.size_scale)))
@@ -1016,11 +1055,22 @@ class ZongBoss(Boss):
             return
         width, height = surf.get_size()
         blit = partial(surf.blit, static=True) if isinstance(surf, RenderSurface) else surf.blit
+        sheet = skill_image('extreme-snow')
+        flakes = _blizzard_flakes(sheet) if sheet is not None else ()
         for i in range(120):
-            flake = _snowflake(3 + i % 4, i % 5 == 0)
-            half = flake.get_width() // 2
             x = (i * 137 + int(now * 0.023 * (1 + i % 3))) % width
             y = (i * 83 + int(now * 0.055 * (1 + i % 4))) % height
+            if flakes and i % 4 != 3:
+                flake = flakes[(i * 7) % len(flakes)]
+                diameter = 10 + (i % 5) * 2
+                normal = max(flake.get_size())
+                size = tuple(diameter * edge / normal for edge in flake.get_size())
+                x = max(diameter / 2 + 1, min(width - diameter / 2 - 1, x))
+                y = max(diameter / 2 + 1, min(height - diameter / 2 - 1, y))
+                draw_sprite(surf, flake, (x, y), size)
+                continue
+            flake = _snowflake(3 + i % 4, i % 5 == 0)
+            half = flake.get_width() // 2
             position = (max(0, min(width - flake.get_width(), x - half)),
                         max(0, min(height - flake.get_height(), y - half)))
             blit(flake, position)
@@ -1038,13 +1088,21 @@ class ZongBoss(Boss):
 
     def draw(self, surf, *, visual_scale=1):
         now = config.game_ticks()
-        resisted = self._resisted_damage_mult()
-        labels = ('', '')
-        if resisted < 1 and all(hp > 0 for hp in self.body_hp):
-            labels = ('子弹免疫', '技能免疫') if not resisted else (
-                f'子弹伤害 {resisted:.0%}', f'技能伤害 {resisted:.0%}')
+        labels = ('物理免疫', '技能免疫')
         centers = ((self.x, '融合'),) if self.fusion_mode else tuple(
             (self.body_x(i), labels[i]) for i in range(2) if self.body_hp[i] > 0)
+        for x, label in centers:
+            if not self.fusion_mode:
+                i = 0 if x < self.x else 1
+                bar_width, bar_height = round(110 * self.size_scale), max(1, round(7 * self.size_scale))
+                _rect(surf, (55, 45, 55), (int(x - bar_width // 2), int(self.y + self.h + 5),
+                                            bar_width, bar_height))
+                _rect(surf, (255, 150, 70), (int(x - bar_width // 2), int(self.y + self.h + 5),
+                                            int(bar_width * self.body_hp[i] / (self.max_hp / 2)),
+                                            bar_height))
+                if label:
+                    center = (int(x), int(self.y + self.h + 16) + self.font_hp.get_height() // 2)
+                    blit_label(surf, self.font_hp, label, (255, 250, 215), center, 14, bold=True)
         for x, label in centers:
             cy = self.y + self.h // 2
             self._draw_aura(surf, x, cy, 0 if x < self.x else 1, now)
@@ -1085,7 +1143,7 @@ class ZongBoss(Boss):
                     Draw.line(surf, (211, 244, 255), (star_x-r, float_y), (star_x+r, float_y), 2)
                     Draw.line(surf, (211, 244, 255), (star_x, float_y-r), (star_x, float_y+r), 2)
             flashing = (self.crescent_started_at is not None
-                        and 0 <= now - self.crescent_started_at < 1500
+                        and 0 <= now - self.crescent_started_at < self.CRESCENT_CHARGE_MS
                         and (now - self.crescent_started_at) // 375 in (1, 3))
             source = sprite or self.sprite_asset
             if flashing:
@@ -1100,14 +1158,3 @@ class ZongBoss(Boss):
                 image = scale_surface_cached(image, size)
             blit_lit_sprite(surf, image, (x - size[0] // 2, cy - size[1] // 2), accent, 185,
                             source=source, angle=wobble)
-            if not self.fusion_mode:
-                i = 0 if x < self.x else 1
-                bar_width, bar_height = round(110 * self.size_scale), max(1, round(7 * self.size_scale))
-                _rect(surf, (55, 45, 55), (int(x - bar_width // 2), int(self.y + self.h + 5),
-                                            bar_width, bar_height))
-                _rect(surf, (255, 150, 70), (int(x - bar_width // 2), int(self.y + self.h + 5),
-                                            int(bar_width * self.body_hp[i] / (self.max_hp / 2)),
-                                            bar_height))
-                if label:
-                    center = (int(x), int(self.y + self.h + 16) + self.font_hp.get_height() // 2)
-                    blit_label(surf, self.font_hp, label, (255, 250, 215), center, 14, bold=True)

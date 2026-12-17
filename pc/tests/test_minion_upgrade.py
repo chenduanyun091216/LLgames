@@ -172,6 +172,11 @@ class MinionUpgradeTests(unittest.TestCase):
         self.assertEqual(len(game.enemy_projectiles), 4)
         self.assertEqual({shot.shape for shot in game.enemy_projectiles}, {'pearl_shard'})
         self.assertEqual(len({shot.angle for shot in game.enemy_projectiles}), 4)
+        fragment = min(game.enemy_projectiles, key=lambda shot: abs(shot.angle))
+        for _ in range(48):
+            fragment.update()
+        self.assertGreater(fragment.travel, 207)
+        self.assertTrue(fragment.alive)
         enemy = self.enemy(game, 'jellyfish')
         ring, = make_ocean_shots(enemy, config.OCEAN_WAVE_SKILLS['jellyfish'])
         radius = ring.r
@@ -237,6 +242,8 @@ class MinionUpgradeTests(unittest.TestCase):
                 ring.draw(canvas)
                 self.assertEqual(canvas.get_at(center.center).a, 0)
                 self.assertGreater(canvas.get_at(edge.center).a, 80)
+                if key == 'jellyfish':
+                    self.assertGreater(max(canvas.get_bounding_rect(min_alpha=160).size), 2 * ring.r + 8)
 
     def test_temple_guard_halves_damage_and_nautilus_dives_straight_down(self):
         game = self.game(10)
@@ -378,6 +385,24 @@ class MinionUpgradeTests(unittest.TestCase):
             config.campaign_time_ms += 17
             for shot in shots:
                 shot.update(game.player.x, game.player.y)
+
+    def test_missed_zongzong_bomb_leaves_without_an_airburst(self):
+        game = self.game(5)
+        enemy = self.enemy(game, 'zongzong')
+        with patch('game_core.entities.random.random', return_value=0):
+            _, bomb, _ = enemy.attack(config.game_ticks(), game.player.x)
+        game.player.x, game.player.y = 540, 200
+        bomb.x, bomb.y = 400, 510
+        game.enemy_projectiles.append(bomb)
+        config.campaign_time_ms += 5300
+        now = config.game_ticks()
+        game._update_enemy_projectiles(now, [])
+        self.assertEqual(game.enemy_projectiles, [bomb])
+        self.assertFalse(game.explosions)
+        bomb.y = config.SCREEN_HEIGHT + 3 * bomb.r
+        game._update_enemy_projectiles(now + 17, [])
+        self.assertFalse(game.enemy_projectiles)
+        self.assertFalse(game.explosions)
 
 
 

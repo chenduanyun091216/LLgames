@@ -44,6 +44,7 @@ def shield_raised(unit, clock):
 
 class Encounter:
     def __init__(self, game):
+        self.combat_stats = game.combat_stats
         self.units = []
         self.shots = []
         self.rays = []
@@ -138,7 +139,7 @@ class Encounter:
         x, floor, _ = canister
         return pygame.Rect(x - 15, floor - 41, 30, 41)
 
-    def damage_canister(self, canister, damage):
+    def damage_canister(self, canister, damage, *, credit=None):
         if canister[2] <= 0:
             return
         canister[2] = max(0, canister[2] - damage)
@@ -149,7 +150,7 @@ class Encounter:
         self.effect('evac_blast', point, (255, 155, 75), heavy=True, element='fire')
         for unit in self.units:
             if unit['hp'] > 0 and math.dist(point, (unit['x'], unit['y'])) <= 85:
-                self.damage(unit, 4, self.box(unit).center, (255, 176, 80), 'fire')
+                self.damage(unit, 4, self.box(unit).center, (255, 176, 80), 'fire', credit=credit)
 
     def advance(self, actors):
         self.clock += 1
@@ -294,7 +295,7 @@ class Encounter:
             else:
                 # Lofted slag and ice settle back into the lane after clearing low cover.
                 angles = (10, 25) if unit['facing'] < 0 else (-25, -10)
-                spread(self.shots, origin, bearing, angles, 4.7, self.clock + 165, load)
+                spread(self.shots, origin, bearing, angles, 4.7, None, load)
             self.effect('evac_enemy_shot', origin)
             return
         if kind == 'jelly':
@@ -309,7 +310,7 @@ class Encounter:
             radians = bearing + math.radians(angle)
             dx, dy = math.cos(radians), math.sin(radians)
             self.shots.append([unit['x'] + dx * 22, unit['y'] + dy * 16, dx * speed, dy * speed,
-                               self.clock + 240, Round.PULSE])
+                               None, Round.PULSE])
         self.effect('evac_enemy_shot', (unit['x'], unit['y']))
 
     def advance_shots(self, alive):
@@ -321,7 +322,7 @@ class Encounter:
             if shot[5] >= Round.CAPSULE and advance_special(self, shot, start[1], children):
                 continue
             x, y = shot[:2]
-            if (self.clock >= shot[4] or not -30 < y < 575 or
+            if ((shot[4] is not None and self.clock >= shot[4]) or not -48 < y < 575 or
                     all(abs(actor.x - x) > 1040 for actor in alive)):
                 continue
             ground = self.terrain.ground_contact(start, (x, y))
@@ -356,7 +357,7 @@ class Encounter:
             if unit['kind'] == 'prism':
                 self.interrupt_prism(unit)
 
-    def damage(self, unit, amount, point, color, element=None):
+    def damage(self, unit, amount, point, color, element=None, *, credit=None):
         if unit['hp'] <= 0:
             return
         if unit.get('command_shield'):
@@ -378,7 +379,9 @@ class Encounter:
                             point, (143, 220, 241), heavy=not unit['armor'])
                 if amount <= 0:
                     return
-        unit['hp'] = max(0, unit['hp'] - amount)
+        before = unit['hp']
+        unit['hp'] = max(0, before - amount)
+        self.combat_stats.record(credit, before - unit['hp'], defeated=unit['hp'] == 0)
         unit['hit'] = self.clock
         center = self.box(unit).center
         dx, dy = center[0] - point[0], center[1] - point[1]
@@ -415,8 +418,9 @@ class Encounter:
     def snapshot(self, camera):
         # Installed clients advertise the same v1 protocol and index their art by kind.
         units = []
+        left, right = camera - 260, camera + 1220
         for unit in self.units:
-            if abs(unit['x'] - camera - 480) < 740:
+            if left < unit['x'] < right:
                 kind = unit['kind']
                 if kind in V1_UNIT_KINDS:
                     unit = dict(unit, kind=V1_UNIT_KINDS[kind], variant=kind)
@@ -432,4 +436,4 @@ class Encounter:
                 'canisters': self.canisters,
                 'rail_cart': (self.rail_cart.x, self.rail_cart.speed) if self.rail_cart else None,
                 'frozen_crabs': [[x, *status] for x, status in self.frozen_crabs.items()],
-                'feedback': [event for event in self.events if camera - 160 < event[3] < camera + 1120]}
+                'feedback': [event for event in self.events if left < event[3] < right]}

@@ -65,7 +65,7 @@ def gun_offset(gun, point, aim, facing):
     """Rotate a gun-space offset about its grip before mirroring the pose."""
     ax, ay = aim
     length = math.hypot(ax, ay)
-    cosine, sine = abs(ax) / length, ay / length
+    cosine, sine = facing * ax / length, ay / length
     x = (point[0] - gun.grip[0]) * gun.width
     y = (point[1] - gun.grip[1]) * gun.height
     return facing * (x * cosine - y * sine), x * sine + y * cosine
@@ -74,3 +74,26 @@ def gun_offset(gun, point, aim, facing):
 def muzzle_position(hand, gun, aim, facing):
     mx, my = gun_offset(gun, gun.muzzle, aim, facing)
     return hand[0] + mx, hand[1] + my
+
+
+def aim_vector(x, y):
+    """Keep direction proportional and compact on the wire, including legacy diagonals."""
+    scale = max(abs(x), abs(y))
+    return round(x / scale, 4), round(y / scale, 4)
+
+
+def aim_facing(aim, previous):
+    x, y = aim
+    # Keep the same shoulder while sweeping the barrel through the vertical.
+    return previous if abs(x) <= .30 * abs(y) else (1 if x > 0 else -1)
+
+
+def aim_at_point(hand, gun, facing, target):
+    dx, dy = (target[0] - hand[0]) * facing, target[1] - hand[1]
+    distance = math.hypot(dx, dy)
+    # The artwork's barrel is above the grip. Aim the barrel's line through the point.
+    offset = (gun.muzzle[1] - gun.grip[1]) * gun.height
+    if distance < max(6, abs(offset)):
+        return None
+    angle = math.atan2(dy, dx) - math.asin(offset / distance)
+    return aim_vector(facing * math.cos(angle), math.sin(angle))

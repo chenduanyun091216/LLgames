@@ -76,7 +76,7 @@ class RunGunMenu:
     def solo(self):
         from .modes.run_gun.game import RunGun
 
-        self.active = RunGun(touch=self.game.mobile_web, controls=self.game.controls)
+        self.active = RunGun(touch=self.game.mobile_web, controls=self.game.controls, web_controls=self.game.web)
         self.active.choose_stage()
 
     def create(self):
@@ -123,7 +123,9 @@ class RunGunMenu:
                     if self.active.state == 'select':
                         run_gun_menu.draw_picker(game, self.active)
                     elif self.active.state == 'paused':
-                        game._draw_pause_overlay()
+                        game._draw_pause_overlay(stats=self.active.combat_stats.snapshot(),
+                                                 stage_label=f'第 {self.active.stage + 1} 幕')
+                        run_gun_menu.pause_controls(game, self.active)
                     else:
                         run_gun_menu.draw_overlay(game, self.active, self.active.state)
         if game.exit_prompt is not None:

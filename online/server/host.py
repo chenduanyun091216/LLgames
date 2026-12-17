@@ -58,6 +58,12 @@ class MatchRoom(Room):
                       player_slots=tuple(p.slot for p in self.players))
         self.notices.clear()
 
+    def advance(self):
+        if self.mode == 'infinite':
+            self.game.step(paused=self.pause_reason() is not None)
+        else:
+            super().advance()
+
     def handle(self, peer, message):
         kind = message['type']
         if kind == 'mode_caps':

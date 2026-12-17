@@ -136,6 +136,27 @@ class NewCampaignTests(unittest.TestCase):
             else:
                 self.assertEqual(game.state, GameState.VICTORY)
 
+    def test_whale_transition_loads_logical_backdrop_only_if_the_renderer_needs_it(self):
+        game = Game(desktop_controls=True, scroll_campaign_backgrounds=True)
+        game._start_game('medium', start_level=11)
+        game._level_complete()
+        config.campaign_time_ms = game.level_transition_end
+        fallback = pygame.Surface(config.SCR.get_size())
+        with patch.object(game, '_load_bg', return_value=fallback) as load:
+            game.update()
+            self.assertEqual(game.current_level, 12)
+            game.draw(draw_background=False)
+            load.assert_not_called()
+            self.assertIs(game.bg, fallback)
+            self.assertIs(game.bg, fallback)
+            load.assert_called_once_with()
+        config.campaign_time_ms = game.level_title_until
+        with patch('game_core.entities.make_boss_surface') as sprite:
+            game.update()
+            game.boss.set_size_scale(.8)
+        self.assertIsInstance(game.boss, LeviathanBoss)
+        sprite.assert_not_called()
+
     def test_next_level_music_starts_on_the_transition_frame(self):
         sounds.stop_music()
         self.addCleanup(sounds.stop_music)
@@ -252,7 +273,10 @@ class NewCampaignTests(unittest.TestCase):
         game._player_defeated('鲸腹')
         self.assertEqual(game.state, GameState.INFINITE_CONTINUE)
         game._continue_infinite()
-        self.assertEqual(game.infinite_resume_state, GameState.BOSS_FIGHT)
+        self.assertEqual(game.state, GameState.INFINITE_REVIVING)
+        with patch.object(pygame.time, 'get_ticks', return_value=game.infinite_countdown_end):
+            game.update()
+        self.assertEqual(game.state, GameState.BOSS_FIGHT)
         self.assertIs(game.boss, echo)
         self.assertIs(game.finale_whale, whale)
 
@@ -299,7 +323,8 @@ class NewCampaignTests(unittest.TestCase):
         self.assertAlmostEqual(before - whale.hp, boosted.max_hp * .75)
 
     def test_whale_minion_damage_and_first_trial_by_difficulty(self):
-        cases = (('easy', 8, 8, 6), ('medium', 10, 7.5, 9), ('hard', 12, 6, 15), ('infinite', 9, 4.5, 7))
+        cases = (('easy', 8, 8, 6), ('medium', 10, 7.5, 9),
+                 ('hard', 12, 6, 15), ('infinite', 9, 11.25, 11))
         for difficulty, minion_hp, damage, required_kills in cases:
             with self.subTest(difficulty=difficulty):
                 game = self.game()
@@ -430,7 +455,13 @@ class NewCampaignTests(unittest.TestCase):
             labels.clear()
             game.draw(labels)
             self.assertNotIn('第12关', {row[0] for row in labels})
-            swim.assert_called_once_with(config.SCR, game.boss, blank_layer=False)
+            swim.assert_called_once()
+            target, boss = swim.call_args.args
+            arena = game.boss_arena_rect(config.SCR.get_rect())
+            self.assertIs(boss, game.boss)
+            self.assertIs(target.surface, config.SCR)
+            self.assertEqual((target.offset, target.view_size), (arena.topleft, arena.size))
+            self.assertEqual(swim.call_args.kwargs, {'blank_layer': False})
 
     def test_whale_gradually_adds_minions_from_the_top_after_the_intro(self):
         game = self.game()
@@ -654,7 +685,8 @@ class NewCampaignTests(unittest.TestCase):
                 game.mobile_controls.auto_fire = False
                 game._begin_infinite_run(12)
                 self.assertIsInstance(game.boss, LeviathanBoss)
-                final_hp = game.boss.max_hp + sum(game.boss.trial_hp)
+                whale_hp = game.boss.max_hp
+                self.assertEqual(whale_hp, 490)
                 final_interval = game.boss.attack_interval
                 self.assertEqual(game.spawn_enemy().max_hp, 9)
                 self.assertTrue(game.try_switch_weapon('rifle'))
@@ -694,7 +726,7 @@ class NewCampaignTests(unittest.TestCase):
                 game.background_scroll_ticks = BACKGROUND_SCROLL_TICKS - 1
                 game.update()
                 self.assertEqual(game.boss.bdef['key'], 'boss_lobster')
-                self.assertGreater(game.boss.max_hp, final_hp)
+                self.assertGreater(game.boss.max_hp, whale_hp)
                 self.assertLess(game.boss.attack_interval, final_interval)
 
                 game.boss.y, game.boss.entered = 60, True
@@ -716,9 +748,9 @@ class NewCampaignTests(unittest.TestCase):
                 game._begin_infinite_run(24)
                 whale = game.boss
                 self.assertIsInstance(whale, LeviathanBoss)
-                chapter_budget = game._infinite_boss_hp()
-                self.assertAlmostEqual(whale.max_hp, chapter_budget / 4)
-                self.assertAlmostEqual(sum(whale.trial_hp), chapter_budget * .75 * 1.15)
+                chapter_hp = config.round_boss_hp(game._infinite_boss_hp())
+                self.assertEqual(whale.max_hp, chapter_hp)
+                self.assertAlmostEqual(sum(whale.trial_hp), chapter_hp * .75 * 1.15)
                 whale.gate = len(whale.THRESHOLDS)
                 whale.hp = 1
                 whale.on_minion_defeated(config.game_ticks(), 3)
@@ -728,7 +760,7 @@ class NewCampaignTests(unittest.TestCase):
                 game.update()
                 lobster = game.boss
                 self.assertEqual(lobster.bdef['key'], 'boss_lobster')
-                self.assertGreater(lobster.max_hp, chapter_budget)
+                self.assertGreater(lobster.max_hp, chapter_hp)
                 lobster.y, lobster.entered = 60, True
                 lobster.fight_start_time = lobster.last_attack_time = clock.return_value
                 clock.return_value += config.BOSS_OPENING_DELAY_MS
@@ -1002,6 +1034,7 @@ class NewCampaignTests(unittest.TestCase):
             config.campaign_time_ms = game.level_title_until
             game.update()
         whale = game.boss
+        trial_base_hp = whale.max_hp / 4 if chapter else whale.max_hp
         hp, lives, gold = game.player_hp, game.lives, game.player.gold
         candidates = []
         for gate, level in enumerate((1, 6, 10, 11)):
@@ -1024,7 +1057,9 @@ class NewCampaignTests(unittest.TestCase):
                     game.update()
                 echo = game.boss
                 self.assertEqual(echo.bdef['campaign_level'], level)
-                self.assertAlmostEqual(echo.max_hp, whale.max_hp * (.60, .70, .80, .90)[gate] * 1.15)
+                expected_hp = config.round_boss_hp(trial_base_hp * (.60, .70, .80, .90)[gate] * 1.15)
+                self.assertEqual(echo.max_hp, expected_hp)
+                self.assertIs(type(echo.max_hp), int)
                 self.assertEqual(echo.hp, echo.max_hp)
                 self.assertTrue(echo.entered)
                 if level == 6:

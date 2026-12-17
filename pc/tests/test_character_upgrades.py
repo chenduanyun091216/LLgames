@@ -164,7 +164,7 @@ class CharacterUpgradeTests(unittest.TestCase):
         self.assertFalse(game.player.can_shoot(self.now + 296))
         self.assertTrue(game.player.can_shoot(self.now + 297))
 
-        for level, hits in enumerate((3, 4, 5), 1):
+        for level, hits in enumerate((2, 3, 4), 1):
             with self.subTest(level=level):
                 game = self.game()
                 self.equip(game, 'fire', level)
@@ -186,6 +186,33 @@ class CharacterUpgradeTests(unittest.TestCase):
                 self.assertEqual(game.player_hp, hp)
                 game._damage_player(self.now + 8000, 1, 'test')
                 self.assertEqual(game.player_hp, hp - 1)
+
+    def test_fire_armor_shows_projectile_impact_on_every_charge(self):
+        game = self.game()
+        self.equip(game, 'fire', 1)
+        self.cast(game, .0)
+        hp = game.player_hp
+        invincible_until = game.player_invincible_until
+        center = game.player.rect().center
+        with patch('game_core.game.play_sound') as sound:
+            for index, remaining in enumerate((1, 0), start=1):
+                now = self.now + 16 * index
+                game.enemy_projectiles.append(BossProjectile(*center, 0, 0))
+                self.assertFalse(game._update_enemy_projectiles(now, ()))
+                self.assertEqual(game.player_hp, hp)
+                self.assertEqual(game.player.fire_shield_hits, remaining)
+                self.assertEqual(game.player.animation_hit_at, now)
+                self.assertEqual(game.player_invincible_until, invincible_until)
+                impact = game.explosions[-1]
+                self.assertEqual((impact.element, impact.x, impact.y), ('fire_shield', *center))
+                self.assertEqual(sound.call_count, index)
+                sound.assert_called_with('player_hit')
+
+            game.enemy_projectiles.append(BossProjectile(*center, 0, 0))
+            game._update_enemy_projectiles(self.now + 48, ())
+            self.assertEqual(game.player_hp, hp - 1)
+            self.assertEqual(len(game.explosions), 2)
+            self.assertEqual(game.player_hit_impact[1], center)
 
     def test_ice_field_boosts_enemy_and_boss_damage_until_deadline(self):
         for level, (duration, ice_boost) in enumerate(((1050, 1.20), (1750, 1.25), (2000, 1.30)), 1):
@@ -239,14 +266,20 @@ class CharacterUpgradeTests(unittest.TestCase):
 
     def test_field_timer_stays_near_the_character_when_it_can_clear_a_button_to_the_side(self):
         game = self.game()
-        surface = pygame.Surface((480, 1039), pygame.SRCALPHA)
+        logical = (480, 1039)
+        pixels = (960, 2078)
+        surface = pygame.Surface(pixels, pygame.SRCALPHA)
+        target = RenderSurface(surface, logical, pixels, (0, 0))
         bounds = pygame.Rect(0, 0, 56, 66)
         bounds.center = (240, 875)
         button = pygame.Rect(106, 739, 60, 60)
-        draw_player_fields(surface, game.player, bounds, 1.18, self.now, game.font_countdown,
-                           ice_until=self.now + 1000, obstacles=(button,))
-        badge = surface.get_bounding_rect()
-        self.assertTrue(badge)
+        with patch.object(target, 'blit_pixels', wraps=target.blit_pixels) as blit:
+            badge = draw_player_fields(target, game.player, bounds, 1.18, self.now, game.font_countdown,
+                                       ice_until=self.now + 1000, obstacles=(button,))
+        digits = blit.call_args.args[0]
+        expected = config.make_font(32, face='number').render('1.0s', True, (249, 251, 255))
+        self.assertEqual(pygame.image.tobytes(digits, 'RGBA'), pygame.image.tobytes(expected, 'RGBA'))
+        self.assertTrue(surface.get_bounding_rect())
         self.assertLessEqual(badge.right, bounds.centerx)
         self.assertFalse(badge.colliderect(button))
         self.assertLess(bounds.top - badge.bottom, 55)

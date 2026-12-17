@@ -6,10 +6,10 @@ import pygame
 
 from . import config
 from .bosses.abyss import AbyssProjectile
-from .asset_loader import image_asset
 from .render import Draw, RenderSurface, blit_effect, effect_layer
+from .skill_art import draw_region, draw_sprite, skill_image
 from .bosses.special import NiuShieldShard, ReturningAxe
-from .visuals import panel_surface
+from .visuals import blit_label, panel_surface
 
 
 # These clocks drive actor motion and casts. Detached projectiles keep world time.
@@ -63,9 +63,93 @@ def is_flying_enemy_shot(shot, now):
 
 _FIELD_COLORS = {'ice': (173, 231, 255), 'water': (88, 255, 226),
                  'fire': (255, 171, 88), 'radiation': (212, 150, 255)}
+FIELD_TIMER_SIZE = 16
 
 
-def draw_player_fields(surface, player, bounds, scale, now, font, *, ice_until=0, obstacles=()):
+def draw_swift_tide(surface, now, until):
+    if now >= until or (image := skill_image('swift-tide')) is None:
+        return
+    width, height = surface.get_size()
+    rendered = isinstance(surface, RenderSurface)
+    canvas = surface.surface if rendered else surface
+    view = pygame.Rect(surface.rect((0, 0, width, height))) if rendered else canvas.get_rect()
+    clip = view.clip(canvas.get_clip())
+    distance = math.hypot(width, height)
+    angle = round(math.degrees(math.atan2(height, width)) * .88)
+    sweep = math.radians(angle)
+    dx, dy = math.cos(sweep), -math.sin(sweep)
+    across = width * -dy + height * dx
+    fade = min(1, (until - now) / 480)
+
+    # Let the brightest crests follow the edges, with fainter sheets crossing mid-field.
+    for lane, delay, coverage, opacity in ((-.16, 1440, .92, 105), (0, 800, .92, 65), (.15, 210, .92, 113),
+                                           (-.33, 460, 1.12, 203), (.34, 1170, 1.12, 211)):
+        phase = (now + delay) % 2280 / 2280
+        alpha = round(opacity * fade * min(1, 10 * phase, 10 * (1 - phase)))
+        if not alpha:
+            continue
+        along = distance * (phase - .5) * 1.18
+        cross = across * (lane + .044 * math.sin(phase * math.tau))
+        x = width / 2 + along * dx - cross * dy
+        y = height / 2 + along * dy + cross * dx
+        center = surface.point((x, y)) if rendered else (round(x), round(y))
+        wave_width = surface.length(distance * coverage) if rendered else round(distance * coverage)
+        size, bands = _swift_tide_sprite(image, wave_width, angle)
+        bounds = pygame.Rect((0, 0), size)
+        bounds.center = center
+        if not bounds.colliderect(clip):
+            continue
+        # Use the native alpha blitter only for the bands occupied by the wave.
+        for art, area in bands:
+            dest = area.move(bounds.x, bounds.y)
+            visible = dest.clip(clip)
+            if visible:
+                art.set_alpha(alpha)
+                changed = canvas.blit(art, visible.topleft, visible.move(-dest.x, -dest.y))
+                if rendered:
+                    surface.mark(changed)
+
+
+_SWIFT_TIDE_TEXTURE_WIDTH = 1024
+
+
+@lru_cache(maxsize=2)
+def _swift_tide_texture(image, angle):
+    bounds = image.get_bounding_rect(min_alpha=24).inflate(48, 48).clip(image.get_rect())
+    height = round(1.24 * _SWIFT_TIDE_TEXTURE_WIDTH * bounds.h / bounds.w)
+    wave = pygame.transform.smoothscale(image.subsurface(bounds), (_SWIFT_TIDE_TEXTURE_WIDTH, height))
+    return pygame.transform.rotate(wave, angle)
+
+
+@lru_cache(maxsize=4)
+def _swift_tide_sprite(image, width, angle):
+    wave = _swift_tide_texture(image, angle)
+    zoom = width / _SWIFT_TIDE_TEXTURE_WIDTH
+    bands = []
+    for y in range(0, wave.get_height(), 32):
+        strip = wave.subsurface((0, y, wave.get_width(), min(32, wave.get_height() - y)))
+        bounds = strip.get_bounding_rect(min_alpha=10)
+        if bounds:
+            left, top, right, bottom = (round(edge * zoom) for edge in
+                                       (bounds.left, bounds.top + y, bounds.right, bounds.bottom + y))
+            area = pygame.Rect(left, top, right - left, bottom - top)
+            if area:
+                art = pygame.transform.smoothscale(strip.subsurface(bounds), area.size)
+                bands.append((art, area))
+    return tuple(round(edge * zoom) for edge in wave.get_size()), bands
+
+
+def _field_radius(bounds, scale, fire=False):
+    radius = max(28, round(max(bounds.size) * scale * .82))
+    return round(radius * 1.2) if fire else radius
+
+
+def draw_player_fire_armor(surface, bounds, scale, now):
+    _draw_fire_armor(surface, bounds.center, _field_radius(bounds, scale, fire=True), now)
+
+
+def draw_player_fields(surface, player, bounds, scale, now, font, *, ice_until=0, obstacles=(),
+                       badge_surface=None, badge_scale=1, queue_text=None):
     hits = getattr(player, 'fire_shield_hits', 0) if now < getattr(player, 'fire_shield_until', 0) else 0
     deadlines = (('ice', ice_until), ('water', getattr(player, 'swift_field_until', 0)),
                  ('fire', player.fire_shield_until if hits else 0),
@@ -73,10 +157,8 @@ def draw_player_fields(surface, player, bounds, scale, now, font, *, ice_until=0
     active = {field: until - now for field, until in deadlines if until > now}
     if not active:
         return
-    radius = max(28, round(max(bounds.size) * scale * .82))
+    radius = _field_radius(bounds, scale, fire=bool(hits))
     swift = 'water' in active
-    if hits:
-        _draw_fire_armor(surface, bounds.center, radius)
     if swift or 'radiation' in active:
         water_radius = radius + (round(radius * .26) if hits else 0)
         radiation_radius = water_radius + (14 if swift else 0)
@@ -88,22 +170,38 @@ def draw_player_fields(surface, player, bounds, scale, now, font, *, ice_until=0
         if swift:
             _draw_aura(layer, center, water_radius, now, 'water')
         blit_effect(surface, layer, (bounds.centerx - extent, bounds.centery - extent))
-    _draw_field_badges(surface, bounds.center, radius, active, hits, font, obstacles)
+    if badge_surface is None:
+        badge_surface = surface
+    elif isinstance(surface, RenderSurface) and surface is not badge_surface:
+        target_scale = badge_surface.scale if isinstance(badge_surface, RenderSurface) else 1
+        radius = round(radius * surface.scale / target_scale)
+    return _draw_field_badges(badge_surface, bounds.center, radius, active, hits, font, obstacles,
+                              badge_scale, queue_text)
 
 
-def _draw_fire_armor(surface, center, radius):
-    diameter = round(radius * 2.65)
-    size = (diameter, diameter)
-    rendered = isinstance(surface, RenderSurface)
-    armor = image_asset('effects/fire_armor.png', None if rendered else size)
-    if armor is None:
+def _draw_fire_armor(surface, center, radius, now):
+    ring = skill_image('fire-armor-ring')
+    atlas = skill_image('fire-armor-frames')
+    if atlas is not None:
+        frames = _fire_armor_frames(atlas)
+        frame = frames[now // 40 % len(frames)]
+        # Leave the flickering tongues and embers visible beyond the textured ring.
+        size = round(radius * 192 / 72)
+        draw_sprite(surface, frame, center, (size, size), opacity=190 if ring is not None else 255)
+    if ring is not None:
+        # The middle of the fire band is one third of a frame width from its center.
+        size = 3 * radius
+        angle = now // 36 * 3 % 360
+        draw_sprite(surface, ring, center, (size, size), angle=angle, opacity=224)
+    elif atlas is None:
         Draw.circle(surface, _FIELD_COLORS['fire'], center, radius, 5)
-        Draw.circle(surface, (255, 241, 184), center, radius - 3, 2)
-    elif rendered:
-        surface.blit(armor, (center[0] - diameter // 2, center[1] - diameter // 2),
-                     static=True, logical_size=size)
-    else:
-        surface.blit(armor, armor.get_rect(center=center))
+
+
+@lru_cache(maxsize=1)
+def _fire_armor_frames(atlas):
+    width, height = atlas.get_width() // 6, atlas.get_height() // 4
+    return tuple(atlas.subsurface((column * width, row * height, width, height))
+                 for row in range(4) for column in range(6))
 
 
 def _draw_aura(layer, center, radius, now, field):
@@ -130,15 +228,10 @@ def _draw_aura(layer, center, radius, now, field):
             Draw.polygon(layer, (*core, 250), ((x, y - 6), (x + 4, y), (x, y + 6), (x - 4, y)))
 
 
-@lru_cache(maxsize=128)
-def _countdown_text(font, tenths):
-    return font.render(f'{tenths / 10:.1f}s', True, (249, 251, 255))
-
-
-def _draw_field_badges(surface, center, radius, active, hits, font, obstacles):
-    w, h, gap = 58, 23, 3
+def _draw_field_badges(surface, center, radius, active, hits, font, obstacles, scale, queue_text):
+    w, h, gap = (round(value * scale) for value in (58, 23, 3))
     cx, cy = center
-    width = surface.get_size()[0]
+    width, height = surface.get_size()
     base_x = max(4, min(width - w - 4, cx - round(radius * .42) - w))
     stack_height = h + (len(active) - 1) * (h + gap)
     base_top = max(6, cy - radius - stack_height)
@@ -150,20 +243,34 @@ def _draw_field_badges(surface, center, radius, active, hits, font, obstacles):
         stack.left = base_x
         while (index := stack.collidelist(obstacles)) >= 0:
             stack.bottom = obstacles[index].top - gap
+        if stack.top < 6:
+            stack.top = base_top
+            while (index := stack.collidelist(obstacles)) >= 0:
+                stack.top = obstacles[index].bottom + gap
+            if stack.bottom > height - 6:
+                stack.top = base_top
     x = stack.x
-    y = (stack.top if stack.top >= 6 else base_top) + stack_height - h
+    y = stack.bottom - h
     for field, remaining in active.items():
         color = _FIELD_COLORS[field]
-        panel = panel_surface(w, h, color, (7, 16, 29), 6, 237)
-        surface.blit(panel, (x, y))
-        _draw_field_icon(surface, field, x + 11, y + h // 2, color)
-        text = _countdown_text(font, math.ceil(remaining / 100))
-        text_center = (x + 36, y + h // 2 - (2 if field == 'fire' else 0))
-        surface.blit(text, text.get_rect(center=text_center))
+        if isinstance(surface, RenderSurface):
+            panel = panel_surface(surface.length(w), surface.length(h), color,
+                                  (7, 16, 29), surface.length(6), 237)
+            surface.blit_pixels(panel, surface.point((x, y)))
+        else:
+            surface.blit(panel_surface(w, h, color, (7, 16, 29), 6, 237), (x, y))
+        _draw_field_icon(surface, field, x + round(11 * scale), y + h // 2, color)
+        text = f'{math.ceil(remaining / 100) / 10:.1f}s'
+        ink = (249, 251, 255)
+        text_box = pygame.Rect(x + round(19 * scale), y, round(34 * scale),
+                               h - (round(4 * scale) if field == 'fire' else 0))
+        if queue_text is None or not queue_text(text, font, ink, text_box, 'center'):
+            blit_label(surface, font, text, ink, text_box.center, round(FIELD_TIMER_SIZE * scale), face='number')
         if field == 'fire':
             for i in range(hits):
-                Draw.circle(surface, color, (x + 36 + (2 * i - hits + 1) * 3, y + h - 4), 2)
+                Draw.circle(surface, color, (text_box.centerx + (2 * i - hits + 1) * 3, y + h - 4), 2)
         y -= h + gap
+    return stack
 
 
 def _draw_field_icon(surface, field, x, y, color):
@@ -222,6 +329,19 @@ def draw_air_wave(surface, wave, now):
     width, height = surface.get_size()
     reach = math.hypot(max(x, width - x), max(y, height - y))
     radius = round(23 + reach * progress ** .86)
+    image = skill_image('purge-wave')
+    if image is not None:
+        if not isinstance(surface, RenderSurface):
+            surface = RenderSurface(surface, (width, height), (width, height), (0, 0))
+        center = surface.point((x, y))
+        outer = surface.length(radius + 14)
+        inner = max(0, round(outer * .62) - 4)
+        dest = pygame.Rect(center[0] - outer, center[1] - outer, 2 * outer, 2 * outer)
+        bounds = dest.clip(surface.surface.get_clip())
+        opacity = round(255 * (1 - progress) ** .62)
+        draw_region(surface, image, dest, bounds, opacity=opacity,
+                    clips=_wave_bands(bounds, center, round(outer * 1.035) + 3, inner))
+        return
     extent = radius + 26
     visible = pygame.Rect(x - extent, y - extent, extent * 2 + 1, extent * 2 + 1)
     visible = visible.clip((0, 0, width, height))

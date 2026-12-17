@@ -40,7 +40,7 @@ class DesktopHDAssetsTests(unittest.TestCase):
                         self.assertEqual(load.call_args, call(str(assets / expected / name)))
 
     def test_4k_pack_overrides_both_effects_and_missing_files_fall_back(self):
-        effects = ('effects/lightning_reactor.png', 'bosses/mecha_lizard/effects/mecha_emp_ring.png')
+        effects = ('effects/lightning_reactor.png', 'bosses/mecha_lizard/effects/mecha_guided_missile.png')
         clean = 'ui/coin.png'
         with TemporaryDirectory() as folder:
             assets = Path(folder)
@@ -63,29 +63,27 @@ class DesktopHDAssetsTests(unittest.TestCase):
             self.assertEqual(Path(asset_loader._image_path(directory, clean, 'images_lg')),
                              assets / 'images' / clean)
 
-    def test_legacy_effects_with_mattes_use_standard_art_until_replaced(self):
+    def test_legacy_effect_with_matte_uses_standard_art_until_replaced(self):
         bad = b'legacy redraw'
         good = b'corrected redraw'
-        names = ('effects/lightning_reactor.png', 'bosses/mecha_lizard/effects/mecha_emp_ring.png')
-        bad_digests = dict.fromkeys(names, sha256(bad).hexdigest())
+        name = 'effects/lightning_reactor.png'
+        bad_digests = {name: sha256(bad).hexdigest()}
         with TemporaryDirectory() as folder, patch.dict(asset_loader._LEGACY_4K_MATTE_DIGESTS, bad_digests):
             assets = Path(folder)
             directory = str(assets / 'images')
             self.addCleanup(asset_loader._image_path.cache_clear)
-            for name in names:
-                with self.subTest(name=name):
-                    for variant, content in (('images', good), ('images_lg', bad), ('images-hd', bad)):
-                        path = assets / variant / name
-                        path.parent.mkdir(parents=True, exist_ok=True)
-                        path.write_bytes(content)
-                    self.assertEqual(Path(asset_loader._image_path(directory, name, 'images_lg')),
-                                     assets / 'images' / name)
-                    self.assertEqual(Path(asset_loader._image_path(directory, name, 'images-hd')),
-                                     assets / 'images-hd' / name)
-                    (assets / 'images_lg' / name).write_bytes(good)
-                    asset_loader._image_path.cache_clear()
-                    self.assertEqual(Path(asset_loader._image_path(directory, name, 'images_lg')),
-                                     assets / 'images_lg' / name)
+            for variant, content in (('images', good), ('images_lg', bad), ('images-hd', bad)):
+                path = assets / variant / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            self.assertEqual(Path(asset_loader._image_path(directory, name, 'images_lg')),
+                             assets / 'images' / name)
+            self.assertEqual(Path(asset_loader._image_path(directory, name, 'images-hd')),
+                             assets / 'images-hd' / name)
+            (assets / 'images_lg' / name).write_bytes(good)
+            asset_loader._image_path.cache_clear()
+            self.assertEqual(Path(asset_loader._image_path(directory, name, 'images_lg')),
+                             assets / 'images_lg' / name)
 
     def test_local_pc_4k_pack_covers_game_art(self):
         standard = Path(asset_loader.ASSET_DIR)
@@ -98,8 +96,9 @@ class DesktopHDAssetsTests(unittest.TestCase):
             return {p.relative_to(root) for p in root.rglob('*')
                     if p.is_file() and p.suffix.lower() in images}
 
+        shared_art = {('ui', 'weapon_showcase'), ('effects', 'skills')}
         names = {path.with_suffix('') if path.parts[0] == 'backgrounds' else path
-                 for path in paths(standard) if path.parts[:2] != ('ui', 'weapon_showcase')}
+                 for path in paths(standard) if path.parts[:2] not in shared_art}
         self.assertTrue(names)
         selected = set()
         for name in sorted(names):
@@ -356,13 +355,14 @@ class DesktopHDAssetsTests(unittest.TestCase):
         pygame.init()
         self.addCleanup(pygame.quit)
         window = pygame.display.set_mode((2560, 1440))
-        target = RenderSurface(window, (960, 540), (2560, 1440), (0, 0), desktop_ui=True)
         font = config.make_font(18, bold=True)
-        with patch('game_core.visuals.make_font', wraps=config.make_font) as make_font, \
-                patch.object(target, 'blit_pixels', wraps=target.blit_pixels) as blit:
-            blit_label(target, font, '?', (240, 245, 255), (480, 270), 18, bold=True)
-        make_font.assert_called_once_with(48, bold=True)
-        self.assertEqual(blit.call_args.args[1].center, (1280, 720))
+        with patch('game_core.visuals.make_font', wraps=config.make_font) as make_font:
+            for desktop in (False, True):
+                target = RenderSurface(window, (960, 540), (2560, 1440), (0, 0), desktop_ui=desktop)
+                with patch.object(target, 'blit_pixels', wraps=target.blit_pixels) as blit:
+                    blit_label(target, font, '?', (240, 245, 255), (480, 270), 18, bold=True)
+                self.assertEqual(blit.call_args.args[1].center, (1280, 720))
+        make_font.assert_called_once_with(48, face='medium')
 
     def test_desktop_label_reuses_pixels_when_moved(self):
         from game_core.game import Game

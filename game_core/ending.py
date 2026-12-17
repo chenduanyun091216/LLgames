@@ -6,6 +6,7 @@ from .opening import ASSETS, Opening
 
 class Ending(Opening):
     assets = ASSETS.with_name('ending')
+    portrait_illustrations = True
     audio_name = 'ending.ogg'
     quiet_menu_music = False
     narration_volume = .79

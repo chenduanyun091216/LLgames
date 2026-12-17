@@ -11,7 +11,7 @@ os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 
 import pygame
 
-from game_core import config, menu_dialogs, menu_ui
+from game_core import animation, boss_hud, config, menu_dialogs, menu_ui
 from game_core.game import BACKGROUND_SCROLL_TICKS, Game, GameState
 from game_core.entities import Bullet, Enemy, GiftBox, SkillProjectile
 from game_core.entities import MagneticStorm, RadiationLaser, SpinningDarts
@@ -76,11 +76,15 @@ class MobileWebTests(unittest.TestCase):
             hitboxes = game.player.rect(), game.enemies[0].rect(), game.boss.rect()
 
             def click(rect):
+                arena = game.boss_arena_rect(pygame.Rect(config.VIEW_OFFSET, config.VIEW_SIZE))
+                scale = arena.w / config.SCREEN_WIDTH
+                x = arena.x + round(rect.centerx * scale)
+                y = arena.y + round(rect.centery * scale)
                 if desktop:
-                    event = pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=rect.center, button=1)
+                    event = pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=(x, y), button=1)
                 else:
                     event = pygame.event.Event(pygame.FINGERDOWN, finger_id=7,
-                                               x=rect.centerx / 480, y=rect.centery / 850)
+                                               x=x / 480, y=y / 850)
                 game.handle_events([event])
 
             sounds.set_music_volume_percent(80)
@@ -350,25 +354,50 @@ class MobileWebTests(unittest.TestCase):
                 game._update_lightnings(1055)
                 hit.assert_called_once_with('sniper', 3)
 
-    def test_infinite_continue_tap_revives_immediately_and_keeps_elapsed_time(self):
-        game = self.game
+    def test_infinite_continue_tap_displays_the_equipped_character_then_resumes(self):
+        game = Game(web=True, mobile_web=True)
         with patch.object(config, 'campaign_time_ms', 1000):
             game._begin_infinite_run()
-        with patch.object(config, 'campaign_time_ms', 66000):
+            self.assertTrue(game.try_switch_character('water'))
+        with patch.object(config, 'campaign_time_ms', 66000), \
+                patch.object(pygame.time, 'get_ticks', return_value=66000) as ticks:
             game.score = 320
-            game._player_defeated('测试')
+            game.player.x, game.player.y = position = (160, 515)
+            game._damage_player(66000, game.max_player_hp, '测试')
             self.assertEqual(game.score, 320)
             resume, _ = menu_dialogs.results_actions(infinite=True)
-            game.handle_events([pygame.event.Event(pygame.FINGERDOWN, finger_id=7,
-                                                   x=resume.centerx / 480, y=resume.centery / 850)])
+            tap = pygame.event.Event(pygame.FINGERDOWN, finger_id=7,
+                                     x=resume.centerx / 480, y=resume.centery / 850)
+            game.handle_events([tap])
+            self.assertEqual(game.state, GameState.INFINITE_REVIVING)
+            ticks.return_value = 66999
+            game.handle_events([tap])
+            game.update()
+            self.assertEqual(game.state, GameState.INFINITE_REVIVING)
+            with patch('game_core.entities.draw_sprite') as draw_pose, \
+                    patch.object(game, '_draw_text_fit', wraps=game._draw_text_fit) as draw_text:
+                game.draw()
+            self.assertEqual((game.player.x, game.player.y), position)
+            self.assertEqual(game.player.character, 'water')
+            draw_pose.assert_called_once()
+            self.assertIs(draw_pose.call_args.args[1], animation.frame('player_water_down', 3))
+            self.assertEqual(draw_pose.call_args.args[2], position)
+            self.assertIn('复活中', [call.args[0] for call in draw_text.call_args_list])
+            ticks.return_value = 67000
+            game.update()
             self.assertEqual(game.state, GameState.PLAYING)
-            self.assertEqual(game.score, 0)
+            self.assertEqual((game.score, game.revive_count), (0, 1))
             with patch.object(game, '_draw_text_fit', wraps=game._draw_text_fit) as draw_text:
                 game.draw()
             labels = {(call.args[0], call.args[1]) for call in draw_text.call_args_list}
             self.assertIn(('用时', game.font_tiny), labels)
             self.assertIn(('01:05', game.font_countdown), labels)
             self.assertEqual(game.font_countdown.size('11:11'), game.font_countdown.size('88:88'))
+            for elapsed, visible in ((0, True), (125, False), (250, True), (999, False), (1000, True)):
+                with patch.object(config, 'campaign_time_ms', 66000 + elapsed), \
+                        patch('game_core.entities.blit_lit_sprite') as draw_body:
+                    game.player.draw(config.SCR)
+                self.assertEqual(draw_body.called, visible, elapsed)
 
     def test_cancelled_touch_restores_automatic_continue_when_time_is_up(self):
         game = self.game
@@ -384,6 +413,9 @@ class MobileWebTests(unittest.TestCase):
             game.update()
             self.assertEqual(game.state, GameState.INFINITE_CONTINUE)
             game.check_exit_hold(lambda _: False)
+            game.update()
+            self.assertEqual(game.state, GameState.INFINITE_REVIVING)
+            ticks.return_value = 7000
             game.update()
         self.assertEqual(game.state, GameState.PLAYING)
 
@@ -611,7 +643,7 @@ class MobileWebTests(unittest.TestCase):
     def test_campaign_boss_health_and_final_victory_timeout(self):
         game = self.game
         game._start_game('easy')
-        for level, hp in ((7, 96), (8, 108), (9, 120), (10, 132), (11, 144), (12, 180)):
+        for level, hp in ((7, 100), (8, 110), (9, 120), (10, 130), (11, 140), (12, 180)):
             game.boss = None
             game._start_level(level)
             game._trigger_boss()
@@ -630,7 +662,7 @@ class MobileWebTests(unittest.TestCase):
         game._start_infinite_game()
         game.infinite_boss_index = 7
         game._trigger_infinite_boss()
-        self.assertEqual(game.boss.max_hp, config.INFINITE_BOSS_HP[7])
+        self.assertEqual(game.boss.max_hp, 270)
         game._kill_boss()
         self.assertEqual(game.state, GameState.PLAYING)
 
@@ -693,14 +725,14 @@ class MobileWebTests(unittest.TestCase):
         zong = game.boss
         zong.y = Enemy.ENTRY_DAMAGE_Y
         left, right = zong.hitboxes()
-        zong.hit_by('pistol', 1, source='bullet', hit_rect=left)
-        zong.hit_by('pistol', 1, source='skill', hit_rect=right)
-        self.assertEqual(zong.body_hp, [53, 53])
+        zong.hit_by('pistol', 1, source='skill', hit_rect=left)
+        zong.hit_by('pistol', 1, source='bullet', hit_rect=right)
+        self.assertEqual(zong.body_hp, [54, 54])
         game._start_infinite_game()
         game.infinite_boss_index = 6
         game._trigger_infinite_boss()
         self.assertFalse(game.boss.can_laser())
-        self.assertEqual(game.boss.max_hp, config.INFINITE_BOSS_HP[6])
+        self.assertEqual(game.boss.max_hp, 240)
 
     def test_player_can_reach_bottom_and_fire_without_clipping_the_shot(self):
         game = self.game
@@ -1068,19 +1100,16 @@ class MobileWebTests(unittest.TestCase):
                 self.assertEqual(game.infinite_boss_index, defeated)
                 stage = config.LEVEL_CONFIGS[defeated % cycle]
                 self.assertEqual(boss.bdef['key'], config.BOSS_DEFS[stage['boss_idx']]['key'])
-                chapter_hp = game._infinite_boss_hp()
+                chapter_hp = config.round_boss_hp(game._infinite_boss_hp())
+                self.assertEqual(boss.max_hp, chapter_hp)
                 if game.finale_whale:
-                    self.assertAlmostEqual(boss.max_hp, chapter_hp / 4)
                     self.assertAlmostEqual(sum(boss.trial_hp), chapter_hp * .75 * 1.15)
-                else:
-                    self.assertEqual(boss.max_hp, chapter_hp)
-                # The whale's existing trial bonus is additional to the chapter budget.
-                self.assertGreater(chapter_hp, previous_hp)
+                self.assertGreater(boss.max_hp, previous_hp)
                 self.assertLessEqual(boss.attack_interval, previous_interval)
                 self.assertGreaterEqual(boss.attack_interval, config.INFINITE_PROGRESSION['boss_attack_min_ms'])
                 if boss.bdef['key'] == 'boss_niu':
                     self.assertEqual(len(boss.shield_thresholds), 2 if defeated < 2 * cycle else 3)
-                previous_hp, previous_interval = chapter_hp, boss.attack_interval
+                previous_hp, previous_interval = boss.max_hp, boss.attack_interval
                 if isinstance(boss, OrochiBoss):
                     boss._start_death(config.game_ticks() - boss.DEATH_DURATION)
                 else:
@@ -1154,13 +1183,21 @@ class MobileWebTests(unittest.TestCase):
         self.assertEqual(game._bullet_cost('sniper'), 0)
         game._start_level(7)
         game._trigger_boss()
-        self.assertEqual(game.boss.max_hp, 138)
+        self.assertEqual(game.boss.max_hp, 140)
         game.reset()
         game.custom_values['boss_hp_mult'] *= 1.2
         game._start_custom_game()
         game._start_level(8)
         game._trigger_boss()
-        self.assertEqual(game.boss.max_hp, 188)
+        self.assertEqual(game.boss.max_hp, 190)
+        game.reset()
+        game.custom_values['boss_hp_mult'] = 3.19
+        game._start_custom_game()
+        game._start_level(8)
+        game._trigger_boss()
+        self.assertEqual(game._campaign_boss_hp(), 498)
+        self.assertEqual(game.boss.hp, 500)
+        self.assertIs(type(game.boss.max_hp), int)
 
     def test_three_lives_then_paid_revive(self):
         game = self.game
@@ -1192,15 +1229,17 @@ class MobileWebTests(unittest.TestCase):
                     if infinite:
                         self.assertEqual(game.state, GameState.INFINITE_CONTINUE)
                         game._continue_infinite()
+                        self.assertEqual(game.state, GameState.INFINITE_REVIVING)
                     else:
                         self.assertEqual(game.state, GameState.INFINITE_COUNTDOWN)
-                        with patch.object(pygame.time, 'get_ticks', return_value=game.infinite_countdown_end):
-                            game.update()
+                    with patch.object(pygame.time, 'get_ticks', return_value=game.infinite_countdown_end):
+                        game.update()
                 self.assertEqual(game.state, GameState.PLAYING)
                 self.assertEqual((game.player.x, game.player.y),
                                  (config.SCREEN_WIDTH // 2, config.GAME_AREA_BOTTOM - 14))
-                self.assertTrue(game._player_is_invincible(11499))
-                self.assertFalse(game._player_is_invincible(11500))
+                protection_end = 11000 if infinite else 11500
+                self.assertTrue(game._player_is_invincible(protection_end - 1))
+                self.assertFalse(game._player_is_invincible(protection_end))
 
     def test_paid_revive_limits_by_difficulty(self):
         game = self.game
@@ -1313,19 +1352,65 @@ class MobileWebTests(unittest.TestCase):
         game._player_defeated('测试')
         self.assertEqual(game.state, GameState.INFINITE_CONTINUE)
 
-    def test_terminal_rage_movement_speed_and_expiry(self):
+    def test_campaign_player_health_touch_does_not_trigger_rage(self):
         game = self.game
+        game.web = True
         game._start_game('hard')
+        game.level_title_until = 0
+        health = game._hud_controls()[1]
+        game.handle_events([pygame.event.Event(pygame.FINGERDOWN, finger_id=7,
+                                              x=health.centerx / 480, y=health.centery / 850)])
+        self.assertEqual(game.player.rage_until, 0)
+        self.assertEqual(game.rage_banner_until, 0)
+
+    def test_infinite_rage_needs_a_tap_and_cannot_refresh_during_cooldown(self):
+        game = self.game
+        game.web = True
         player = game.player
-        for infinite in (False, True):
-            with self.subTest(infinite=infinite):
-                game.infinite_mode = infinite
-                player.rage_until = 0
-                normal_speed = game._player_speed(player, 1000)
-                with patch('game_core.config.game_ticks', return_value=1000):
-                    game._activate_rage()
-                self.assertAlmostEqual(game._player_speed(player, 20999), normal_speed * 1.25)
-                self.assertAlmostEqual(game._player_speed(player, 21000), normal_speed)
+        with patch.object(config, 'game_ticks', return_value=1000) as clock:
+            game._start_infinite_game()
+            game.level_title_until = 0
+            normal_speed = game._player_speed(player, clock.return_value)
+            _, health, next_chapter = game._hud_controls()
+            tap = [pygame.event.Event(kind, finger_id=7, x=health.centerx / 480, y=health.centery / 850)
+                   for kind in (pygame.FINGERDOWN, pygame.FINGERUP)]
+
+            clock.return_value = 61000
+            game.update()
+            self.assertEqual(player.rage_until, 0)
+            game.handle_events(tap)
+            self.assertEqual(player.rage_until, 81000)
+
+            clock.return_value = 80000
+            game.handle_events(tap)
+            self.assertEqual(player.rage_until, 81000)
+            self.assertAlmostEqual(game._player_speed(player, 80999), normal_speed * 1.25)
+            self.assertAlmostEqual(game._player_speed(player, 81000), normal_speed)
+
+            clock.return_value = 81000
+            game.handle_events(tap)
+            game._handle_hud_click(next_chapter.center)
+            self.assertEqual(game.chapter, 2)
+            game.level_title_until = 0
+            self.assertEqual(player.rage_until, 81000)
+
+            clock.return_value = 120999
+            game.handle_events(tap)
+            self.assertEqual(player.rage_until, 81000)
+            clock.return_value = 121000
+            game.update()
+            self.assertEqual(player.rage_until, 81000)
+
+            shortcut = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_p, mod=pygame.KMOD_CTRL)
+            game.state = GameState.PAUSED
+            game.handle_events([shortcut])
+            self.assertEqual(player.rage_until, 81000)
+            game.state = GameState.PLAYING
+            game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_p,
+                                                   mod=pygame.KMOD_CTRL, repeat=True)])
+            self.assertEqual(player.rage_until, 81000)
+            game.handle_events(tap)
+            self.assertEqual(player.rage_until, 141000)
 
     def test_web_speed_and_pause_exit(self):
         game = self.game
@@ -1559,7 +1644,7 @@ class MobileWebTests(unittest.TestCase):
                 target = RenderSurface(pygame.Surface(pixels), logical, pixels, (0, 0))
                 game._ui_labels = []
                 with patch.object(config, 'SCR', target), patch.object(
-                    game, '_desktop_font', wraps=game._desktop_font
+                    game, '_pixel_font', wraps=game._pixel_font
                 ) as font:
                     game._draw_hud()
                 font.assert_any_call(target.length(16), 'regular')
@@ -2314,16 +2399,17 @@ class MobileWebTests(unittest.TestCase):
         with patch('game_core.config.game_ticks', return_value=0):
             storm = MagneticStorm(*center)
             shield = SpinningDarts(owner)
-            for effect in (storm, shield):
+            for effect, max_width in ((storm, 225), (shield, 410)):
                 surface = pygame.Surface(config.SCR.get_size(), pygame.SRCALPHA)
                 effect.draw(surface)
                 bounds = surface.get_bounding_rect()
                 self.assertGreater(bounds.width, 0)
-                self.assertLessEqual(bounds.width, 365)
+                self.assertLessEqual(bounds.width, max_width)
                 self.assertLessEqual(bounds.height, config.GAME_AREA_BOTTOM)
-        self.assertTrue(storm.contains_point(center[0] + 124, center[1]))
-        self.assertFalse(storm.contains_point(center[0] + 125, center[1]))
+        self.assertTrue(storm.contains_point(center[0] + 104, center[1]))
+        self.assertFalse(storm.contains_point(center[0] + 105, center[1]))
         first_disc, _ = next(shield.dart_positions(0))
+        self.assertEqual(first_disc, (center[0] + 170, center[1]))
         self.assertTrue(shield.hits(pygame.Rect(*first_disc, 1, 1), 0))
         self.assertFalse(shield.hits(pygame.Rect(first_disc[0] + 28, first_disc[1], 1, 1), 0))
 
@@ -2420,9 +2506,9 @@ class MobileWebTests(unittest.TestCase):
                             game._start_level(index + 1)
                             game._trigger_boss()
                         boss = game.boss
-                        entrance_ms = math.ceil(math.ceil((60 - boss.y) / 1.5) * 1000 / config.FPS)
+                        entrance_ms = math.ceil(math.ceil((boss.ENTRY_TOP - boss.y) / 1.5) * 1000 / config.FPS)
                         now = 1000 + entrance_ms
-                        boss.y = 59
+                        boss.y = boss.ENTRY_TOP - 1
                         with patch('game_core.config.game_ticks', return_value=now), \
                                 patch.object(boss, 'should_attack', return_value=False):
                             game._update_boss_fight(now)
@@ -2617,6 +2703,8 @@ class MobileWebTests(unittest.TestCase):
         self.assertFalse(attack.hit(boss, arm, 1400))
 
     def test_crab_bubbles_launch_from_boss_and_pop_independently(self):
+        from game_core.bosses import skills
+
         game = self.game
         game._start_game('medium')
         game._start_level(2)
@@ -2634,6 +2722,16 @@ class MobileWebTests(unittest.TestCase):
         self.assertEqual(len(game.enemies), 1)
         self.assertAlmostEqual(game.enemies[0].x, x)
         self.assertFalse(game._hit_crab_bubble(pygame.Rect(round(x), round(y), 1, 1), 1400))
+        # The burst stays at the shot's point of impact as the other bubble travels on.
+        burst = pygame.Surface((1, 1), pygame.SRCALPHA)
+        images = {skills.CRAB_BURST_IMAGE: burst}
+        with patch.object(skills, 'image_asset', side_effect=images.get), \
+                patch.object(skills, '_blit_art') as blit:
+            signature.draw(config.SCR, game.boss, 1460)
+            blit.assert_called_once_with(config.SCR, burst, (x - 50, y - 50), (100, 100))
+            blit.reset_mock()
+            signature.draw(config.SCR, game.boss, 1580)
+            blit.assert_not_called()
         game._update_boss_signature(1860)
         self.assertEqual(len(game.enemies), 2)
         game._update_boss_signature(1861)
@@ -2978,9 +3076,85 @@ class MobileWebTests(unittest.TestCase):
                 hp = f'{int(game.boss.hp)} / {int(game.boss.max_hp)}'
                 name_rect, hp_rect = (pygame.Rect(next(label[4:8] for label in labels if label[0] == text))
                                       for text in (name, hp))
-                self.assertTrue(pygame.Rect(0, 0, config.SCREEN_WIDTH, 48).contains(name_rect))
-                self.assertTrue(pygame.Rect(0, 0, config.SCREEN_WIDTH, 48).contains(hp_rect))
-                self.assertLessEqual(name_rect.bottom, hp_rect.top)
+                viewport = config.SCR.get_rect()
+                for rect in (name_rect, hp_rect):
+                    self.assertTrue(viewport.contains(rect))
+                self.assertEqual(name_rect.centery, hp_rect.centery)
+                self.assertLessEqual(name_rect.right, hp_rect.left)
+
+                foreground = pygame.Surface(config.SCR.get_size(), pygame.SRCALPHA)
+                with patch.object(config, 'SCR', foreground), patch.object(game, '_ui_labels', []):
+                    game._draw_boss_hud()
+                panel = foreground.get_bounding_rect()
+                self.assertEqual(panel.centerx, config.SCREEN_WIDTH // 2)
+                self.assertEqual(panel.w, boss_hud.WIDTH)
+                self.assertEqual(panel.h, boss_hud.ROW_HEIGHT)
+                self.assertTrue(panel.contains(name_rect.union(hp_rect)))
+                bar_y = name_rect.centery
+                bar_mid = (name_rect.right + hp_rect.left) // 2
+                full = foreground.get_at((bar_mid, bar_y))
+                self.assertGreater(full.g, 150)
+
+                game.boss.hp = game.boss.max_hp / 4
+                foreground.fill((0, 0, 0, 0))
+                labels = []
+                with patch.object(config, 'SCR', foreground), patch.object(game, '_ui_labels', labels):
+                    game._draw_boss_hud()
+                self.assertLess(foreground.get_at((bar_mid, bar_y)).g, full.g)
+                self.assertIn(f'{math.ceil(game.boss.hp)} / {game.boss.max_hp}', [label[0] for label in labels])
+
+                # Older room snapshots can still carry fractional starting health.
+                with patch.multiple(game.boss, hp=0.5, max_hp=137.5):
+                    labels = []
+                    game.draw(labels)
+                    self.assertIn('1 / 138', [label[0] for label in labels])
+
+    def test_boss_hud_is_centered_above_the_battlefield_during_entry(self):
+        game = self.game
+        for size in ((844, 390), (390, 844)):
+            with self.subTest(size=size):
+                config.update_mobile_view(size)
+                game._start_game('medium', start_level=2)
+                game.level_title_until = 0
+                view = config.SCR.get_rect()
+                arena = game.boss_arena_rect(view)
+                game._trigger_boss()
+                self.assertEqual(game.boss_arena_rect(view), arena)
+                body = pygame.Rect(0, 0, config.SCREEN_WIDTH // 2, 72)
+                body.centerx = config.SCREEN_WIDTH // 2
+                ink = (173, 69, 133)
+                labels = []
+                with patch.object(game.boss, 'draw', side_effect=lambda surface, **_: Draw.rect(surface, ink, body)):
+                    game.draw(labels)
+                name = next(pygame.Rect(row[4:8]) for row in labels if row[0] == game.boss.name)
+                health = f'{game.boss.hp:g} / {game.boss.max_hp:g}'
+                hp = next(pygame.Rect(row[4:8]) for row in labels if row[0] == health)
+                header = name.union(hp)
+                self.assertLessEqual(abs(header.centerx - config.SCREEN_WIDTH // 2), 1)
+                self.assertLess(header.bottom, boss_hud.HEIGHT)
+                visible_body = [y for y in range(140)
+                                if config.SCR.get_at((body.centerx, y))[:3] == ink]
+                self.assertTrue(visible_body)
+                self.assertEqual(min(visible_body), arena.top)
+
+    def test_boss_battlefield_taps_follow_the_projected_controls(self):
+        game = self.game
+        game.web = True
+        game._start_game('hard', start_level=2)
+        game.level_title_until = 0
+        arena = game.boss_arena_rect(config.SCR.get_rect())
+        scale = arena.w / config.SCREEN_WIDTH
+        buttons = {action: center for action, center, *_ in game.mobile_controls._buttons(game)}
+        x, y = buttons['shop']
+        for state in (GameState.PLAYING, GameState.BOSS_FIGHT):
+            if state == GameState.BOSS_FIGHT:
+                game._trigger_boss()
+            self.assertEqual(game.state, state)
+            game.handle_events([pygame.event.Event(pygame.FINGERDOWN, finger_id=3,
+                                                   x=(arena.x + x * scale) / 480,
+                                                   y=(arena.y + y * scale) / 850)])
+            self.assertEqual(game.state, GameState.SHOP)
+            game._close_shop()
 
     def test_hd_controls_match_native_at_one_to_one_scale(self):
         from game_core.render import RenderSurface

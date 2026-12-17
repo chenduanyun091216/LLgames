@@ -15,7 +15,22 @@ from game_core.modes.run_gun.menu import draw_picker, picker_layout
 from game_core.modes.run_gun.room import RunGunRoom
 from game_core.modes.run_gun.stage import STAGES
 from game_core.modes.run_gun.view import SideView
-from pc.tests.test_run_gun_vehicle_sorties import pilot
+from game_core.modes.run_gun.sorties import SortieInput
+
+
+def rescue_inputs(scene):
+    """Follow the indicated target using steering and the action shown in the HUD."""
+    if scene.arrival:
+        return SortieInput()
+    if scene.stage == 0:
+        return SortieInput(dx=1, shoot='shoot' in scene.actions)
+    if scene.stage == 9:
+        return SortieInput(dx=-int(scene.x > 282), shoot=True)
+    x, y = scene.target
+    def steer(distance):
+        return (distance > 3) - (distance < -3)
+    return SortieInput(dx=steer(x - scene.x), dy=steer(y - scene.y),
+                       use='use' in scene.actions and scene.near_target())
 
 
 class HandoverTests(unittest.TestCase):
@@ -41,7 +56,8 @@ class HandoverTests(unittest.TestCase):
             lead = room.actors[0]
             sortie = lead.mission.sortie
             lead.x = sortie.station.x
-            frame(finger(pygame.FINGERDOWN, 1, 'stick', 1), finger(pygame.FINGERDOWN, 2, 'use'))
+            frame(finger(pygame.FINGERDOWN, 1, 'stick'), finger(pygame.FINGERMOTION, 1, 'stick', 1),
+                  finger(pygame.FINGERDOWN, 2, 'use'))
             room.step()
             self.assertIsNotNone(sortie.episode)
             frame()
@@ -75,7 +91,7 @@ class HandoverTests(unittest.TestCase):
             screen = pygame.Surface((width, height))
             with self.subTest(size=screen.get_size()), patch.multiple(config, SCR=screen, SCREEN_WIDTH=width,
                     SCREEN_HEIGHT=height, VIEW_OFFSET=(0, 0), VIEW_SCALE=1), \
-                    patch.object(pygame.display, 'get_surface', return_value=screen), \
+                    patch.object(pygame.display, 'get_window_size', return_value=screen.get_size()), \
                     patch('game_core.modes.run_gun.game.draw_scene'):
                 game = RunGun(touch=True)
                 game.player.owned_characters.append('water')
@@ -90,7 +106,7 @@ class HandoverTests(unittest.TestCase):
                 self.assertEqual(game.stage, len(STAGES) - 1)
                 self.assertEqual((game.player.character, game.player.current_weapon), (None, 'pistol'))
                 self.assertEqual((game.player.owned_characters, game.player.owned_weapons), ([], ['pistol']))
-                self.assertTrue({'hero', 'weapon'}.isdisjoint(game.buttons(height > width)))
+                self.assertTrue({'hero', 'weapon'}.isdisjoint(game.buttons()))
 
     def test_picker_navigation_follows_the_card_grid_and_p_switches_practice(self):
         for width, height in ((960, 540), (480, 1039)):
@@ -210,12 +226,12 @@ class HandoverTests(unittest.TestCase):
         room.step()
         self.assertIsNotNone(sortie.episode)
         self.assertEqual(sortie.episode.operator, 'water')
-        for tick in range(6500):
-            keys = pilot(sortie.episode)
-            room.mode_input(1, dict(type='mode_input', x=keys['dx'], y=keys['dy'], held=0))
-            held = SHOOT * keys['shoot'] + USE * keys['use']
+        for tick in range(600):
+            pad = rescue_inputs(sortie.episode)
+            room.mode_input(1, dict(type='mode_input', x=pad.dx, y=pad.dy, held=0))
+            held = SHOOT * pad.shoot + USE * pad.use
             room.mode_input(2, dict(type='mode_input', x=0, y=0, held=held))
-            if tick == 1500:
+            if tick == 65:
                 wire = json.loads(json.dumps(room.snapshot()))['world']['sortie']
                 room.remove_player(2)
                 room.step()

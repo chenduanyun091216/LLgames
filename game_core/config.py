@@ -189,7 +189,7 @@ CHARACTER_FIELDS = {
     'water': {'name': '迅猛结界', 'chance': 0.25, 'duration_ms': (5000, 6000, 7000),
               'detail': '全队移速 +15%，攻速 +25%', 'move_speed': 1.15, 'fire_speed_bonus': 0.25},
     'fire': {'name': '火甲结界', 'chance': 0.50, 'duration_ms': (8000, 8000, 8000),
-             'detail': '每人抵挡 3/4/5 次伤害', 'hits': (3, 4, 5)},
+             'detail': '每人抵挡 2/3/4 次伤害', 'hits': (2, 3, 4)},
     'radiation': {'name': '强化结界', 'chance': 0.25, 'duration_ms': (8000, 8000, 8000),
                   'detail': '全队伤害 +50/65/80%，到期清除飞行敌弹',
                   'damage': (1.50, 1.65, 1.80), 'wave_ms': 500},
@@ -433,6 +433,19 @@ def coop_enemy_hp_multiplier(player_count):
     return 1 + (player_count - 1) * 0.5
 
 
+def round_boss_hp(amount):
+    hp = max(1, math.floor(amount + .5))
+    if hp < 50:
+        return hp
+    if hp >= 500:
+        step = 100 if hp >= 1000 else 50
+        rounded = (hp + step // 2) // step * step
+        # Large steps can otherwise absorb an entire endless chapter's increase.
+        if abs(hp - rounded) < 10:
+            return rounded
+    return (hp + 5) // 10 * 10
+
+
 def wave_enemy_hp(definition):
     if 'campaign_hp' in definition:
         return definition['campaign_hp']
@@ -513,7 +526,7 @@ OCEAN_WAVE_SKILLS = {
     'seahorse':     _ocean_skill(2, 'straight', 950, 6.3, (113, 229, 255), shape='arrow',
                                 size=(1.36, 1.42), burst=(3, 145)),
     'crab':         _ocean_skill(2, 'straight', 850, 4.8, (255, 163, 104), shape='blade',
-                                forward_only=True, burst=(2, 145), retarget=True),
+                                forward_only=True, size=(1.16, 1.18), burst=(2, 145), retarget=True),
     'goldfish':     _ocean_skill(2, 'straight', 950, 8.6, (114, 230, 255), shape='bubble',
                                 forward_only=True, effect='bubble'),
     'lobster':      _ocean_skill(3, 'straight', 1175, 4.5, (255, 107, 86), shape='blade',
@@ -523,18 +536,20 @@ OCEAN_WAVE_SKILLS = {
                                 reach=400, size=(2.45, .69)),
     'octopus_pink': _ocean_skill(3, 'ink', 975, 5.7, (235, 158, 236), shape='ink', reach=370,
                                 size=(1.46, 1.4), effect='pink_ink'),
-    'scallop':      _ocean_skill(4, 'pearl', 1000, 4.9, (255, 224, 180), shape='pearl', effect='shatter'),
+    'scallop':      _ocean_skill(4, 'pearl', 1000, 4.9, (255, 224, 180), shape='pearl',
+                                size=(1.18, 1.18), effect='shatter'),
     'flounder':     _ocean_skill(4, 'straight', 1100, 4.75, (232, 203, 143), shape='blade',
-                                forward_only=True, angles=(-22, 22), reach=380),
+                                forward_only=True, angles=(-22, 22), reach=380, size=(1.17, 1.22)),
     'crab_red':     _ocean_skill(4, 'punch', 950, 5.65, (255, 129, 103), shape='blade',
-                                forward_only=True, reach=350, burst=(2, 145), retarget=True),
+                                forward_only=True, reach=350, size=(1.16, 1.18), burst=(2, 145), retarget=True),
     'nudibranch':   _ocean_skill(4, 'straight', 1100, 3.8, (215, 244, 143), shape='ink', reach=375,
                                 size=(1.18, 1.15), effect='slime'),
     'mantis_shrimp': _ocean_skill(5, 'punch', 1000, 5.8, (152, 255, 198), shape='fist',
-                                reach=370, burst=(2, 190), retarget=True),
+                                reach=370, size=(1.16, 1.18), burst=(2, 190), retarget=True),
     'starfish':     _ocean_skill(5, 'straight', 950, 3.6, (255, 174, 123), shape='star',
                                 forward_only=True, angles=(-32, 0, 32), size=(1.2, 1.2)),
-    'sea_cucumber': _ocean_skill(5, 'ember', 900, 4.2, (255, 161, 98), shape='ember', forward_only=True),
+    'sea_cucumber': _ocean_skill(5, 'ember', 900, 4.2, (255, 161, 98), shape='ember',
+                                forward_only=True, size=(1.24, 1.2)),
     'cuttlefish':   _ocean_skill(5, 'ink', 1000, 6.1, (165, 178, 255), shape='ink', reach=390,
                                 size=(1.58, 1.46), effect='blind'),
 }
@@ -545,9 +560,9 @@ CAMPAIGN_SPECIAL_ENEMY_ATTACKS = {
     **OCEAN_WAVE_SKILLS,
     'puffer': {'level': 3, 'opening_ms': 2400, 'warning_ms': 850, 'angles': (-42, -21, 0, 21, 42),
                'speed': 3.7, 'forward_only': True, 'shape': 'spine', 'color': (255, 180, 99),
-               'effect': 'chain'},
+               'size': (1.21, 1.16), 'effect': 'chain'},
     'anglerfish': {'level': 4, 'opening_ms': 2300, 'warning_ms': 900, 'angles': (0,),
-                   'speed': 6.1, 'shape': 'lure', 'color': (123, 241, 194), 'size': (1.32, 1.3), 'homing_ms': 400},
+                   'speed': 6.1, 'shape': 'lure', 'color': (123, 241, 194), 'size': (1.55, 1.38), 'homing_ms': 400},
 }
 
 ELITE_MINION_SKILLS = {
@@ -561,19 +576,19 @@ TEMPLE_MINION_SKILLS = {
     'ancient_nautilus': _ocean_skill(0, 'straight', 920, 12, (82, 232, 216), shape='shell',
                                       forward_only=True, action='dive'),
     'ancient_trilobite': _ocean_skill(0, 'straight', 670, 4.55, (249, 192, 114), shape='armor_shard',
-                                       forward_only=True, angles=(-28, 0, 28)),
+                                       forward_only=True, angles=(-28, 0, 28), size=(1.15, 1.14)),
     'ancient_ray': _ocean_skill(0, 'straight', 790, 5.35, (100, 230, 237), shape='rune_blade',
                                  burst=(3, 145), forward_only=True),
     'ancient_turtle': _ocean_skill(0, 'grow', 680, 0, (115, 240, 179), shape='bone_ring', action='guard'),
     'ancient_seahorse': _ocean_skill(0, 'straight', 860, 4.95, (254, 219, 109), shape='trident',
-                                      burst=(3, 160), retarget=True),
+                                      size=(1.17, 1.1), burst=(3, 160), retarget=True),
     'ancient_scallop': _ocean_skill(0, 'pearl', 790, 5.8, (255, 232, 171), shape='pearl',
                                      size=(1.35, 1.35), homing_ms=500),
 }
 
 TRENCH_MINION_SKILLS = {
     'trench_urchin': _ocean_skill(0, 'straight', 820, 4.3, (219, 183, 255), shape='spine',
-                                   angles=(-64, -43, -21, 0, 21, 43, 64), forward_only=True),
+                                   angles=(-64, -43, -21, 0, 21, 43, 64), forward_only=True, size=(1.21, 1.16)),
     'trench_ammonite': _ocean_skill(0, 'wave', 800, 4.0, (255, 177, 106), shape='shell',
                                      size=(1.27, 1.27)),
     'trench_jelly': _ocean_skill(0, 'grow', 820, 3.3, (189, 191, 255), shape='bone_ring',
@@ -581,12 +596,12 @@ TRENCH_MINION_SKILLS = {
     'trench_anomalocaris': _ocean_skill(0, 'sweep', 775, 5.0, (255, 151, 116), shape='rune_blade',
                                          angles=(-24, 24), forward_only=True),
     'trench_tubeworm': _ocean_skill(0, 'straight', 660, 11.7, (141, 239, 252), shape='tube_copy',
-                                     forward_only=True),
+                                     forward_only=True, size=(1.18, 1.08)),
     'trench_comb': _ocean_skill(0, 'straight', 740, 0, (162, 247, 235), shape='bone_ring', action='divide'),
     'trench_clam': _ocean_skill(0, 'straight', 870, 4.25, (255, 220, 171), shape='shell_half',
                                  forward_only=True, angles=(-33, 33), burst=(2, 230)),
     'trench_brittle': _ocean_skill(0, 'wave', 740, 4.25, (238, 203, 154), shape='bone_needle',
-                                    forward_only=True, angles=(-39, -13, 13, 39)),
+                                    forward_only=True, angles=(-39, -13, 13, 39), size=(1.24, 1.12)),
     'trench_dragon': _ocean_skill(0, 'straight', 875, 6.25, (118, 254, 218), shape='rune_blade',
                                    angles=(-18, 18), size=(1.24, 1.52)),
 }
@@ -608,6 +623,7 @@ CAMPAIGN_BOSS_HP = ((16, 24, 32), (26, 38, 50), (38, 54, 72), (52, 72, 96),
                     (120, 174, 232), (132, 190, 252), (144, 206, 274), (180, 260, 340))
 WHALE_MINIONS = {
     'damage_ratio': (1.0, .75, .50),
+    'infinite_damage_ratio': 1.25,
     'spawn_ms': (2100, 1800, 1550),
     'batch_steps_ms': (1800, 11000, 26000),
     'alive_cap': (6, 8, 11),
@@ -638,13 +654,16 @@ CAMPAIGN_WEAPON_PRICES = {'pistol': (0, 0, 0), 'rifle': (8, 10, 12),
 CAMPAIGN_CHARACTER_PRICES = {'ice': (22, 26, 30), 'fire': (26, 30, 34),
                              'water': (28, 32, 36), 'radiation': (30, 34, 38)}
 # 所有模式共用裸装武器伤害，散弹为每颗伤害。射击间隔为 ceil(WEAPON_DEFS.fire_rate / 0.70)。
-CAMPAIGN_BULLET_DAMAGE = {'pistol': 1.0, 'rifle': 1.5, 'shotgun': 1.0, 'sniper': 3.25}
+CAMPAIGN_BULLET_DAMAGE = {'pistol': 1.0, 'rifle': 1.5, 'shotgun': 1.0, 'sniper': 3.0}
 SKILL_DAMAGE = {'grenade': 3.5, 'grenade_boss': 3.0, 'fireball': 1.75, 'fire_rocket': 1.5,
                 'ice_ball': 1.25, 'lightning': 2.5, 'magnetic_storm': 3.5, 'infinite_storm': 2.5}
 CAMPAIGN_CAST_DAMAGE_CAP = {'fireball': 4.5, 'ice_ball': 2.5}
 DAMAGE_UPGRADE_COST = 200
 DAMAGE_UPGRADE_PERCENT = 10
 WEAPON_UPGRADE_LIMIT = 3
+PISTOL_SPEED_BONUS = 0.20
+PISTOL_DAMAGE_BONUS = 0.20
+PISTOL_DUAL_SHOT_DAMAGE_MULT = 0.70
 RIFLE_DAMAGE_PER_LEVEL = 0.10
 RIFLE_SPEED_PER_LEVEL = 0.10
 RIFLE_RED_CHANCES = (0.08, 0.11, 0.14)
@@ -657,9 +676,15 @@ SNIPER_MISSILE_INTERVAL = 4
 SNIPER_HASTE_CHANCES = (0.22, 0.28, 0.34)
 SNIPER_HASTE_MS = 3000
 SNIPER_HASTE_BONUS = 0.20
-SNIPER_MISSILE_DAMAGE = (4.0, 4.8, 5.55)
+SNIPER_MISSILE_DAMAGE = (2.0, 2.4, 2.775)
 SNIPER_MISSILE_RADIUS = 64
-SNIPER_RETURN_DAMAGE_MULT = 0.05
+SNIPER_RETURN_DAMAGE_MULT = 0.25
+PISTOL_TEAM_UPGRADE_DESCRIPTIONS = (
+    '继承队伍其他武器的最高强化等级',
+    f'Lv.1 攻速 +{PISTOL_SPEED_BONUS:.0%}',
+    f'Lv.2 伤害 +{PISTOL_DAMAGE_BONUS:.0%}',
+    f'Lv.3 双发，每发为 Lv.2 伤害的 {PISTOL_DUAL_SHOT_DAMAGE_MULT:.0%}',
+)
 WEAPON_UPGRADE_DESCRIPTIONS = {
     'pistol': ('手枪不可强化',),
     'rifle': (
@@ -679,7 +704,7 @@ WEAPON_UPGRADE_DESCRIPTIONS = {
     ),
 }
 
-# 无限模式首轮首领参数，按关卡顺序排列。巨鲸的数值为腹内强化前的总血量基准。
+# 无限模式首轮首领参数，按关卡顺序排列。巨鲸的数值为外场本体的最大生命。
 INFINITE_BOSS_HP = (40, 58, 90, 122, 156, 204, 237, 268, 358, 408, 455, 489)
 INFINITE_BOSS_ATTACK_MS = (4200, 3975, 3775, 3600, 3510, 3460, 3400, 3340, 3275, 3200, 3040, 2700)
 # 补偿首领体型、可持续命中的时间与回轮招式的差异。

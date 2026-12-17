@@ -2,20 +2,24 @@
 from functools import lru_cache
 import math
 import sys
+from typing import NamedTuple
 
 import pygame
 
-from ... import config, keycaps
+from ... import bitmap_ui, config, keycaps
 from ...arcade import font_at
+from ...asset_loader import scale_surface_cached
 from ...controls import key_name
-from ...render import Draw
+from ...render import trim_transparent
 from . import FISHER_NAME
-from .controls import INTERACT, sortie_actions
+from .controls import INTERACT, sortie_actions, web_stick_area
 from .encounter import BOSSES
-from .mission import CORE_DAMAGE, SIGNAL_STAGES, SIGNAL_TICKS, VALVE_STAGES, VALVE_TICKS, WINCH_TICKS
+from .mission import (CORE_DAMAGE, REVIVE_REACH, SIGNAL_REACH, SIGNAL_STAGES, SIGNAL_TICKS, SUPPLY_REACH,
+                      VALVE_REACH, VALVE_STAGES, VALVE_TICKS, WINCH_REACH, WINCH_TICKS)
 from .skills import skills_for
-from .stage import CARGO_X, SECTORS
+from .stage import CARGO_FLOOR, CARGO_X, SECTORS
 from .supplies import CREW_SUPPLIES
+from .touch_icons import action_icon, draw_pad, draw_web_buttons
 
 
 PANEL = (10, 26, 39)
@@ -41,18 +45,21 @@ def text(surface, value, x, y, size=16, color=TEXT, bold=False, *, center=False,
 
 
 def panel(surface, rect, edge=RIM):
-    Draw.rect(surface, PANEL, rect, border_radius=8)
-    Draw.rect(surface, edge, rect, width=1, border_radius=8)
+    bitmap_ui.plate(surface, rect, PANEL, edge=edge, radius=8)
 
 
 def bar(surface, rect, fraction, color):
-    Draw.rect(surface, (39, 56, 66), rect, border_radius=2)
+    bitmap_ui.stamp(surface, 'meter', rect, (39,56,66))
     if fraction > 0:
-        Draw.rect(surface, color, (*rect[:2], rect[2] * min(1, fraction), rect[3]), border_radius=2)
+        bitmap_ui.stamp(surface, 'meter', (*rect[:2], rect[2]*min(1,fraction), rect[3]), color)
 
 
 def skill_slots(character):
     return [(f'skill{i}', skill.name, skill.skill_type) for i, skill in enumerate(skills_for(character), 1)]
+
+
+def skill_remaining(actor, kind):
+    return max(0, math.ceil((actor.cast_ready.get(kind, 0) - actor.tick) / 60))
 
 
 def combat_status(actor):
@@ -79,9 +86,64 @@ def draw_combat_status(actor, surface, x, y, size, *, bold=False):
         surface.blit_pixels(number, number.get_rect(midleft=(rect.right + surface.length(3), rect.centery)))
 
 
-def objective(actor):
+class InteractionHint(NamedTuple):
+    label: str
+    detail: str
+    hold: bool = False
+
+
+def nearby_interaction(actor, teammates=()):
+    mission = actor.mission
+    if mission.sortie.episode is not None or not getattr(actor, 'view_alive', actor.state == 'playing'):
+        return None
+    for mate in teammates:
+        if not mate['alive'] and math.hypot(mate['x'] - actor.x, mate['y'] - actor.y) < REVIVE_REACH:
+            return InteractionHint('救援', f"扶起 P{mate['slot']}", True)
+    sortie = mission.sortie
+    if sortie.finished_at is None and abs(actor.x - sortie.station.x) <= sortie.BOARD_REACH:
+        return InteractionHint('进入', sortie.station.name)
+    ops = mission.operations
+    if ops.active and ops.current.task == 'recover' and ops.cell:
+        if ops.carrier is None and ops.by_cell(actor):
+            return InteractionHint('拾取', '拾取电芯')
+        if ops.carrier == actor.slot and ops.by_socket(actor, actor.terrain):
+            return InteractionHint('接通', '接通电源')
+    if not actor.grounded:
+        return None
+    if ops.active and ops.current.task == 'breach' and any(r[2] and ops.by_relay(actor, r) for r in ops.relays):
+        return InteractionHint('拆除', '拆除联锁', True)
+    supply = CREW_SUPPLIES[actor.stage]
+    for site, released, recruit in zip(supply.sites, mission.crew_released, mission.crew_recruits):
+        if released is None and mission.operated((actor,), *site, SUPPLY_REACH):
+            name = config.CHARACTER_DEFS[recruit].name if recruit else supply.crew
+            return InteractionHint('救援', f'救出{name}')
+    if actor.stage == 0 and not mission.cargo and mission.operated((actor,), CARGO_X, CARGO_FLOOR, SUPPLY_REACH):
+        return InteractionHint('回收', '回收物资')
+    if actor.encounter.boss['hp'] > 0:
+        return None
+    if actor.stage == 0 and mission.winch_at is None and mission.operated((actor,), mission.winch_x, 400, WINCH_REACH):
+        return InteractionHint('启动', '启动绞盘')
+    if actor.stage in VALVE_STAGES:
+        for i, value in enumerate(mission.objectives):
+            if value < VALVE_TICKS and mission.operated((actor,), actor.EXIT - 155 + i * 120, 400, VALVE_REACH):
+                name = {1: '泄压阀', 3: '落桥绞盘', 7: '地热阀'}[actor.stage]
+                return InteractionHint('操作', f'{name} {value * 100 // VALVE_TICKS}%', True)
+    if (actor.stage in SIGNAL_STAGES and mission.objectives[0] < SIGNAL_TICKS and
+            mission.operated((actor,), actor.EXIT - 130, 400, SIGNAL_REACH)):
+        task = '点亮主灯' if actor.stage == 6 else '呼叫撤离舱'
+        return InteractionHint('启动', f'{task} {mission.objectives[0] * 100 // SIGNAL_TICKS}%', True)
+    return None
+
+
+def objective(actor, interaction=None):
     mission, world = actor.mission, actor.encounter
     use = '操作' if actor.touch else key_name(INTERACT)
+    if interaction:
+        if actor.web_controls and actor.touch:
+            return ('按住 · ' if interaction.hold else '') + interaction.detail, MINT
+        gesture = '按住' if interaction.hold else '轻点'
+        control = f'「{interaction.label}」' if actor.touch else f' {use}'
+        return f'{gesture}{control} · {interaction.detail}', MINT
     ops = mission.operations
     sortie = mission.sortie
     if ops.active:
@@ -139,13 +201,42 @@ def objective(actor):
     return (f'{label}   {done} / 2' if world.boss['hp'] <= 0 else approach), AMBER
 
 
-def _draw_objective(surface, task, rect, size, color, *, center=False):
+def _fit_hud_text(surface, value, rect, size, color, *, bold=False):
+    box = pygame.Rect(surface.rect(rect))
+    image = trim_transparent(label_image(value, surface.length(size), color, bold))[0]
+    ink = image.get_rect()
+    if ink.w > box.w or ink.h > box.h:
+        ink = ink.fit(box)
+        image = scale_surface_cached(image, ink.size)
+    ink.midleft = box.midleft
+    surface.blit_pixels(image, ink)
+
+
+def _draw_objective(surface, task, rect, size, color, *, center=False, icon=None, fit=False):
+    if icon is not None:
+        box = pygame.Rect(surface.rect(rect))
+        side = min(box.h, surface.length(size + 4))
+        icon_rect = icon.get_rect().fit((0, 0, side, side))
+        label = trim_transparent(label_image(task, surface.length(size), color, True))[0]
+        gap = surface.length(5)
+        label_rect = label.get_rect()
+        available = pygame.Rect(0, 0, box.w - icon_rect.w - gap, box.h)
+        if not available.contains(label_rect):
+            label_rect = label_rect.fit(available)
+        width = icon_rect.w + gap + label_rect.w
+        icon_rect.midleft = (box.centerx - width // 2 if center else box.left, box.centery)
+        label_rect.midleft = (icon_rect.right + gap, box.centery)
+        surface.blit_pixels(scale_surface_cached(icon, icon_rect.size), icon_rect)
+        surface.blit_pixels(scale_surface_cached(label, label_rect.size), label_rect)
+        return
     interact = key_name(INTERACT)
     before, shortcut, after = task.partition(f'{interact} ')
     if shortcut:
         keycaps.draw_key_hints(surface, rect, (before.rstrip(), (interact,), after.lstrip()),
-                               size=size, color=color, palette=keycaps.BATTLE_KEYS,
+                               size=size, color=color, bitmap=True, palette=keycaps.BATTLE_KEYS,
                                align='center' if center else 'left', bold=True)
+    elif fit:
+        _fit_hud_text(surface, task, rect, size, color, bold=True)
     else:
         text(surface, task, rect.centerx if center else rect.x, rect.y, size, color, True, center=center)
 
@@ -157,16 +248,23 @@ def draw_sortie_hud(actor, surface, controls, portrait):
         bindings = actor.bindings | {'use': INTERACT}
         hints = [keycaps.ARROWS, '移动']
         for action, name in sortie_actions(sortie.episode).items():
-            hints.extend(((key_name(bindings[action]),), name))
+            hint = key_name(actor.web_shortcut(action) or bindings[action])
+            if action == 'shoot':
+                hint = '左键'
+            hints.extend(((hint,), name))
         hints = tuple(hints)
     if portrait:
-        panel(controls, (18, -224, 924, 164 if actor.touch else 192), MINT)
+        panel_width = controls.get_size()[0] - 36 if actor.web_controls else (744 if actor.touch else 924)
+        panel(controls, (18, -224, panel_width, 164 if actor.touch else 192), MINT)
         text(controls, actor.title, 38, -210, 26, MUTED)
         text(controls, phase, 38, -174, 35, AMBER, True)
-        text(controls, order, 38, -126 if not actor.touch else -114, 27)
+        if actor.web_controls:
+            _fit_hud_text(controls, order, (38, -114 if actor.touch else -126, panel_width - 40, 39), 27, TEXT)
+        else:
+            text(controls, order, 38, -126 if not actor.touch else -114, 27)
         if not actor.touch:
-            keycaps.draw_key_hints(controls, pygame.Rect(38, -84, 898, 38), hints,
-                                   size=24, color=MUTED, palette=keycaps.BATTLE_KEYS)
+            keycaps.draw_key_hints(controls, pygame.Rect(38, -84, panel_width - 26, 38), hints,
+                                   size=24, color=MUTED, bitmap=True, palette=keycaps.BATTLE_KEYS)
     else:
         panel(surface, (10, 5, 205, 53))
         text(surface, actor.title, 22, 8, 13, MINT)
@@ -179,32 +277,24 @@ def draw_sortie_hud(actor, surface, controls, portrait):
             hint_left = 248 + phase_width
             hint_right = 910 if sys.platform == 'emscripten' else 938
             keycaps.draw_key_hints(surface, pygame.Rect(hint_left, 7, hint_right - hint_left, 23), hints,
-                                   color=MUTED, palette=keycaps.BATTLE_KEYS, align='right')
-    if actor.touch:
-        cooldowns = {'jump': sortie.episode.missile_cooldown} if sortie.episode.phase == 'canal' else {}
-        draw_touch(actor, controls, portrait, cooldowns, {'use': '交互'})
+                                   color=MUTED, bitmap=True, palette=keycaps.BATTLE_KEYS, align='right')
 
-
-def draw_hud(actor, surface, control_surface, *, portrait):
+def draw_hud(actor, surface, control_surface, *, portrait, interaction=None):
     character = actor.player.character
     mission, world = actor.mission, actor.encounter
     sector = next(label for x, label in reversed(SECTORS[actor.stage]) if actor.x >= x)
-    task, color = objective(actor)
-    slots = skill_slots(character)
-    cooldowns = {action: max(0, math.ceil((actor.cast_ready.get(kind, 0) - actor.tick) / 60))
-                 for action, _, kind in slots}
-    skill_names = {action: name for action, name, _ in slots}
+    task, color = objective(actor, interaction)
+    icon = action_icon(actor, 'use', interaction=interaction) if actor.web_controls and actor.touch and interaction else None
     if portrait:
-        draw_portrait_hud(actor, control_surface, sector, task, color)
-        draw_touch(actor, control_surface, True, cooldowns, skill_names)
+        draw_portrait_hud(actor, control_surface, sector, task, color, icon=icon)
         return
     panel(surface, (14, 13, 228, 57))
-    Draw.rect(surface, AMBER, (14, 22, 3, 38), border_radius=2)
+    bitmap_ui.stamp(surface, 'meter', (14,22,3,38), AMBER)
     text(surface, actor.title, 27, 18, 22, bold=True)
     text(surface, sector, 28, 45, 13, MUTED)
 
     panel(surface, (312, 13, 325, 57), color)
-    _draw_objective(surface, task, pygame.Rect(320, 20, 309, 24), 18, color, center=True)
+    _draw_objective(surface, task, pygame.Rect(320, 20, 309, 24), 18, color, center=True, icon=icon)
     detail = '物资已收集 · 撤离后结算' if mission.cargo else ''
     if mission.operations.active:
         detail = mission.operations.current.title
@@ -218,13 +308,12 @@ def draw_hud(actor, surface, control_surface, *, portrait):
         bar(surface, (335, 53, 279, 4), progress, AMBER)
         for position, _ in SECTORS[actor.stage][1:]:
             x = 335 + 279 * position / actor.EXIT
-            Draw.line(surface, MUTED, (x, 52), (x, 58), 1)
+            bitmap_ui.stamp(surface, 'rule', (x,52,1,6), MUTED)
 
     panel(surface, (674, 13, 272, 57))
     text(surface, '生命', 688, 21, 14, MUTED)
     for i in range(3):
-        Draw.rect(surface, (233, 114, 91) if actor.hp > i else (68, 49, 56),
-                  (728 + i * 18, 24, 14, 11), border_radius=3)
+        bitmap_ui.stamp(surface, 'pip', (728+i*18,24,14,11), (233,114,91) if actor.hp > i else (68,49,56))
     nick = config.CHARACTER_DEFS[character].nick if character else FISHER_NAME
     text(surface, f'{nick} · {config.WEAPON_DEFS[actor.player.current_weapon].name}', 688, 45, 14)
     draw_combat_status(actor, surface, 854, 23, 14, bold=True)
@@ -242,32 +331,41 @@ def draw_hud(actor, surface, control_surface, *, portrait):
         bar(surface, (326, 105, 297, 4), boss['hp'] / boss['max_hp'], color)
 
     if actor.touch:
-        draw_touch(actor, control_surface, False, cooldowns, skill_names)
         return
-    for i, (action, name, _) in enumerate(slots):
+    bottom_row = surface.get_size()[1] - 41 if actor.web_controls else 499
+    for i, (action, name, kind) in enumerate(skill_slots(character)):
         x = 14 + i * 147
-        remaining = cooldowns[action]
-        panel(surface, (x, 499, 138, 29))
-        key = key_name(actor.bindings[action])
-        keycaps.draw_key_hints(surface, pygame.Rect(x + 8, 501, 105, 25), ((key,), name),
-                               color=MUTED if remaining else AMBER, palette=keycaps.BATTLE_KEYS)
+        remaining = skill_remaining(actor, kind)
+        panel(surface, (x, bottom_row, 138, 29))
+        key = key_name(actor.web_shortcut(action) or actor.bindings[action])
+        keycaps.draw_key_hints(surface, pygame.Rect(x + 8, bottom_row + 2, 105, 25), ((key,), name),
+                               color=MUTED if remaining else AMBER, bitmap=True, palette=keycaps.BATTLE_KEYS)
         if remaining:
-            text(surface, str(remaining), x + 117, 505, 12, TEXT, face='number')
-    panel(surface, (615, 499, 331, 29))
-    jump = key_name(actor.bindings['jump'])
-    shoot = key_name(actor.bindings['shoot'])
+            text(surface, str(remaining), x + 117, bottom_row + 6, 12, TEXT, face='number')
+    left = 615
+    if actor.web_controls:
+        left = 590 - (62 if len(actor.player.owned_weapons) > 1 else 0) - (60 if actor.player.owned_characters else 0)
+    panel(surface, (left, bottom_row, 946 - left, 29))
+    jump = key_name(actor.web_shortcut('jump') or actor.bindings['jump'])
+    shoot = '左键'
     commands = [(jump,), '跳跃', (shoot,), '射击', (key_name(INTERACT),), '交互']
+    if actor.web_controls:
+        commands.extend((('T',), '连射开' if actor.auto_fire else '连射关'))
     if len(actor.player.owned_weapons) > 1:
-        weapons = tuple(key_name(actor.bindings[action]) for action in ('weapon_prev', 'weapon_next'))
+        weapons = ('滚轮',) if actor.web_controls else tuple(key_name(actor.bindings[action])
+                                                          for action in ('weapon_prev', 'weapon_next'))
         commands.extend((weapons, '换枪'))
     if actor.player.owned_characters:
         commands.extend((('C',), '换人'))
-    keycaps.draw_key_hints(surface, pygame.Rect(627, 501, 307, 25), tuple(commands),
-                           color=MUTED, palette=keycaps.BATTLE_KEYS)
+    if actor.web_controls:
+        commands.extend((('Esc',), '暂停'))
+    keycaps.draw_key_hints(surface, pygame.Rect(left + 12, bottom_row + 2, 922 - left, 25), tuple(commands),
+                           color=MUTED, bitmap=True, palette=keycaps.BATTLE_KEYS)
 
 
-def draw_portrait_hud(actor, surface, sector, task, color):
-    panel(surface, (18, -233, 924, 87))
+def draw_portrait_hud(actor, surface, sector, task, color, *, icon=None):
+    right = surface.get_size()[0] - 18 if actor.web_controls else 942
+    panel(surface, (18, -233, right - 18 if actor.web_controls else 744, 87))
     text(surface, actor.title, 34, -225, 39, bold=True)
     text(surface, sector, 35, -178, 24, MUTED)
     if actor.support_ammo:
@@ -279,74 +377,81 @@ def draw_portrait_hud(actor, surface, sector, task, color):
     text(surface, f'{nick} · {tool}', 430, -180, 25, MUTED)
     text(surface, '生命', 430, -216, 26)
     for index in range(3):
-        Draw.rect(surface, (233, 114, 91) if actor.hp > index else (68, 49, 56),
-                  (515 + index * 31, -207, 23, 13), border_radius=3)
+        bitmap_ui.stamp(surface, 'pip', (515+index*31,-207,23,13), (233,114,91) if actor.hp > index else (68,49,56))
 
-    panel(surface, (18, -135, 924, 78), color)
-    _draw_objective(surface, task, pygame.Rect(35, -127, 700, 42), 31, color)
-    draw_combat_status(actor, surface, 746, -121, 26)
+    panel(surface, (18, -135, right - 18, 78), color)
+    status_x = right - 196
+    _draw_objective(surface, task, pygame.Rect(35, -127, status_x - 46, 42), 31, color, icon=icon,
+                    fit=actor.web_controls)
+    draw_combat_status(actor, surface, status_x, -121, 26)
     if actor.mission.winch_at is not None:
         progress = actor.mission.elapsed / WINCH_TICKS
     else:
         progress = actor.x / actor.EXIT
-    bar(surface, (36, -72, 888, 5), min(1, progress), color)
+    bar(surface, (36, -72, right - 54, 5), min(1, progress), color)
     boss = actor.encounter.boss
     if boss['hp'] > 0 and boss['x'] - actor.camera < 1070:
         boss_color = DANGER if boss.get('phase', 1) == 2 else AMBER
         text(surface, BOSSES[actor.stage][0], 24, -46, 25, boss_color, True)
-        bar(surface, (194, -26, 741, 6), boss['hp'] / boss['max_hp'], boss_color)
+        bar(surface, (194, -26, right - 201, 6), boss['hp'] / boss['max_hp'], boss_color)
 
 
-@lru_cache(maxsize=48)
-def stick_tile(size, dx, dy, held):
-    image = pygame.Surface((size, size), pygame.SRCALPHA)
-    center = size // 2
-    radius = center - 1
-    pygame.draw.circle(image, (10, 27, 39, 153), (center, center), radius)
-    pygame.draw.circle(image, (112, 157, 172, 217), (center, center), radius, max(1, size // 80))
-    for ax, ay in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-        distance, breadth = size * .34, size * .053
-        x, y = center + ax * distance, center + ay * distance
-        color = AMBER if (ax and ax == dx) or (ay and ay == dy) else MUTED
-        pygame.draw.polygon(image, color, [(x + ax*breadth, y + ay*breadth),
-                        (x-ax*breadth-ay*breadth, y-ay*breadth+ax*breadth),
-                        (x-ax*breadth+ay*breadth, y-ay*breadth-ax*breadth)])
-    distance = size * (.18 if dx and dy else .23)
-    knob = round(center + dx*distance), round(center + dy*distance)
-    pygame.draw.circle(image, (68, 105, 119, 220) if held else (45, 73, 85, 200), knob, max(4, size // 6))
-    pygame.draw.circle(image, AMBER if held else MUTED, knob, max(4, size // 6), max(1, size // 80))
-    return image
+def draw_touch_stick(actor, target, rect):
+    center = rect.center
+    radius = rect.w // 2
+    held = actor.move_origin is not None
+    if held and actor.web_controls:
+        # Keep the art inside the pad while input measures from the actual touch.
+        floating = rect.copy()
+        floating.center = actor.move_origin
+        center = floating.clamp(web_stick_area(config.SCR, rect)).center
+    elif held:
+        shift = radius // 5
+        center = tuple(max(rest - shift, min(rest + shift, contact))
+                       for rest, contact in zip(center, actor.move_origin))
+    state = 'held' if held else 'idle'
+    bitmap_ui.stamp(target, 'stick_'+state, (center[0]-radius,center[1]-radius,radius*2,radius*2))
+    grip = round(radius*.37)
+    x, y = (pos + axis*(radius-grip-4) for pos,axis in zip(center,actor.thumb_axis))
+    bitmap_ui.stamp(target, 'grip_'+state, (x-grip,y-grip,grip*2,grip*2))
 
 
-@lru_cache(maxsize=64)
-def touch_tile(size, active, primary, portrait):
-    image = pygame.Surface(size, pygame.SRCALPHA)
-    rect = image.get_rect()
-    alpha = 222 if active or portrait else 151
-    pygame.draw.rect(image, (45, 84, 102, alpha) if active else (10, 27, 39, alpha), rect, border_radius=9)
-    pygame.draw.rect(image, AMBER if primary or active else RIM, rect, 2 if primary else 1, border_radius=9)
-    return image
+def draw_touch(actor, target, buttons, interaction=None):
+    draw_touch_stick(actor, target, buttons['move'])
+    if actor.web_controls:
+        draw_web_buttons(actor, target, buttons, interaction)
+        return
+    names = {'shoot': '射击', 'jump': '跳跃', 'use': '操作', 'pause': '暂停', 'weapon': '换枪', 'hero': '换人',
+             'auto_fire': '连射开' if actor.auto_fire else '连射关'}
+    cooldowns = {}
+    episode = actor.mission.sortie.episode
+    if episode is None:
+        for action, name, kind in skill_slots(actor.player.character):
+            names[action] = name.removeprefix(FISHER_NAME)
+            cooldowns[action] = skill_remaining(actor, kind)
+    else:
+        names.update(sortie_actions(episode))
+        if episode.phase == 'canal':
+            cooldowns['jump'] = episode.missile_cooldown
 
-
-def draw_touch(actor, target, portrait, cooldowns, skills):
-    names = {'shoot': '射击', 'jump': '跳跃', 'use': '操作', 'pause': '暂停', 'weapon': '换枪', 'hero': '角色',
-             'auto_fire': '连射 开' if actor.auto_fire else '连射 关', **skills}
-    if actor.mission.sortie.episode is not None:
-        names.update(sortie_actions(actor.mission.sortie.episode))
-    for action, rect in actor.buttons(portrait).items():
+    for action, rect in buttons.items():
         if action == 'move':
-            target.blit_pixels(stick_tile(target.length(rect.w), *actor.thumb_direction, actor.move_pointer is not None),
-                               target.point(rect.topleft))
             continue
-        active = action in actor.touches.values()
-        primary = action in ('shoot', 'jump', 'use')
-        size = target.length(rect.w), target.length(rect.h)
-        target.blit_pixels(touch_tile(size, active, primary, portrait), target.point(rect.topleft))
+        active = actor.auto_fire if action == 'auto_fire' else action in actor.touches.values()
+        style = 'attack' if action == 'shoot' else action
         remaining = cooldowns.get(action, 0)
-        title = f'{remaining}s' if remaining else names[action]
-        size = 29 if portrait else 17
-        if len(title) > 4:
-            size = 24 if portrait else 15
-        y = rect.centery - size * .72
-        text(target, title, rect.centerx, y, size, MUTED if remaining else TEXT, True,
-             center=True, face='number' if remaining else None)
+        draw_pad(target, rect, action, active, accent=style == 'attack')
+        center = target.point(rect.center)
+
+        rows = names[action].split(' / ')
+        size = max(1, min(20, (rect.w - 10) / max(2, *map(len, rows))))
+        images = [trim_transparent(label_image(row, target.length(size), MUTED if remaining else TEXT, True))[0]
+                  for row in rows]
+        if remaining:
+            images.append(trim_transparent(label_image(f'{remaining}s', target.length(14), AMBER, True, 'number'))[0])
+        gap = target.length(4)
+        height = sum(image.get_height() for image in images) + gap * (len(images) - 1)
+        y = center[1] - height // 2 - (target.length(4) if action == 'auto_fire' else 0)
+        for image in images:
+            target.blit_pixels(image, image.get_rect(midtop=(center[0], y)))
+            y += image.get_height() + gap

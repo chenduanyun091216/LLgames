@@ -7,6 +7,7 @@ import pygame
 from .. import config
 from ..asset_loader import image_asset, scale_surface_cached
 from ..render import Draw, RenderSurface, blit_effect, effect_layer
+from ..skill_art import skill_ribbon, skill_sprite
 from ..sprites import blit_lit_sprite
 from ..visuals import draw_glow
 
@@ -255,13 +256,18 @@ class BossSignature:
         elif self.key == 'boss_crab':
             if age >= 0:
                 for i, ((x, y, radius), color) in enumerate(zip(self._bubbles(age), CRAB_BUBBLE_COLORS)):
-                    if age < CRAB_BUBBLE_BURST_MS and not self.bubble_released[i]:
+                    release = self.bubble_released[i]
+                    if age < CRAB_BUBBLE_BURST_MS and not release:
                         _draw_bubble(surface, x, y, radius, now, color)
                         draw_bubble_crab(surface, x, y, radius, color, now)
-                    elif self.bubble_released[i] and age < CRAB_BUBBLE_BURST_MS + 180:
-                        burst = image_asset(CRAB_BURST_IMAGE)
-                        if burst is not None:
-                            size = round(radius * 2 + (age - CRAB_BUBBLE_BURST_MS) / 6)
+                    elif release:
+                        # Older LAN snapshots only carry a released flag.
+                        if release is True:
+                            release = (self.impact_at + CRAB_BUBBLE_BURST_MS, x, y)
+                        released_at, x, y = release
+                        elapsed = now - released_at
+                        if 0 <= elapsed < 180 and (burst := image_asset(CRAB_BURST_IMAGE)) is not None:
+                            size = round(radius * 2 + elapsed / 6)
                             _blit_art(surface, burst, (x - size / 2, y - size / 2), (size, size))
         elif self.key == 'boss_octopus':
             for tentacle in self._tentacles(boss, max(0, age)):
@@ -288,6 +294,12 @@ class BossSignature:
             for side in (-1, 1):
                 x = boss.x + side * boss.w * .62
                 y = boss.y + boss.h * (.80 if self.chasing_up else .22)
+                length = boss.h * (.52 + .29 * phase)
+                anchor = (x + side * 12 * phase, y + wake_direction * length * .42)
+                if skill_sprite(surface, 'abyss-wake', anchor, (boss.w * .28, length),
+                                angle=(180 if self.chasing_up else 0) - side * 11,
+                                opacity=round(215 - 75 * phase)):
+                    continue
                 for i in range(4):
                     travel = (phase + i / 4) % 1
                     dx, dy = side * 18 * travel, wake_direction * 40 * travel
@@ -395,6 +407,8 @@ def _draw_drop_warning(surface, x, y, bottom, color):
     height = round(bottom - y)
     if height <= 0:
         return
+    if skill_sprite(surface, 'lobster-drop-cue', (x, y + height / 2), (22, height), opacity=184):
+        return
     lane = effect_layer(surface, (18, height))
     Draw.polygon(lane, (*color, 46), ((9, 0), (18, height), (0, height)))
     Draw.line(lane, (*color, 135), (9, 0), (9, height), 1)
@@ -402,6 +416,8 @@ def _draw_drop_warning(surface, x, y, bottom, color):
 
 
 def _draw_tentacle(surface, points):
+    if skill_ribbon(surface, 'octopus-whip', points):
+        return
     left, right = [], []
     for i, (x, y, width) in enumerate(points):
         a = points[max(0, i - 1)]

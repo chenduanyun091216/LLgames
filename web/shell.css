@@ -238,6 +238,33 @@ html, body {
     transform: none;
 }
 
+#ttgames-fullscreen[data-evacuation] {
+    --slot-side: calc(var(--game-width) * var(--evacuation-size));
+    --button-side: var(--slot-side);
+    box-sizing: border-box;
+    left: calc(var(--game-left) + var(--game-width) * var(--evacuation-x) + var(--slot-side) - var(--button-side));
+    right: auto;
+    top: calc(var(--game-top) + var(--game-height) * var(--evacuation-y));
+    width: var(--button-side);
+    height: var(--button-side);
+}
+[data-evacuation-ui] #ttgames-fullscreen {
+    color: transparent;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: transparent url("__EVACUATION_PNG_fullscreen_enter__") center / contain no-repeat;
+}
+[data-evacuation-ui] #ttgames-fullscreen[aria-label="退出全屏"] {
+    background-image: url("__EVACUATION_PNG_fullscreen_exit__");
+}
+[data-evacuation-ui] #ttgames-fullscreen:hover {
+    filter: brightness(1.16);
+}
+@media (hover: hover) and (pointer: fine) {
+    #ttgames-fullscreen[data-evacuation] { --button-side: min(38px, var(--slot-side)); }
+}
+
 #ttgames-quality {
     position: fixed;
     z-index: 21;
@@ -336,3 +363,43 @@ html, body {
 #ttgames-lan-join button { font-weight: 700; cursor: pointer; touch-action: manipulation; }
 #ttgames-lan-join button[value=join] { background: #c99c59; color: var(--menu-paper); border-color: var(--menu-gold); }
 #ttgames-lan-join button[value=join]:hover { background: #e5bb70; }
+
+[data-evacuation-ui] :is(#ttgames-lan-join, #ttgames-exited) {
+    border-image: url("__EVACUATION_PNG_web_panel__") 12 fill / 13px stretch;
+    background: transparent;
+    box-shadow: none;
+}
+[data-evacuation-ui] :is(#ttgames-lan-join, #ttgames-exited)::backdrop {
+    background: url("__EVACUATION_PNG_web_scrim__") center / 100% 100%;
+}
+[data-evacuation-ui] #ttgames-lan-join h2 {
+    border-bottom-color: transparent;
+    background: url("__EVACUATION_PNG_web_divider__") left bottom / 100% 1px no-repeat;
+}
+[data-evacuation-ui] #ttgames-quality label,
+[data-evacuation-ui] #ttgames-lan-join input,
+[data-evacuation-ui] :is(#ttgames-lan-join, #ttgames-exited) button {
+    border-image: url("__EVACUATION_PNG_web_control__") 12 fill / 6px stretch;
+    background: transparent;
+}
+[data-evacuation-ui] #ttgames-quality label:has(input:checked),
+[data-evacuation-ui] #ttgames-quality label:hover,
+[data-evacuation-ui] :is(#ttgames-lan-join, #ttgames-exited) button:hover {
+    border-image-source: url("__EVACUATION_PNG_web_control_active__");
+    background: transparent;
+}
+[data-evacuation-ui] #ttgames-lan-join button[value=join] {
+    border-image-source: url("__EVACUATION_PNG_web_primary__");
+    background: transparent;
+}
+[data-evacuation-ui] #ttgames-lan-join button[value=join]:hover {
+    background: transparent;
+    filter: brightness(1.12);
+}
+[data-evacuation-ui] #ttgames-quality input {
+    appearance: none;
+    background: url("__EVACUATION_PNG_web_radio_off__") center / contain no-repeat;
+}
+[data-evacuation-ui] #ttgames-quality input:checked {
+    background-image: url("__EVACUATION_PNG_web_radio_on__");
+}

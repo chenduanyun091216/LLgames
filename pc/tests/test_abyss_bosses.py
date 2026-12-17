@@ -602,6 +602,7 @@ class AbyssBossTests(unittest.TestCase):
 
     def test_molten_burst_reuses_small_rotated_frames_across_projectiles(self):
         art = pygame.Surface((1024, 1024), pygame.SRCALPHA)
+        pygame.draw.circle(art, 'white', (512, 512), 450)
         pixels = pygame.Surface((640, 640), pygame.SRCALPHA)
         target = RenderSurface(pixels, (160, 160), pixels.get_size(), (0, 0))
         with patch.object(config, 'game_ticks', return_value=1000), \
@@ -616,6 +617,7 @@ class AbyssBossTests(unittest.TestCase):
         first, second = (item.args[0] for item in blit.call_args_list)
         self.assertIs(first, second)
         self.assertEqual(first.get_size(), (180, 180))
+        self.assertAlmostEqual(first.get_bounding_rect(min_alpha=128).width, 158, delta=2)
 
     def test_dead_boss_cannot_attack(self):
         for cls in (MechaLizardBoss, AncientWhaleBoss):

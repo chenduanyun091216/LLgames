@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -76,6 +77,16 @@ class EndingTests(unittest.TestCase):
             game.draw_ending(self.window)
             draw.assert_called_once()
         self.assertEqual(game.state, GameState.ENDING)
+
+    def test_rotating_during_the_boat_scene_loads_the_other_composition(self):
+        self.game._kill_boss()
+        ending = self.game.ending
+        with patch('pygame.image.load', wraps=pygame.image.load) as load:
+            ending._frame(4, 1000, (390, 844))
+            ending._frame(4, 1000, (844, 390))
+            ending._frame(4, 1000, (390, 844))
+        self.assertEqual([Path(call.args[0]).name for call in load.call_args_list],
+                         ['scene-5-portrait.jpg', 'scene-5.jpg'])
 
     def test_battle_fades_to_black_before_ending_image_and_audio(self):
         self.game._kill_boss()

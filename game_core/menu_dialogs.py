@@ -1,15 +1,17 @@
 """Layouts and rendering for the shared game menus and dialogs."""
 
 import math
+from dataclasses import dataclass
 
 import pygame
 
+from . import bitmap_ui
 from . import config, keycaps
+from .combat_stats_ui import RULE, SUBTEXT, draw_combat_stats
 from .controls import CONTROL_DEFS
 from .menu_style import BRASS, DANGER, DANGER_EDGE, EDGE, GOLD, INK, MUTED, PAPER, SIGNAL
 from .menu_ui import (HOLD_HINT_SPACE, _art, _boss_art, _button, _draw_entrance_scene,
                       _hold_button, _panel, _text)
-from .render import Draw
 from .sounds import music_volume_percent
 
 
@@ -39,7 +41,7 @@ def _heading(game, title, panel, *, color=GOLD):
     _text(game, title, pygame.Rect(panel.x + 16, panel.y + 12, panel.w - 32, 40),
           font=game.font_heading, color=color)
     y = panel.y + 58
-    Draw.line(config.SCR, EDGE, (panel.x + 16, y), (panel.right - 16, y))
+    bitmap_ui.dialog_rule(config.SCR, EDGE, (panel.x + 16, y), (panel.right - 16, y))
 
 
 def _caption(game, panel, label, *, y=71, color=MUTED):
@@ -126,28 +128,72 @@ def draw_key_settings(game):
     _button(game, back, '返回首页', primary=True, hint='Esc')
 
 
+@dataclass(frozen=True)
+class _PauseGeometry:
+    panel: pygame.Rect
+    heading: pygame.Rect
+    settings: tuple
+    switches: tuple
+    quality: pygame.Rect | None
+    stats: pygame.Rect
+    actions: tuple
+
+
+def _pause_geometry(game):
+    panel = centered_panel(894, 384)
+    if panel.w < 678:
+        panel = centered_panel(894, 524)
+    body = panel.inflate(-28, 0)
+    short = panel.h < 312
+    heading = pygame.Rect(body.x, panel.y + 8, body.w, 28 if short else 34)
+    setting_y = heading.bottom + 6
+    setting_h = 31 if short else 40
+    quality_cell = quality = None
+    left = body.x
+    width = body.w
+    if game.web or game.desktop_controls:
+        if body.w >= (760 if game.web else 652):
+            quality_w = body.w * (39 if game.web else 32) // 100
+            quality_cell = pygame.Rect(body.x, setting_y, quality_w, setting_h)
+            left += quality_w
+            width -= quality_w
+        else:
+            quality_cell = pygame.Rect(body.x, setting_y, body.w, setting_h)
+            setting_y += setting_h
+        label_w = 70 if game.web else 86
+        quality = pygame.Rect(quality_cell.x + label_w, quality_cell.y + 3,
+                              quality_cell.w - label_w - 7, setting_h - 6)
+
+    zoom = pygame.Rect(left, setting_y, width // 2, setting_h)
+    volume = pygame.Rect(zoom.right, setting_y, body.right - zoom.right, setting_h)
+    switches = []
+    for cell in (volume, zoom):
+        size = min(34, cell.w // 6)
+        plus = pygame.Rect(cell.right - size - 7, cell.y + 3, size, cell.h - 6)
+        minus = plus.move(-size - 43, 0)
+        switches.append((minus, plus))
+
+    footer_h = 30 if short else 36
+    button_w = min(150, body.w // 3)
+    footer_y = panel.bottom - footer_h - HOLD_HINT_SPACE - 7
+    resume = pygame.Rect(body.right - button_w, footer_y, button_w, footer_h)
+    leave = pygame.Rect(body.left, footer_y, button_w, footer_h)
+    stats = pygame.Rect(body.x, volume.bottom + 5, body.w, max(1, footer_y - volume.bottom - 10))
+    return _PauseGeometry(panel, heading, (quality_cell, zoom, volume), tuple(switches), quality,
+                          stats, (resume, leave))
+
+
 def pause_layout(game, *, paid=False):
     if paid:
         panel = centered_panel(420, 278)
         left, right = action_pair(panel, hold=True)
         return panel, (right, left), (), None
+    layout = _pause_geometry(game)
+    return layout.panel, layout.actions, layout.switches, layout.quality
 
-    panel = centered_panel(518 if game.web else 452, 314 if game.web else 278 if game.desktop_controls else 222)
-    left, right = action_pair(panel, hold=True)
-    first_row = panel.y + 69
-    quality_rect = None
-    if game.web:
-        quality_h = min(44, max(25, (panel.h - 149) // 3))
-        quality_rect = pygame.Rect(panel.x + 16, first_row + 23, panel.w - 32, quality_h)
-    elif game.desktop_controls:
-        quality_rect = pygame.Rect(panel.right - 162, first_row, 146, 36)
-    if quality_rect:
-        first_row = quality_rect.bottom + 12
-    row_h = min(36, max(18, (right.top - first_row - 21) // 2))
-    settings = tuple(
-        (pygame.Rect(panel.right - 162, y, 39, row_h), pygame.Rect(panel.right - 55, y, 39, row_h))
-        for y in (first_row, first_row + row_h + 10))
-    return panel, (right, left), settings, quality_rect
+
+def pause_scoreboard_rect(game):
+    return _pause_geometry(game).stats
 
 
 def native_quality_buttons(area):
@@ -156,11 +202,12 @@ def native_quality_buttons(area):
             pygame.Rect(area.right - width, area.y, width, area.h))
 
 
-def draw_pause(game, *, shade, paid, scale_bounds, status=None, room_code=None):
+def draw_pause(game, *, shade, paid, scale_bounds, status=None, room_code=None,
+               stats=None, local_slot=1, stage_label='', multiplayer=False):
     game._draw_scrim(shade, (1, 13, 17))
-    panel, (first, second), settings, quality = pause_layout(game, paid=paid)
-    _panel(game, panel, fill=PAPER, edge=BRASS, radius=14)
     if paid:
+        panel, (first, second), _, _ = pause_layout(game, paid=True)
+        _panel(game, panel, fill=PAPER, edge=BRASS, radius=14)
         cost = game._revive_cost()
         _heading(game, f'花 {cost} 金币复活？', panel)
         _caption(game, panel, game.game_over_reason, color=DANGER)
@@ -174,44 +221,68 @@ def draw_pause(game, *, shade, paid, scale_bounds, status=None, room_code=None):
         status = getattr(game, 'pause_status', '')
     if room_code is None:
         room_code = getattr(game, 'pause_room_code', '')
-    _heading(game, '游戏暂停', panel)
-    details = pygame.Rect(panel.x + 148, panel.y + 13, panel.w - 164, 38)
+    layout = _pause_geometry(game)
+    first, second = layout.actions
+    _panel(game, layout.panel, fill=PAPER, edge=BRASS, radius=11, alpha=255)
+    heading = layout.heading
+    for offset in (3, 9):
+        bitmap_ui.dialog_cell(config.SCR, GOLD, (heading.x + offset, heading.centery - 7, 3, 14), radius=1)
+    _text(game, '游戏暂停', pygame.Rect(heading.x + 18, heading.y, 112, heading.h),
+          font=game.font_heading, color=INK)
+    details = pygame.Rect(heading.x + 142, heading.y, heading.w - 142, heading.h)
     level = game.infinite_background_level if game.infinite_mode else game.current_level
-    if level == 12:
-        portrait = pygame.Rect(details.x, details.y, min(144, details.w // 2), details.h)
+    if level == 12 and details.w >= 390:
+        portrait = pygame.Rect(details.x, details.y, 88, details.h)
         _art(_boss_art(level), portrait)
-        details.x += portrait.w + 8
+        details.left = portrait.right + 8
         details.w -= portrait.w + 8
-    if room_code:
-        code_rect = details.copy()
-        if status:
-            code_rect.h = details.h = 19
-            details.top = code_rect.bottom
-        _text(game, f'房间码 {room_code}', code_rect, font=game.font_tiny, color=GOLD, align='right')
+    match = '多人联机' if multiplayer else '单人游戏'
+    context = ' · '.join(filter(None, (match, stage_label, f'房间码 {room_code}' if room_code else '')))
     if status:
-        _text(game, status, details, font=game.font_tiny, color=SIGNAL, align='right')
-    rows = (('背景音乐', music_volume_percent(), (0, 100)),
-            ('画面缩放', game.actor_scale_percent, scale_bounds))
-    for (label, value, (minimum, maximum)), (decrease, increase) in zip(rows, settings):
-        area = pygame.Rect(panel.x + 16, decrease.y, panel.w - 32, decrease.h)
-        _text(game, label, pygame.Rect(area.x, area.y, decrease.x - area.x - 10, area.h))
-        _button(game, decrease, '-', style='normal' if value > minimum else 'disabled')
-        _text(game, f'{value}%', pygame.Rect(decrease.right, area.y, increase.x - decrease.right, area.h),
-              font=game.font_number, color=GOLD, align='center')
-        _button(game, increase, '+', style='normal' if value < maximum else 'disabled')
-        y = area.bottom + 4
-        Draw.line(config.SCR, EDGE, (area.x, y), (area.right, y))
-    if quality:
-        label = pygame.Rect(panel.x + 16, quality.y - 25 if game.web else quality.y,
-                            54, 22 if game.web else quality.h)
-        _text(game, '画质', label)
+        context_rect = pygame.Rect(details.x, details.y, details.w, details.h // 2)
+        status_rect = pygame.Rect(details.x, context_rect.bottom, details.w, details.h - context_rect.h)
+        _text(game, context, context_rect, font=game.font_tiny, color=SUBTEXT, align='right')
+        _text(game, status, status_rect, font=game.font_tiny, color=SIGNAL, align='right')
+    else:
+        _text(game, context, details, font=game.font_tiny, color=SUBTEXT, align='right')
+
+    _draw_pause_settings(game, layout, scale_bounds)
+    draw_combat_stats(game, layout.stats, stats, local_slot)
+    y = first.top - 5
+    bitmap_ui.dialog_rule(config.SCR, RULE, (layout.stats.left, y), (layout.stats.right, y))
+    _button(game, first, '继续游戏', primary=True, hint='Enter', font=game.font_tiny)
+    _hold_button(game, second, '退出本局', font=game.font_tiny)
+
+
+def _draw_pause_settings(game, layout, scale_bounds):
+    quality_cell, zoom, volume = layout.settings
+    band = volume.union(zoom)
+    if quality_cell is not None:
+        band.union_ip(quality_cell)
+    bitmap_ui.dialog_cell(config.SCR, (19, 48, 53), band)
+    for y in (band.top, band.bottom):
+        bitmap_ui.dialog_rule(config.SCR, RULE, (band.left, y), (band.right, y))
+    bitmap_ui.dialog_rule(config.SCR, RULE, zoom.topright, zoom.bottomright)
+    rows = (('背景音乐', music_volume_percent(), (0, 100), volume),
+            ('画面缩放', game.actor_scale_percent, scale_bounds, zoom))
+    for (label, value, (minimum, maximum), cell), (decrease, increase) in zip(rows, layout.switches):
+        _text(game, label, pygame.Rect(cell.x + 8, cell.y, decrease.x - cell.x - 12, cell.h), font=game.font_tiny)
+        _button(game, decrease, '−', style='normal' if value > minimum else 'disabled', font=game.font_tiny)
+        _text(game, f'{value}%', pygame.Rect(decrease.right, cell.y, increase.x - decrease.right, cell.h),
+              font=game.font_number, color=INK, align='center')
+        _button(game, increase, '+', style='normal' if value < maximum else 'disabled', font=game.font_tiny)
+    quality = layout.quality
+    if quality is not None:
+        _text(game, '画质' if game.web else '分辨率',
+              pygame.Rect(quality_cell.x + 8, quality_cell.y, quality.x - quality_cell.x - 12, quality_cell.h),
+              font=game.font_tiny)
         if not game.web:
             for value, rect in zip((2, 4), native_quality_buttons(quality)):
-                _button(game, rect, f'{value}K', active=value == game.desktop_quality)
-        y = quality.bottom + 5
-        Draw.line(config.SCR, EDGE, (panel.x + 16, y), (panel.right - 16, y))
-    _button(game, first, '继续游戏', primary=True, hint='Enter')
-    _hold_button(game, second, '退出本局')
+                _button(game, rect, f'{value}K', active=value == game.desktop_quality, font=game.font_tiny)
+        if quality_cell.y == zoom.y:
+            bitmap_ui.dialog_rule(config.SCR, RULE, quality_cell.topright, quality_cell.bottomright)
+        else:
+            bitmap_ui.dialog_rule(config.SCR, RULE, quality_cell.bottomleft, quality_cell.bottomright)
 
 
 def results_panel(*, infinite=False):

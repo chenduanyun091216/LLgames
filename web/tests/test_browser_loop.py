@@ -14,12 +14,13 @@ from game_core.main import BROWSER_QUALITIES, _browser_size, main
 
 class BrowserLoopTests(unittest.IsolatedAsyncioTestCase):
     async def run_loop(self, *, lan=False, hz=60, jitter=0, switch_quality=False,
-                       ipad=False, inspect_frame=None, set_scene_size=None, render_cost=None):
+                       ipad=False, inspect_frame=None, set_scene_size=None, render_cost=None, draw_ui=None):
         clock = [0.0]
         callbacks = [0]
         draws, updates = [], []
         browser = SimpleNamespace(innerWidth=400, innerHeight=240, ttgamesRenderDensity=1.75, ttgamesIPad=ipad,
                                   ttgamesSetSceneSize=set_scene_size if ipad else None,
+                                  ttgamesDrawUI=draw_ui,
                                   matchMedia=lambda _: SimpleNamespace(matches=True),
                                   document=SimpleNamespace(hidden=False), location=SimpleNamespace(search=''))
         original_game = Game
@@ -80,7 +81,7 @@ class BrowserLoopTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(draws), 120)
 
     async def test_high_refresh_display_keeps_simulation_at_60hz(self):
-        draws, updates = await self.run_loop(hz=120)
+        draws, updates = await self.run_loop(hz=120, draw_ui=lambda *_: None)
         self.assertEqual(len(draws), 240)
         self.assertAlmostEqual(len(updates), 120, delta=1)
 

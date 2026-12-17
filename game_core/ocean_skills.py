@@ -7,21 +7,31 @@ import pygame
 from . import config
 from .asset_loader import image_asset, scale_surface_cached
 from .entities import BossProjectile
-from .minion_warning_art import (draw_bubble, draw_cast_flash, draw_charge_path, draw_minion_aura,
+from .minion_warning_art import (draw_bubble, draw_cast_flash, draw_charge_path, draw_minion_arc, draw_minion_aura,
                                  draw_minion_burst, draw_minion_link, draw_minion_ring, draw_minion_wake,
                                  draw_muzzle_cue)
 from .render import Draw, RenderSurface, blit_effect, effect_layer
-from .visuals import draw_glow
+from .skill_art import draw_sprite, skill_image, skill_sprite
+from .visuals import draw_electric_arc, draw_glow
 
 
-_LIFETIME_MS = 6500
 _HOMING_TURN_PER_SECOND = 48
 _SHOT_SIZE = 1.76
 _SHOT_CONTACT_SIZE = 1.55
 _SHOT_CIRCLES = {'pearl': 8, 'electric_ring': 12, 'bubble': 10, 'shell': 10, 'bone_ring': 11}
 _SHOT_RINGS = ('electric_ring', 'bone_ring')
-_WAKES = {'arrow': 3, 'blade': 4, 'sand_wave': 5, 'armor_shard': 4, 'rune_blade': 4,
-          'lure': 4, 'ember': 4, 'tube_copy': 5, 'pearl_shard': 3, 'trident': 4, 'bone_needle': 3}
+_WAKES = {
+    'arrow': (4, 'foam'), 'bubble': (5, 'foam'), 'ripple': (6, 'foam'), 'water_wave': (7, 'foam'),
+    'lure': (5, 'foam'), 'tube_copy': (5, 'foam'),
+    'ink': (7, 'ink'), 'slime_glob': (6, 'ink'), 'ember': (6, 'ember'),
+    'blade': (5, 'spark'), 'claw_wave': (5, 'spark'), 'lobster_claw': (6, 'spark'),
+    'fist': (6, 'spark'), 'sand_wave': (6, 'spark'), 'star': (4, 'spark'), 'spine': (3, 'spark'),
+    'armor_shard': (5, 'spark'), 'rune_blade': (5, 'spark'), 'pearl': (5, 'spark'),
+    'pearl_shard': (4, 'spark'), 'trident': (5, 'spark'), 'bone_needle': (4, 'spark'),
+    'shell': (5, 'spark'), 'shell_half': (5, 'spark'),
+}
+_MAX_WAKE_LENGTH = 70
+_NACRE_SHARD = 'bosses/ancient_whale/effects/whale_nacre_shard.png'
 _SHOT_DETAILS = {'bubble': '水泡', 'pink_ink': '粉色墨团', 'slime': '黏液团', 'blind': '墨团'}
 OCEAN_GRIP_MS = {'bubble': 2000, 'pink_ink': 3000}
 OCEAN_BLIND_MS = 3000
@@ -68,8 +78,12 @@ _SHOT_TEXTURES = {
     'arrow': 'water_arrow', 'blade': 'claw_blade', 'ripple': 'tail_ripple', 'fist': 'mantis_wave',
     'ink': 'octopus_ink', 'star': 'star_spine', 'ember': 'sea_cucumber_ember', 'pearl': 'pearl',
     'spine': 'puffer_spine', 'lure': 'lure_dart', 'trident': 'effects/boss_trident_gold.png',
-    'shell': 'enemies/enemy_trench_ammonite.png', 'tube_copy': 'enemies/enemy_trench_tubeworm.png',
-    'tentacle': 'octopus_tentacle',
+    'shell': 'ammonite_shell', 'tube_copy': 'enemies/enemy_trench_tubeworm.png',
+    'tentacle': 'octopus_tentacle', 'pearl_shard': _NACRE_SHARD,
+}
+_SKILL_SHOT_ART = {
+    'bite': 'shark-bite', 'armor_shard': 'trilobite-fragment', 'rune_blade': 'rune-blade',
+    'shell_half': 'shell-fragment', 'bone_needle': 'bone-needle',
 }
 # Base shapes remain readable by earlier LAN clients. The tint selects distinct artwork and contact geometry.
 _SHOT_VARIANTS = {
@@ -84,6 +98,7 @@ _SHOT_VARIANTS = {
         ('flounder', 'flounder_sand_wave', 'sand_wave'),
     )
 }
+_SHOT_VARIANTS[('spine', config.TRENCH_MINION_SKILLS['trench_urchin']['color'])] = ('urchin_spine', 'spine')
 # Older hosts sent the paired claw under this shape and tint.
 _SHOT_VARIANTS[('fist', (255, 142, 131))] = ('lobster_claws_closed', 'claw_wave')
 _LEGACY_AREA_TEXTURES = {'shock': 'jellyfish_discharge', 'slime': 'nudibranch_slime', 'claws': 'lobster_claws_closed'}
@@ -103,7 +118,7 @@ def _texture_path(stem):
 
 OCEAN_EFFECT_IMAGES = tuple(map(_texture_path, dict.fromkeys((
     *_SHOT_TEXTURES.values(), *(texture for texture, _ in _SHOT_VARIANTS.values()),
-    'ancient_nautilus_tucked', *_LEGACY_AREA_TEXTURES.values(),
+    'ancient_nautilus_tucked', 'trench_bone_ring', *_LEGACY_AREA_TEXTURES.values(),
 ))))
 
 
@@ -153,6 +168,13 @@ def _lobster_claw_image(pair):
     return pygame.transform.rotate(claw.subsurface(claw.get_bounding_rect(min_alpha=128)), -90)
 
 
+@lru_cache(maxsize=3)
+def _downward_nacre_shard(image):
+    # The whale also uses this shard. Its point is painted toward the upper right.
+    aligned = pygame.transform.rotate(image, -151)
+    return aligned.subsurface(aligned.get_bounding_rect(min_alpha=16))
+
+
 def _blit_ocean_image(surface, stem, center, size, angle=0, opacity=255):
     if stem is None:
         return False
@@ -161,6 +183,8 @@ def _blit_ocean_image(surface, stem, center, size, angle=0, opacity=255):
         return False
     if stem == 'lobster_claws_open':
         image = _lobster_claw_image(image)
+    elif stem == _NACRE_SHARD:
+        image = _downward_nacre_shard(image)
     rendered = isinstance(surface, RenderSurface)
     if rendered:
         center = surface.point(center)
@@ -191,6 +215,35 @@ def _shot_style(shape, color):
 
 def _ring_width(radius):
     return max(4, round(radius * .29))
+
+
+def _draw_shot_ring(surface, center, radius, outline, color, phase, opacity=255, *, live_at=None):
+    electric = outline == 'electric_ring'
+    image = skill_image('jellyfish-ring') if electric else image_asset('effects/ocean/trench_bone_ring.png')
+    if image is not None:
+        live_electric = electric and live_at is not None
+        pad = radius + (19 if live_electric else 2)
+        layer = effect_layer(surface, (2 * pad + 1, 2 * pad + 1))
+        local = (pad, pad)
+        # Keep the active rim readable even between the bright forks in the texture.
+        rim_width = min(4, radius - 1) if electric else _ring_width(radius)
+        Draw.circle(layer, (*color, opacity * 47 // 100), local, radius - 1, rim_width)
+        draw_sprite(layer, image, local, (radius * 2, radius * 2),
+                    angle=round(math.degrees(phase) / 8) % 45 * 8, opacity=opacity)
+        if live_electric:
+            anchor = pygame.Vector2(local)
+            for index in range(3):
+                angle = phase * .64 + index * math.tau / 3
+                radial = pygame.Vector2(math.cos(angle), math.sin(angle))
+                pulse = .5 + .5 * math.sin(live_at / 68 + index * 2)
+                start = anchor + radial * (radius - 3)
+                end = anchor + radial.rotate(18) * (radius + 8 + 5 * pulse)
+                draw_electric_arc(layer, start, end, (93, 202, 255),
+                                  round(150 + pulse * 85), live_at, index)
+                Draw.circle(layer, (212, 250, 255, round(115 + 128 * pulse)), end, 2)
+        blit_effect(surface, layer, (center[0] - pad, center[1] - pad))
+        return
+    draw_minion_ring(surface, center, radius, _ring_width(radius), color, phase, opacity, electric=electric)
 
 
 def rush_strike_pose(enemy, center, shape):
@@ -227,8 +280,8 @@ def draw_linked_needles(surface, shots, now):
         group.sort(key=lambda shot: shot.chain_index)
         for left, right in zip(group, group[1:]):
             if right.chain_index - left.chain_index == 1:
-                draw_minion_link(surface, (left.x, left.y), (right.x, right.y),
-                                 (255, 207, 123), now, left.chain_index)
+                draw_minion_arc(surface, (left.x, left.y), (right.x, right.y),
+                                (255, 181, 75), now, left.chain_index, opacity=194)
 
 
 class OceanHazard:
@@ -243,15 +296,22 @@ class OceanHazard:
             Draw.polygon(surface, self.tint, _turned_points(center, self.angle, points))
 
 
-def _draw_spell_shape(surface, center, angle, outline, color, size, opacity=255):
+def _draw_spell_shape(surface, center, angle, outline, color, size, opacity=255, *, texture=None, spin=0):
     across, length = size
+    if texture is not None and outline not in _SHOT_RINGS:
+        bounds = _shot_art_bounds(outline)
+        art_center, = _turned_points(center, angle, (bounds.center,), size)
+        pixels = (max(2, round(bounds.w * across)), max(2, round(bounds.h * length)))
+        # A tube copy travels plume-first in both the muzzle preview and the flying pose.
+        turn = 180 if outline == 'tube_copy' else spin
+        if _blit_ocean_image(surface, texture, art_center, pixels, angle + turn, opacity):
+            return
     if outline == 'bubble':
         draw_bubble(surface, center, across * 19, color, opacity)
         return
     if outline in _SHOT_RINGS:
         radius = max(6, round(_SHOT_CIRCLES[outline] * _SHOT_CONTACT_SIZE * max(size)))
-        draw_minion_ring(surface, center, radius, _ring_width(radius), color, math.radians(angle), opacity,
-                         electric=outline == 'electric_ring')
+        _draw_shot_ring(surface, center, radius, outline, color, math.radians(angle), opacity)
         return
     if outline in _SHOT_CIRCLES:
         radius = max(3, round(_SHOT_CIRCLES[outline] * _SHOT_SIZE * max(size)))
@@ -259,6 +319,12 @@ def _draw_spell_shape(surface, center, angle, outline, color, size, opacity=255)
         Draw.circle(surface, (*color, opacity * 4 // 5), center, radius, 3)
         Draw.circle(surface, (240, 251, 255, opacity * 3 // 4), center, max(2, radius - 2), 1)
         return
+    if name := _SKILL_SHOT_ART.get(outline):
+        bounds = _shot_art_bounds(outline)
+        art_center, = _turned_points(center, angle, (bounds.center,), size)
+        if skill_sprite(surface, name, art_center, (bounds.w * across, bounds.h * length),
+                        angle=round(angle), opacity=opacity):
+            return
     points = _turned_points(center, angle, _SHOT_OUTLINES[outline], (across * _SHOT_SIZE, length * _SHOT_SIZE))
     xs, ys = zip(*points)
     left, top = min(xs) - 4, min(ys) - 4
@@ -297,7 +363,12 @@ def draw_ocean_release(surface, enemy, skill, now):
         draw_cast_flash(surface, ocean_skill_origin(enemy), enemy.special_aim, skill['color'], age / 145)
     elif action in ('dive', 'divide') and not enemy.ocean_dash and 0 <= age < 240:
         anchor = enemy.rect().midbottom if action == 'dive' else enemy.rect().center
-        draw_minion_burst(surface, anchor, round(enemy.w * .74), skill['color'], age / 240,
+        progress = age / 240
+        width = enemy.w * (1 + progress)
+        if action == 'divide' and skill_sprite(surface, 'comb-split', anchor, (width, width * .72),
+                                              opacity=round(255 * (1 - progress))):
+            return
+        draw_minion_burst(surface, anchor, round(enemy.w * .74), skill['color'], progress,
                           sparks=6 if action == 'dive' else 3)
 
 
@@ -327,8 +398,9 @@ def draw_ocean_warning(surface, enemy, skill, now):
             draw_charge_path(surface, origin, arrival.center, enemy.w, color, progress)
             if action == 'rush' and progress > .18:
                 center, size = rush_strike_pose(enemy, arrival.center, skill['shape'])
-                _draw_spell_shape(surface, center, enemy.special_aim, skill['shape'], color, size,
-                                  round(105 * progress))
+                texture, outline = _shot_style(skill['shape'], color)
+                _draw_spell_shape(surface, center, enemy.special_aim, outline, color, size,
+                                  round(105 * progress), texture=texture)
         draw_glow(surface, origin, max(10, enemy.w // 2), color, round(85 + progress * 85))
         return
     if action in ('guard', 'divide'):
@@ -338,11 +410,10 @@ def draw_ocean_warning(surface, enemy, skill, now):
                          progress, 2 if action == 'guard' else 3)
         return
     texture, outline = _shot_style(skill['shape'], color)
-    bounds = _shot_art_bounds(outline)
     factor = .55 + progress * .25
     across, length = skill.get('size', (1., 1.))
     aspect = (1 + (across - 1) * .5, 1 + (length - 1) * .5)
-    size = tuple(max(3, round(value * k * factor)) for value, k in zip(bounds.size, aspect))
+    size = aspect[0] * factor, aspect[1] * factor
     distance = (20 if len(skill['angles']) > 1 else 7) + 5 * progress
     opacity = 120 + round(progress * 100)
     launches = tuple(_launches(enemy, skill))
@@ -353,8 +424,7 @@ def draw_ocean_warning(surface, enemy, skill, now):
     for x, y, angle in launches:
         center, = _turned_points((x, y), angle, ((0, distance),))
         centers.append(center)
-        if outline in _SHOT_RINGS or not _blit_ocean_image(surface, texture, center, size, angle, opacity):
-            _draw_spell_shape(surface, center, angle, outline, color, (aspect[0] * factor, aspect[1] * factor), opacity)
+        _draw_spell_shape(surface, center, angle, outline, color, size, opacity, texture=texture)
     if skill.get('effect') == 'chain':
         for i, (left, right) in enumerate(zip(centers, centers[1:])):
             draw_minion_link(surface, left, right, (255, 209, 140), now, i)
@@ -368,7 +438,7 @@ class OceanSkillShot(BossProjectile):
         self.homing_target = homing_target
         self.motion = motion
         self.shape = shape
-        self.max_lifetime = STRIKE_MS if motion == 'strike' else _LIFETIME_MS
+        self.max_lifetime = STRIKE_MS if motion == 'strike' else None
         self.tint = color
         self.travel = 0.
         self.reach = reach
@@ -396,16 +466,13 @@ class OceanSkillShot(BossProjectile):
 
     def update(self, target_x=None, target_y=None):
         age = config.game_ticks() - self.spawn_time
-        if age >= self.max_lifetime:
+        if self._expired(age):
             self.alive = False
             return
         if self.motion == 'strike':
             return
         step = _step_length(self.motion, self.speed, self.travel, self.reach)
         distance = self.travel + step
-        if self.reach is not None and distance > self.reach:
-            self.alive = False
-            return
         sway = 0
         if self.motion == 'wave':
             sway = _wave_offset(distance) - _wave_offset(self.travel)
@@ -428,8 +495,8 @@ class OceanSkillShot(BossProjectile):
         dx, dy = math.sin(rad), math.cos(rad)
         self.x += dx * step + dy * sway
         self.y += dy * step - dx * sway
-        if not (-self.r <= self.x <= config.SCREEN_WIDTH + self.r
-                and -self.r <= self.y <= config.SCREEN_HEIGHT + self.r):
+        # Include the painted silhouette and the longest wake when leaving the viewport.
+        if self._outside_screen(max(self.r * _SHOT_SIZE / _SHOT_CONTACT_SIZE + 20, _MAX_WAKE_LENGTH + 10)):
             self.alive = False
 
     def shatter_near(self, target):
@@ -442,7 +509,7 @@ class OceanSkillShot(BossProjectile):
         for offset in (-63, -23, 23, 63):
             x, y = _turned_points((self.x, self.y), angle + offset, ((0, 11),))[0]
             children.append(OceanSkillShot(x, y, angle + offset, 5.1, 'straight',
-                                          'pearl_shard', (255, 217, 153), reach=207))
+                                          'pearl_shard', (255, 217, 153), size=(1.2, 1.14)))
         return children
 
     def _heading(self):
@@ -495,31 +562,37 @@ class OceanSkillShot(BossProjectile):
             return
         texture, outline = _shot_style(shape, self.tint)
         if outline in _SHOT_RINGS:
-            draw_minion_ring(surface, center, self.r, _ring_width(self.r), self.tint, self.travel / 17,
-                             electric=outline == 'electric_ring')
+            _draw_shot_ring(surface, center, self.r, outline, self.tint, self.travel / 17,
+                            live_at=config.game_ticks())
             return
-        bounds = _shot_art_bounds(outline)
         angle = self._heading()
         across, length = self._scale()
         opacity = 255
         if self.motion == 'strike':
             opacity = max(0, 255 - round(165 * (config.game_ticks() - self.spawn_time) / STRIKE_MS))
-        if outline in ('shell', 'tube_copy'):
-            angle += 180
-            if outline == 'shell':
-                angle += self.travel * 2
-        width = _WAKES.get(outline, 0) + (4 if getattr(self, 'homing', False) else 0)
-        if width:
-            dx, dy = center[0] - self.prev_x, center[1] - self.prev_y
-            draw_minion_wake(surface, (center[0] - dx * 4, center[1] - dy * 4), center, self.tint, width)
+        if outline in _WAKES and self.travel > 2:
+            width, accent = _WAKES[outline]
+            tracking = getattr(self, 'homing', False)
+            distance = min(self.travel, _MAX_WAKE_LENGTH, 27 + self.r * 1.2 + 12 * tracking)
+            rad = math.radians(angle)
+            dx, dy = math.sin(rad), math.cos(rad)
+            tail = center[0] - dx * distance, center[1] - dy * distance
+            draw_minion_wake(surface, tail, center, self.tint, width + 2 * tracking,
+                             accent=accent, phase=self.travel / 62)
+            if outline in ('ripple', 'water_wave'):
+                for side in (-1, 1):
+                    offset = self.r * .54 * side
+                    crest = (center[0] + dy * offset, center[1] - dx * offset)
+                    wake = (crest[0] - dx * distance * .6, crest[1] - dy * distance * .6)
+                    draw_minion_wake(surface, wake, crest, self.tint, 4,
+                                     accent='foam', phase=self.travel / 62 + side * .12)
+            elif outline == 'ember':
+                draw_glow(surface, center, self.r + 8, (255, 126, 54), 206)
         if getattr(self, 'effect', None) == 'shatter':
-            draw_minion_ring(surface, center, 19 + round(2 * math.sin(self.travel / 10)), 3,
-                             (255, 209, 139), self.travel / 14, 116)
-        size = (max(2, round(bounds.w * across)), max(2, round(bounds.h * length)))
-        art_center, = _turned_points(center, angle, (bounds.center,), (across, length))
-        if _blit_ocean_image(surface, texture, art_center, size, angle, opacity):
-            return
-        _draw_spell_shape(surface, center, angle, outline, self.tint, (across, length), opacity)
+            radius = self.r + 6 + round(2 * math.sin(self.travel / 10))
+            draw_minion_ring(surface, center, radius, 3, (255, 209, 139), self.travel / 14, 150)
+        _draw_spell_shape(surface, center, angle, outline, self.tint, (across, length), opacity,
+                          texture=texture, spin=self.travel * 2 if outline == 'shell' else 0)
 
 
 def draw_player_ocean_stain(surface, player, now, scale=1):
@@ -567,11 +640,15 @@ def draw_ocean_blindness(surface, player, now):
     remaining = getattr(player, 'ocean_blind_until', 0) - now
     if remaining <= 0:
         return
+    bounds = config.SCREEN_WIDTH, config.SCREEN_HEIGHT
+    opacity = round(255 * min(1, remaining / 260))
+    center = tuple(edge / 2 for edge in bounds)
+    if skill_sprite(surface, 'ink-overlay', center, bounds, opacity=opacity):
+        return
     ink = _ink_screen()
     if remaining < 260:
         ink = ink.copy()
         ink.set_alpha(round(255 * remaining / 260))
-    bounds = config.SCREEN_WIDTH, config.SCREEN_HEIGHT
     if isinstance(surface, RenderSurface):
         surface.blit(ink, (0, 0), logical_size=bounds, static=True)
     else:

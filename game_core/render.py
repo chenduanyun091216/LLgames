@@ -59,6 +59,13 @@ class RenderSurface:
     def get_size(self):
         return self.logical_size
 
+    def project(self, viewport):
+        target = RenderSurface(self.surface, self.logical_size, viewport.size, viewport.topleft,
+                               desktop_ui=self.desktop_ui, blit_flags=self.blit_flags)
+        target._dirty_rows = self._dirty_rows
+        target.tile = self.tile
+        return target
+
     def point(self, position):
         x, y = position
         ox, oy = self.offset

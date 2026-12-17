@@ -1,4 +1,4 @@
-"""Specialist ordnance. The six numbers per round also travel in room snapshots."""
+"""Specialist ordnance. The six fields per round also travel in room snapshots."""
 import math
 from enum import IntEnum
 
@@ -53,10 +53,8 @@ def ray_hits(ray, body):
 def advance_special(world, shot, previous_y, children):
     """Return true when the parent round was spent."""
     x, y, vx, vy, expires, kind = shot
-    left = expires - world.clock
-    if kind == Round.CAPSULE and left <= 0:
-        spread(children, (x, y), math.atan2(vy, vx), (-28, 0, 28), 3.9,
-               world.clock + 134, Round.SHARD)
+    if kind == Round.CAPSULE and world.clock >= expires:
+        spread(children, (x, y), math.atan2(vy, vx), (-28, 0, 28), 3.9, None, Round.SHARD)
         world.effect('cover', (x, y), SHOT_TINT[kind])
         return True
     if kind in (Round.MINE, Round.BOUNCED_MINE):
@@ -70,9 +68,8 @@ def advance_special(world, shot, previous_y, children):
                     shot[5] = Round.BOUNCED_MINE
                 else:
                     shot[2:] = [0, 0, world.clock + 44, Round.ARMED_MINE]
-    elif kind == Round.ARMED_MINE and left <= 0:
-        spread(children, (x, y - 2), -math.pi / 2, (-71, -32, 0, 32, 71), 4.,
-               world.clock + 82, Round.CINDER)
+    elif kind == Round.ARMED_MINE and world.clock >= expires:
+        spread(children, (x, y - 2), -math.pi / 2, (-71, -32, 0, 32, 71), 4., None, Round.CINDER)
         world.effect('evac_mortar_impact', (x, y), SHOT_TINT[kind])
         return True
     elif kind == Round.CINDER:
@@ -89,28 +86,37 @@ def advance_special(world, shot, previous_y, children):
 def draw_round(surface, shot, camera, clock):
     bx, y, dx, dy, end, kind = shot
     x = bx - camera
-    if not -30 < x < 990:
+    if not -48 < x < surface.get_size()[0] + 48:
         return
     if kind in (Round.PULSE, Round.HEAVY):
-        w, h = (28, 17) if kind == Round.HEAVY else (23, 13)
+        w, h = (30, 18) if kind == Round.HEAVY else (27, 15)
         effect_trail(surface, 'amber_bolt', x, y, dx, dy, w, h)
     elif kind == Round.CAPSULE:
-        effect_sprite(surface, 'capsule', x, y, 27, 20, angle=clock // 3 * 10,
-                      opacity=155 if end - clock < 13 and clock % 8 < 4 else 255)
+        speed = math.hypot(dx, dy)
+        charging = end - clock < 13
+        if speed:
+            ux, uy = dx / speed, dy / speed
+            tail = x - ux * 39, y - uy * 39
+            effect_beam(surface, 'effects/skills/ice-link.png', tail, (x, y), 16,
+                        opacity=225 if charging else 160)
+        effect_sprite(surface, 'capsule', x, y, 33, 25, angle=clock // 3 * 10)
     elif kind in BREAKABLE:
         armed = kind == Round.ARMED_MINE
-        effect_sprite(surface, 'mine', x, y, 24, 19, angle=0 if armed else clock // 3 * 12,
-                      opacity=150 if armed and clock % 8 < 4 else 255)
+        if armed:
+            size = 27 + 7 * (clock % 16) / 16
+            effect_sprite(surface, 'energy_shield', x, y, size, size,
+                          opacity=110 + clock % 8 * 14, tint=(255, 147, 76))
+        effect_sprite(surface, 'mine', x, y, 28, 22, angle=0 if armed else clock // 3 * 12)
     elif kind == Round.HALO:
         effect_sprite(surface, 'energy_shield', x, y, 19, 19, tint=(222, 166, 255))
     else:
         art = {Round.FROST: 'ice_blades', Round.CINDER: 'amber_bolt', Round.SHARD: 'cyan_bolt'}[kind]
-        effect_trail(surface, art, x, y, dx, dy, 24, 13)
+        effect_trail(surface, art, x, y, dx, dy, 32, 16)
 
 
 def draw_rays(surface, rays, camera, clock):
     for x1, y1, x2, y2, start, end, _, tint in rays:
-        if max(x1, x2) < camera or min(x1, x2) > camera + 960:
+        if max(x1, x2) < camera or min(x1, x2) > camera + surface.get_size()[0]:
             continue
         x1, x2 = x1 - camera, x2 - camera
         if clock < start:

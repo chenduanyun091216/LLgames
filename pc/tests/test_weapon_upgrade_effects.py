@@ -89,7 +89,7 @@ class WeaponUpgradeEffectsTests(unittest.TestCase):
             with self.subTest(level=level):
                 game = self.game('sniper', level)
                 self.fire(game, 0).assert_not_called()
-                self.assertAlmostEqual(game.bullets[0].damage, 3.25 + .7 * level)
+                self.assertAlmostEqual(game.bullets[0].damage, 3.0 + .7 * level)
                 game.player.sniper_shots = 3
                 self.fire(game, chance).assert_called_once_with()
                 self.assertEqual(game.player.sniper_haste_until, 0)
@@ -104,6 +104,34 @@ class WeaponUpgradeEffectsTests(unittest.TestCase):
                     self.assertFalse(game.player.can_shoot(now))
                     game.player.last_shot_time -= 1
                     self.assertTrue(game.player.can_shoot(now))
+
+    def test_sniper_damage_balance(self):
+        self.assertEqual(config.CAMPAIGN_BULLET_DAMAGE['sniper'], 3.0)
+        self.assertEqual(config.SNIPER_MISSILE_DAMAGE, (2.0, 2.4, 2.775))
+
+    def test_sniper_normal_round_stops_at_first_enemy(self):
+        for endless in (False, True):
+            for boss_fight in (False, True):
+                with self.subTest(endless=endless, boss_fight=boss_fight):
+                    game = self.game('sniper', 3, endless)
+                    game.mobile_controls.auto_fire = False
+                    if boss_fight:
+                        start_boss = game._trigger_infinite_boss if endless else game._trigger_boss
+                        start_boss()
+                        game.boss.entered, game.boss.y = True, 100
+
+                    targets = []
+                    for y in (405, 315, 225):
+                        enemy = Enemy(config.ENEMY_DEFS[0])
+                        enemy.x, enemy.y, enemy.speed, enemy.max_hp = game.player.x, y, 0, 100
+                        targets.append(enemy)
+                    game.enemies = targets
+                    self.fire(game, 0).assert_not_called()
+                    for _ in range(40):
+                        game.update()
+
+                    self.assertAlmostEqual(targets[0].damage_taken, 5.1)
+                    self.assertEqual([target.damage_taken for target in targets[1:]], [0, 0])
 
     def test_rifle_explosion_hits_primary_and_nearby_enemies_once(self):
         for boss_fight in (False, True):

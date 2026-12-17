@@ -94,6 +94,17 @@ class Operations:
     def relay_box(relay):
         return pygame.Rect(relay[0] - 19, relay[1] - 58, 38, 58)
 
+    def by_cell(self, actor):
+        return abs(actor.x - self.cell[0]) < 52 and abs(actor.y - self.cell[1]) < 55
+
+    def by_socket(self, actor, terrain):
+        socket = self.current.gate - 78
+        return abs(actor.x - socket) < 58 and abs(actor.y - terrain.floor_y(socket)) < 55
+
+    @staticmethod
+    def by_relay(actor, relay):
+        return actor.grounded and abs(actor.x - relay[0]) < 52 and abs(actor.y - relay[1]) < 50
+
     def strike_relay(self, world, relay, damage, point):
         if relay[2] <= 0:
             return
@@ -139,7 +150,7 @@ class Operations:
                     self.cell = (self.cell[0], world.terrain.floor_y(self.cell[0]))
                     self.carrier = None
                 for actor in living:
-                    if actor.pressed('use') and abs(actor.x - self.cell[0]) < 52 and abs(actor.y - self.cell[1]) < 55:
+                    if actor.pressed('use') and self.by_cell(actor):
                         self.carrier = actor.slot
                         world.effect('evac_cargo', self.cell, (140, 235, 244))
                         if self.wave == 1:
@@ -147,9 +158,7 @@ class Operations:
                         break
                 return
             self.cell = (carrier.x, carrier.y - 58)
-            socket = spec.gate - 78
-            if not (carrier.pressed('use') and abs(carrier.x - socket) < 58
-                    and abs(carrier.y - world.terrain.floor_y(socket)) < 55):
+            if not (carrier.pressed('use') and self.by_socket(carrier, world.terrain)):
                 return
         elif spec.task == 'command':
             squad = [unit for unit in world.units if unit.get('operation') == self.index]
@@ -171,8 +180,7 @@ class Operations:
                 return
         elif spec.task == 'breach':
             for relay in self.relays:
-                if relay[2] and any(actor.grounded and actor.pressed('use') and abs(actor.x - relay[0]) < 52
-                                    and abs(actor.y - relay[1]) < 50 for actor in living):
+                if relay[2] and any(actor.pressed('use') and self.by_relay(actor, relay) for actor in living):
                     # A player in cover can also dismantle the relay at close range.
                     if world.clock % 10 == 0:
                         self.strike_relay(world, relay, 1, self.relay_box(relay).center)

@@ -10,6 +10,34 @@ from game_core.modes.run_gun.stage import STAGES
 
 
 class TerrainCrossingsTests(unittest.TestCase):
+    def test_jump_pressed_before_landing_uses_the_full_buffer_window(self):
+        for landing_tick, distance in ((8, 22), (9, 26)):
+            with self.subTest(landing_tick=landing_tick):
+                game = RunGun(auto_fire=False)
+                game.y -= distance
+                game.vy, game.grounded, game.support = 55, False, None
+                game.keys.add(pygame.K_SPACE)
+                game.command('jump')
+                for _ in range(landing_tick - 1):
+                    game.step()
+                    self.assertFalse(game.grounded)
+                game.step()
+                self.assertTrue(game.grounded)
+                game.step()
+                self.assertEqual(game.vy < 0, landing_tick == 8)
+
+    def test_fall_clears_a_buffered_jump_before_returning_to_the_checkpoint(self):
+        game = RunGun(auto_fire=False)
+        game.y, game.grounded, game.support = 595, False, None
+        game.keys.add(pygame.K_SPACE)
+        game.command('jump')
+        game.step()
+        self.assertEqual((game.x, game.y), game.checkpoint)
+        for _ in range(2):
+            game.step()
+            self.assertTrue(game.grounded)
+            self.assertEqual(game.y, game.checkpoint[1])
+
     def test_ladder_can_be_climbed_held_and_descended_while_shooting(self):
         game = RunGun()
         game.x, game.y = 728, 474

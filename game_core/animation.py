@@ -18,7 +18,7 @@ DOWNWARD_LASER_POSES = {
 LASER_ART_MOUTHS = {
     'boss_crab': (.50, .54),
     'boss_octopus': (.52, .54),
-    'boss_shark': (.52, .79),
+    'boss_shark': (.53, .76),
     'boss_dragon': (.67, .38),
 }
 
@@ -45,11 +45,16 @@ def _body_pose(sprite, name, swing):
     left, right = IDLE_BODY_TRAVEL[name]
     result = pygame.Surface((width, height), pygame.SRCALPHA)
     # The canvas and body center stay fixed so the pose cannot move the hitbox.
+    start, shift = 0, 0
     for x in range(width):
         edge = (2 * x - width + 1) / width
         travel = left if edge < 0 else right
-        shift = round(height * travel * swing * edge ** 2)
-        result.blit(sprite, (x, shift), (x, 0, 1, height))
+        offset = round(height * travel * swing * edge ** 2)
+        if offset != shift:
+            if x > start:
+                result.blit(sprite, (start, shift), (start, 0, x - start, height))
+            start, shift = x, offset
+    result.blit(sprite, (start, shift), (start, 0, width - start, height))
     return result
 
 

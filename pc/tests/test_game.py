@@ -16,8 +16,14 @@ from game_core.render import RenderSurface
 from run import main
 
 
+def _battle_window_point(game, point):
+    viewport = game.boss_arena_rect(pygame.Rect(config.VIEW_OFFSET, config.VIEW_SIZE))
+    scale = viewport.w / config.SCREEN_WIDTH
+    return viewport.x + round(point[0] * scale), viewport.y + round(point[1] * scale)
+
+
 class DesktopGameTests(unittest.TestCase):
-    def test_infinite_death_automatically_revives_after_five_seconds(self):
+    def test_infinite_death_automatically_starts_a_one_second_revive(self):
         pygame.init()
         self.addCleanup(pygame.quit)
         pygame.display.set_mode((960, 720))
@@ -26,8 +32,9 @@ class DesktopGameTests(unittest.TestCase):
         game._begin_infinite_run()
         game.player.x, game.player.y = 123, 234
         game.score = 320
-        with patch('pygame.time.get_ticks', return_value=1000) as ticks:
-            game._player_defeated('test')
+        with patch('pygame.time.get_ticks', return_value=1000) as ticks, \
+                patch.object(config, 'campaign_time_ms', None):
+            game._damage_player(1000, game.max_player_hp + 1, 'test')
             self.assertEqual(game.state, GameState.INFINITE_CONTINUE)
             ticks.return_value = 5999
             game.update()
@@ -35,10 +42,22 @@ class DesktopGameTests(unittest.TestCase):
             self.assertEqual((game.player.x, game.player.y, game.score), (123, 234, 320))
             ticks.return_value = 6000
             game.update()
+            self.assertEqual(game.state, GameState.INFINITE_REVIVING)
+            self.assertEqual((game.player.x, game.player.y, game.player_hp), (123, 234, 0))
+            ticks.return_value = 6999
+            game.update()
+            self.assertEqual(game.state, GameState.INFINITE_REVIVING)
+            self.assertEqual((game.player.x, game.player.y, game.player_hp), (123, 234, 0))
+            ticks.return_value = 7000
+            game.update()
         self.assertEqual(game.state, GameState.PLAYING)
         self.assertEqual((game.score, game.revive_count, game.player_hp), (0, 1, game.max_player_hp))
         self.assertEqual((game.player.x, game.player.y),
                          (config.SCREEN_WIDTH // 2, config.GAME_AREA_BOTTOM - 14))
+        game._damage_player(7999, 1, 'test')
+        self.assertEqual(game.player_hp, game.max_player_hp)
+        game._damage_player(8000, 1, 'test')
+        self.assertEqual(game.player_hp, game.max_player_hp - 1)
 
     def test_infinite_exit_requires_one_uninterrupted_hold(self):
         pygame.init()
@@ -98,6 +117,46 @@ class DesktopGameTests(unittest.TestCase):
                 self.assertEqual(game.player.gold, 0)
             self.assertNotIn(f'upgrade:{weapon}', game._mobile_shop_rects())
 
+    def test_campaign_health_click_leaves_rage_to_keyboard_shortcuts(self):
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        config.update_mobile_view(pygame.display.set_mode((960, 540)).get_size())
+        game = Game(desktop_controls=True)
+        with patch.object(config, 'game_ticks', return_value=1000) as clock:
+            game._start_game('hard')
+            normal_speed = game._player_speed(game.player, 1000)
+            health = game._hud_controls()[1]
+            game.handle_events([pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=health.center, button=1)])
+            self.assertEqual(game.player.rage_until, 0)
+            self.assertEqual(game.rage_banner_until, 0)
+
+            game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_p, mod=0)])
+            self.assertEqual(game.player.rage_until, 21000)
+            clock.return_value = 2000
+            game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_p, mod=pygame.KMOD_CTRL)])
+            self.assertEqual(game.player.rage_until, 22000)
+            self.assertAlmostEqual(game._player_speed(game.player, 21999), normal_speed * 1.25)
+            self.assertAlmostEqual(game._player_speed(game.player, 22000), normal_speed)
+
+    def test_infinite_health_click_and_keyboard_share_rage_cooldown(self):
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        config.update_mobile_view(pygame.display.set_mode((960, 540)).get_size())
+        game = Game(desktop_controls=True)
+        with patch.object(config, 'game_ticks', return_value=1000) as clock:
+            game._start_infinite_game()
+            health = game._hud_controls()[1]
+            game.handle_events([pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=health.center, button=1)])
+            self.assertEqual(game.player.rage_until, 21000)
+
+            shortcut = pygame.event.Event(pygame.KEYDOWN, key=pygame.K_p, mod=0)
+            clock.return_value = 60999
+            game.handle_events([shortcut])
+            self.assertEqual(game.player.rage_until, 21000)
+            clock.return_value = 61000
+            game.handle_events([shortcut])
+            self.assertEqual(game.player.rage_until, 81000)
+
     def test_shop_damage_upgrade_repeats_and_follows_the_level_checkpoint(self):
         pygame.init()
         self.addCleanup(pygame.quit)
@@ -109,8 +168,9 @@ class DesktopGameTests(unittest.TestCase):
         game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_b, mod=0)])
         self.assertEqual(game.state, GameState.SHOP)
         rect = game._mobile_shop_rects()['damage_upgrade']
+        pos = _battle_window_point(game, rect.center)
         for gold, bonus in ((399, 10), (199, 20), (199, 20)):
-            game.handle_events([pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=rect.center)])
+            game.handle_events([pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=pos)])
             self.assertEqual((game.player.gold, game.damage_bonus_percent), (gold, bonus))
         self.assertIn('还差 1', game.shop_notice)
 
@@ -319,7 +379,7 @@ class DesktopGameTests(unittest.TestCase):
                 self.assertTrue(child.sniper_can_hit_original)
                 damage_before = original.damage_taken
                 game._apply_bullet_passive(original, child, now)
-                self.assertAlmostEqual(original.damage_taken - damage_before, child.damage * .05)
+                self.assertAlmostEqual(original.damage_taken - damage_before, child.damage * .25)
                 game._apply_bullet_passive(other, child, now)
                 self.assertAlmostEqual(other.damage_taken, child.damage)
                 break
@@ -883,10 +943,7 @@ class DesktopGameTests(unittest.TestCase):
         self.assertEqual(draw_button.call_args_list[0].args[0], '-')
 
         def click(position, event_type=pygame.MOUSEBUTTONDOWN):
-            x, y = position
-            sx = config.VIEW_SIZE[0] / config.SCREEN_WIDTH
-            sy = config.VIEW_SIZE[1] / config.SCREEN_HEIGHT
-            pos = (round(x * sx + config.VIEW_OFFSET[0]), round(y * sy + config.VIEW_OFFSET[1]))
+            pos = _battle_window_point(game, position)
             game.handle_events([pygame.event.Event(event_type, button=1, pos=pos)])
 
         buttons = {action: center for action, center, *_ in game.mobile_controls._buttons(game)}

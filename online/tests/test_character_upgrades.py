@@ -80,17 +80,23 @@ class OnlineCharacterUpgradesTests(unittest.TestCase):
             roll.assert_called_once_with()
 
         game._damage_target = first
-        game._damage_player(config.game_ticks(), 100, 'test')
+        now = config.game_ticks()
+        with game._capture_sounds():
+            game._damage_player(now, 100, 'test', hit_feedback=True)
         self.assertEqual((first.hp, second.hp), (5, 5))
         data = json.loads(json.dumps(game.snapshot()))
         self.assertEqual([p['character_upgrades']['fire'] for p in data['world']['players']], [3, 3])
-        self.assertEqual([p['fire_shield_hits'] for p in data['world']['players']], [4, 5])
+        self.assertEqual([p['fire_shield_hits'] for p in data['world']['players']], [3, 4])
+        self.assertEqual([p['animation_hit_at'] for p in data['world']['players']], [now, None])
+        self.assertEqual(data['events'][-1]['key'], 'player_hit')
         surface = pygame.Surface(game.world_size)
         presentation = Presentation(surface, integrated=True)
         with patch('online.adapters.presentation.play_sound'):
             presentation.apply(data, local_slot=2)
+        impacts = [effect for effect in presentation.view.explosions if effect.element == 'fire_shield']
+        self.assertEqual([(impact.x, impact.y) for impact in impacts], [first.rect().center])
         presentation.draw()
-        self.assertEqual(presentation.view.player.fire_shield_hits, 5)
+        self.assertEqual(presentation.view.player.fire_shield_hits, 4)
         self.assertEqual(presentation.view.player.character_upgrades, {'fire': 3})
 
     def test_water_and_radiation_reach_living_teammates(self):
@@ -106,6 +112,13 @@ class OnlineCharacterUpgradesTests(unittest.TestCase):
             game.action(2, 'dart')
         self.assertEqual([p.swift_field_until for p in (first, second)], [now + 5000] * 2)
         self.assertEqual([p.radiation_field_until for p in (first, second)], [now + 8000] * 2)
+        presentation = Presentation(pygame.Surface(game.world_size), integrated=True)
+        with patch('online.adapters.presentation.play_sound'):
+            presentation.apply(json.loads(json.dumps(game.snapshot())), local_slot=2)
+        self.assertEqual(presentation.view.player.character, 'radiation')
+        with patch('game_core.game.draw_swift_tide') as tide:
+            presentation.draw()
+        tide.assert_called_once_with(config.SCR, presentation.time_ms, now + 5000)
         first.character_upgrades['radiation'] = 3
         for player in (first, second):
             player.last_shot_time = now

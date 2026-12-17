@@ -79,29 +79,44 @@ def prepare_web_panorama(level, size, variant):
     key = level, size, variant
     if _prepared_panorama is not None and _prepared_panorama[0] == key:
         return
+    scrolling = level != 12
+    name = f'bg{level}' if scrolling else 'whale-water'
     image_root = Path(asset_loader.ASSET_DIR)
-    directory = (image_root.with_name(variant) if variant else image_root) / 'backgrounds' / f'bg{level}-bands'
+    directory = (image_root.with_name(variant) if variant else image_root) / 'backgrounds' / f'{name}-bands'
     metadata = directory / 'size.txt'
     if not metadata.is_file():
         return
     width, height, band_height = map(int, metadata.read_text().split())
-    scale = max(size[0] / width, 1.5 * size[1] / height)
-    dest_height = round(height * scale)
-    crop_width = min(width, max(1, round(size[0] / scale)))
+    if scrolling:
+        scale = max(size[0] / width, 1.5 * size[1] / height)
+        dest_height = round(height * scale)
+        crop_width = min(width, max(1, round(size[0] / scale)))
+        crop_height = height
+    else:
+        # Match the centered crop of the whale's static water background.
+        dest_height = size[1]
+        crop_width = min(width, max(1, round(height * size[0] / size[1])))
+        crop_height = min(height, max(1, round(width * size[1] / size[0])))
+    crop_left, crop_top = (width - crop_width) // 2, (height - crop_height) // 2
+    crop_bottom = crop_top + crop_height
     panorama = pygame.Surface((size[0], dest_height), depth=32)
-    shade = pygame.Surface((size[0], math.ceil(band_height * dest_height / height) + 1), pygame.SRCALPHA)
-    shade.fill((20, 39, 48, 76))
-    for top in range(0, height, band_height):
+    shade = None
+    if scrolling:
+        shade = pygame.Surface((size[0], math.ceil(band_height * dest_height / height) + 1), pygame.SRCALPHA)
+        shade.fill((20, 39, 48, 76))
+    for top in range(crop_top // band_height * band_height, crop_bottom, band_height):
         # smoothscale writes channels in source order, so both surfaces must use the same masks.
         band = pygame.image.load(str(directory / f'{top}.jpg')).convert(panorama)
-        source = band.subsurface(((width - crop_width) // 2, 0, crop_width, band.get_height()))
-        y = round(top * dest_height / height)
-        h = round((top + band.get_height()) * dest_height / height) - y
+        start, end = max(crop_top, top), min(crop_bottom, top + band.get_height())
+        source = band.subsurface((crop_left, start - top, crop_width, end - start))
+        y = round((start - crop_top) * dest_height / crop_height)
+        h = round((end - crop_top) * dest_height / crop_height) - y
         if h:
             dest = panorama.subsurface((0, y, size[0], h))
             pygame.transform.smoothscale(source, dest.get_size(), dest)
-            dest.blit(shade, (0, 0))
-        if top + band.get_height() == height:
+            if shade is not None:
+                dest.blit(shade, (0, 0))
+        if end == crop_bottom:
             _prepared_panorama = key, panorama
             _web_panoramas[key] = panorama
         yield
@@ -115,7 +130,7 @@ def set_web_panorama_reduction(previous_size, reduced_size):
 
 def is_web_panorama_reduction(previous, requested):
     """An in-progress banded panorama can finish at the original size after an automatic reduction."""
-    return (previous is not None and requested[0] != 12 and previous[0] == requested[0] and previous[2] == requested[2]
+    return (previous is not None and previous[0] == requested[0] and previous[2] == requested[2]
             and _web_reduction == (previous[1], requested[1]))
 
 
@@ -128,6 +143,8 @@ def load_panorama(level, size, variant):
           (previous := _web_panoramas.get((level, _web_reduction[0], variant))) is not None):
         height = round(previous.get_height() * size[1] / _web_reduction[0][1])
         panorama = pygame.transform.smoothscale(previous, (size[0], height))
+    elif level == 12:
+        panorama = cover_image_asset('backgrounds/whale-water', size, variant=variant)
     else:
         panorama = _load_shaded_panorama(level, size, variant)
     if asset_loader._BROWSER and panorama is not None:

@@ -9,8 +9,9 @@ from time import perf_counter, sleep
 
 import pygame
 
-from . import asset_loader, config
+from . import asset_loader, boss_hud, config
 from .config import FPS
+from .modes.run_gun.controls import web_toolbar
 from .render import RenderSurface, trim_transparent
 
 
@@ -41,27 +42,17 @@ def _load_desktop_level_art(level, size, variant, title_assets, effect_assets):
     return panorama, images
 
 
-def _load_browser_level_art(level, size, variant, title_assets, effect_assets):
-    from .background import load_panorama, make_background
+def _load_browser_level_art(level, size, variant, effect_assets):
+    from .background import load_panorama
 
+    yield load_panorama(level, size, variant)
     if level == 12:
         from .bosses.whale_scene import background, jaw_layers
-        yield background('outside', size, variant)
+
         for phase in ('inhaling', 'inside'):
             background(phase, size, variant)
             yield
         jaw_layers(size, size, variant)
-        yield
-    else:
-        panorama = load_panorama(level, size, variant)
-        yield panorama
-        if panorama is not None:
-            make_background(level, art_size=size, scrolling=True)
-            yield
-    for filename in title_assets:
-        image = asset_loader.image_asset(filename)
-        if image is not None:
-            trim_transparent(image)
         yield
     for filename in effect_assets:
         asset_loader.image_asset(filename)
@@ -76,6 +67,7 @@ class _CampaignPreload:
         self.panorama = None
         self.remaining = None
         self.bands = None
+        self.title_images = iter(())
         self.busy_frames = 0
 
     def advance(self, level, size, *, browser_ready, logical_background=True, busy_band_interval=0):
@@ -91,33 +83,37 @@ class _CampaignPreload:
             self.key = key
             self.panorama = None
             boss_key = config.BOSS_DEFS[config.LEVEL_CONFIGS[level - 1]['boss_idx']]['key']
-            assets = level_title_assets(level), BOSS_EFFECT_IMAGES.get(boss_key, ())
+            title_assets = level_title_assets(level)
+            effects = tuple(dict.fromkeys((*_boss_entry_images(level, browser=self.submit is None),
+                                           *BOSS_EFFECT_IMAGES.get(boss_key, ()))))
             if self.submit is not None:
-                self.task = self.submit(_load_desktop_level_art, *key, *assets)
+                self.task = self.submit(_load_desktop_level_art, *key, title_assets, effects)
             else:
                 if not keep_bands:
-                    self.bands = prepare_web_panorama(*key) if level != 12 else None
+                    self.bands = prepare_web_panorama(*key)
+                    self.title_images = iter(title_assets)
                     self.busy_frames = 0
-                self.remaining = _load_browser_level_art(*key, *assets)
+                self.remaining = _load_browser_level_art(*key, effects)
         if self.task is not None and self.task.done():
             self.panorama, images = self.task.result()
             asset_loader.remember_prepared_images(images)
             self.task = None
             if self.panorama is not None and logical_background and level != 12:
                 make_background(level, art_size=size, scrolling=True)
-        if self.bands is not None:
-            if not browser_ready:
-                if not busy_band_interval:
-                    return self.panorama
+        if browser_ready or busy_band_interval:
+            if self.bands is not None:
                 self.busy_frames += 1
-                if self.busy_frames < busy_band_interval:
+                if browser_ready or self.busy_frames >= busy_band_interval:
+                    self.busy_frames = 0
+                    if next(self.bands, True) is True:
+                        self.bands = None
                     return self.panorama
-            # Only the band iterator gets a low-frequency turn in busy combat.
-            # Missing band files, whole images, text and whale art wait for a ready frame.
-            self.busy_frames = 0
-            if next(self.bands, True) is True:
-                self.bands = None
-            return self.panorama
+            if filename := next(self.title_images, None):
+                # These previews fit between band loads. Larger assets wait for spare frame time.
+                image = asset_loader.image_asset(asset_loader.level_title_preview_path(filename))
+                if image is not None:
+                    trim_transparent(image)
+                return self.panorama
         if browser_ready and self.remaining is not None:
             try:
                 panorama = next(self.remaining)
@@ -145,7 +141,97 @@ def _enemy_images(view):
             for enemy in view.level_enemy_defs]
 
 
-def _new_enemy_action_art(view, prepared):
+def _boss_entry_images(level, *, browser=False):
+    from .game import level_title_assets
+
+    boss = config.BOSS_DEFS[config.LEVEL_CONFIGS[level - 1]['boss_idx']]['key']
+    base = level_title_assets(level)[-1]
+    if boss == 'boss_zongzong':
+        return base, asset_loader.sprite_sheet_path('boss_zongzong_expressions')
+    if boss == 'boss_mecha_lizard':
+        return base, asset_loader.sprite_sheet_path('boss_mecha_lizard')
+    if boss == 'boss_orochi':
+        from .bosses.orochi import OrochiBoss
+
+        return (base, *OrochiBoss.ENTRY_ART)
+    if boss == 'boss_shieldfish':
+        from .bosses.trench import ShieldfishBoss
+
+        atlas = ShieldfishBoss.POSES
+        if browser:
+            directory = atlas.removesuffix('.png')
+            return (base, *(f'{directory}/{index}.png' for index in range(6)))
+        return base, atlas
+    return (base,)
+
+
+class _BrowserBossEntryPreload:
+    def __init__(self):
+        self.key = None
+        self.steps = iter(())
+
+    @staticmethod
+    def _steps(level, size):
+        if level == 11:
+            from .background import trench_boss_art
+
+            trench_boss_art(size)
+            yield
+        for filename in _boss_entry_images(level, browser=True):
+            asset_loader.image_asset(filename)
+            yield
+
+    def advance(self, level, size):
+        key = level, size, asset_loader.image_variant()
+        if key != self.key:
+            self.key = key
+            self.steps = self._steps(level, size)
+        return next(self.steps, True) is not True
+
+
+def _prepare_battle_entry_art(game, view_size):
+    from .animation import frame
+
+    arena = game._fit_battlefield(pygame.Rect((0, 0), view_size))
+    yield from game.mobile_controls.prepare_button_art(game, arena.w / config.SCREEN_WIDTH)
+    if game.desktop_controls:
+        yield from _prepare_desktop_battle_ui(game, arena)
+    if game.web:
+        game.player._prepare_breath_base()
+        yield
+        name = game.player._sprite_name() + '_run'
+        for index in range(4):
+            frame(name, index)
+            yield
+        for filename in _enemy_images(game):
+            asset_loader.image_asset(filename)
+            yield
+
+
+def _prepare_desktop_battle_ui(game, arena):
+    from .game import DESKTOP_HUD_KEYS, RAGE_KEY
+
+    # Use the actual HUD drawing path to warm glyphs at the projected size.
+    target = RenderSurface(pygame.Surface((1, 1), pygame.SRCALPHA), config.SCR.get_size(),
+                           arena.size, (0, 0), desktop_ui=True)
+    buttons = game.mobile_controls._buttons(game, safe_top=0)
+    keys = (*DESKTOP_HUD_KEYS, RAGE_KEY, *(game.desktop_button_key(action) for action, *_ in buttons))
+    for key in keys:
+        game._draw_keycap(key, (0, 0), target=target)
+        yield
+
+    for draw in (game._draw_hud, lambda: game.mobile_controls.draw(target, game)):
+        screen, insets = config.SCR, config.WEB_SAFE_INSETS
+        config.SCR = target
+        config.WEB_SAFE_INSETS = insets[0], 0, insets[2], insets[3]
+        try:
+            draw()
+        finally:
+            config.SCR, config.WEB_SAFE_INSETS = screen, insets
+        yield
+
+
+def _new_combat_art(view, prepared):
     keys = ({enemy.edef['key'] for enemy in view.enemies} & config.ENEMY_ACTION_KEYS) - prepared
     prepared.update(keys)
     images = [f'animations/enemies/enemy_{key}_action.png' for key in sorted(keys)]
@@ -154,12 +240,13 @@ def _new_enemy_action_art(view, prepared):
     if view.difficulty and pool_key not in prepared:
         prepared.add(pool_key)
         images.extend(_enemy_images(view))
+        images.extend(_boss_entry_images(level))
     if level == 11 and 'boss_shieldfish' not in prepared:
         from .background import trench_boss_image
 
         prepared.add('boss_shieldfish')
         images.extend(asset_loader.sprite_sheet_path(f'enemy_{key}') for key in config.TRENCH_ENEMY_KEYS)
-        images.extend(('bosses/shieldfish/anim_boss_shieldfish.png', 'bosses/shieldfish/effects/trench_roll.png'))
+        images.append('bosses/shieldfish/effects/trench_roll.png')
         images.append(trench_boss_image(config.VIEW_SIZE))
     return images
 
@@ -309,7 +396,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     from .animation import clear_sprite_cache, frame as animation_frame, player_combat_sheets
     from .asset_loader import image_asset
     from .background import (background_art, clear_background_cache, draw_scrolling_background_art,
-                             make_background, set_web_panorama_reduction)
+                             make_background, set_web_panorama_reduction, trench_boss_art)
     from .bosses.skills import SKILL_IMAGES
     from .ocean_skills import OCEAN_EFFECT_IMAGES
     from .sounds import advance_music, make_sound, start_music
@@ -329,7 +416,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     effect_images = (*SKILL_IMAGES, *OCEAN_EFFECT_IMAGES)
     for filename in effect_images:
         image_asset(filename)
-    for sound in ('boss_appear', 'boss_hit', 'kill', 'level_up', 'player_hit', 'fire_cast', 'ice_cast',
+    for sound in ('boss_appear', 'boss_hit', 'whale_call', 'kill', 'level_up', 'player_hit', 'fire_cast', 'ice_cast',
                   'water_cast', 'grenade', 'lightning', 'storm', 'laser', 'laser_hit', 'dart_cast', 'dart_burst'):
         make_sound(sound)
     campaign_preload = _CampaignPreload(submit_preload)
@@ -337,9 +424,10 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
         lan.desktop_level_art = campaign_preload
     combat_preload = None
     combat_variant = None
-    prepared_enemy_actions = set()
-    intro_pool = None
-    intro_images = iter(())
+    prepared_combat_art = set()
+    browser_boss_art = _BrowserBossEntryPreload()
+    entry_art_key = None
+    entry_art_steps = iter(())
     loadout_key = None
     loadout_sheets = iter(())
     warmed_background = None
@@ -373,7 +461,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     cutscene_states = (GameState.OPENING, GameState.ENDING)
     live_run_states = (GameState.PLAYING, GameState.BOSS_FIGHT, GameState.LEVEL_TRANSITION,
                        GameState.PAUSED, GameState.SHOP, GameState.OPENING, GameState.INFINITE_CONTINUE,
-                       GameState.PAID_REVIVE, GameState.INFINITE_COUNTDOWN)
+                       GameState.PAID_REVIVE, GameState.INFINITE_COUNTDOWN, GameState.INFINITE_REVIVING)
 
     def present_frame(*, layers_drawn=False, combat=False):
         nonlocal hide_startup, slow_frames, reduce_default
@@ -538,16 +626,19 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             if combat_preload is None:
                 if combat_variant != variant:
                     combat_variant = variant
-                    prepared_enemy_actions.clear()
+                    prepared_combat_art.clear()
                     images = _desktop_skill_art()
                     if asset_loader.pc_4k_assets:
                         images.extend((*effect_images, 'ui/gift_box.png', 'effects/lightning_reactor.png'))
                 else:
                     images = []
                 view = lan.presentation.view if lan and lan.page == 'room' and lan.presentation else game
-                images.extend(_new_enemy_action_art(view, prepared_enemy_actions))
+                images.extend(_new_combat_art(view, prepared_combat_art))
                 if images:
                     combat_preload = submit_preload(asset_loader.prepare_images, images, variant)
+                elif (view.boss is None and view.difficulty is not None
+                      and (view.infinite_background_level if view.infinite_mode else view.current_level) == 11):
+                    trench_boss_art(config.VIEW_SIZE)
         side_game = getattr(game, 'side_game', None)
         if native_window is not None and any(event.type == pygame.QUIT for event in events):
             exit_message = getattr(lan, 'application_exit_message', '')
@@ -574,10 +665,17 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             if browser_window is not None:
                 lan.record_rendered_frame(perf_counter(), reset=hidden or resized)
             if draw_ui:
-                lan_ui = (lan.ui_labels, config.SCREEN_WIDTH, config.SCREEN_HEIGHT,
-                          *lan.ui_state, '', lan.page == 'home' and game.exit_prompt is None)
+                quality_box = (0, 0, 0, 0)
+                fullscreen_box = (0, 0, 0)
                 if lan.ui_state[1]:
-                    lan_ui += tuple(game._web_pause_quality_rect())
+                    quality_box = tuple(game._web_pause_quality_rect())
+                elif (lan.ui_state[0] and getattr(lan, 'side_view', None) is not None
+                      and lan.state.get('world', {}).get('kind') == 'run_gun'):
+                    fullscreen_rect = web_toolbar(config.SCR, touch=lan.side_view.actor.touch)[1]
+                    fullscreen_box = fullscreen_rect.x, fullscreen_rect.y, fullscreen_rect.w
+                lan_ui = (lan.ui_labels, config.SCREEN_WIDTH, config.SCREEN_HEIGHT,
+                          *lan.ui_state, '', lan.page == 'home' and game.exit_prompt is None,
+                          *quality_box, *fullscreen_box, lan.evacuation_ui)
                 if previous_ui != lan_ui:
                     draw_ui(json.dumps(lan.ui_labels, separators=(",", ":")), *lan_ui[1:])
                     previous_ui = lan_ui
@@ -604,9 +702,15 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 side_state = getattr(side_game.active, 'state', 'select')
                 in_battle = game.exit_prompt is None and side_state == 'playing'
                 paused = game.exit_prompt is None and side_state == 'paused'
-                arcade_ui = ([], config.SCREEN_WIDTH, config.SCREEN_HEIGHT, in_battle, paused, "", False)
+                quality_box = (0, 0, 0, 0)
+                fullscreen_box = (0, 0, 0)
                 if paused:
-                    arcade_ui += tuple(game._web_pause_quality_rect())
+                    quality_box = tuple(game._web_pause_quality_rect())
+                elif in_battle:
+                    fullscreen_rect = web_toolbar(config.SCR, touch=side_game.active.touch)[1]
+                    fullscreen_box = fullscreen_rect.x, fullscreen_rect.y, fullscreen_rect.w
+                arcade_ui = ([], config.SCREEN_WIDTH, config.SCREEN_HEIGHT, in_battle, paused, '', False,
+                             *quality_box, *fullscreen_box, True)
                 if previous_ui != arcade_ui:
                     draw_ui("[]",*arcade_ui[1:])
                     previous_ui=arcade_ui
@@ -627,9 +731,24 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             break
         if touch_active is not None:
             game.mobile_controls.release_inactive_touches(touch_active)
+        prepared_entry_art = False
+        web_intro_active = game.web_level_intro_active()
+        intro_has_time = ((web_intro_active or game.campaign_boss_intro_active())
+                          and game.level_title_until - game._level_title_ticks() < 2000)
+        if browser_window is not None and not hidden and game.state == GameState.PLAYING:
+            if not web_intro_active or intro_has_time:
+                level = game.infinite_background_level if game.infinite_mode else game.current_level
+                prepared_entry_art = browser_boss_art.advance(level, config.VIEW_SIZE)
+        if not hidden and not prepared_entry_art and intro_has_time:
+            key = game.level_title_until, config.VIEW_SIZE, config.WEB_SAFE_INSETS, asset_loader.image_variant()
+            if key != entry_art_key:
+                entry_art_key = key
+                entry_art_steps = _prepare_battle_entry_art(game, config.VIEW_SIZE)
+            prepared_entry_art = next(entry_art_steps, True) is not True
         # Prepare one opening pose per frame while combat is stopped. Characters
         # purchased mid-run and a change of texture pack both invalidate the list.
-        if browser_window is not None and not hidden and (game.web_level_intro_active() or game.state == GameState.SHOP):
+        if browser_window is not None and not hidden and not prepared_entry_art and (
+                game.state == GameState.SHOP or web_intro_active and not game.level_fade_alpha()):
             inventory = (quality, game.player.character, tuple(game.player.owned_characters))
             if inventory != loadout_key:
                 loadout_key = inventory
@@ -642,14 +761,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
         elif game.state in cutscene_states:
             accumulator = 0.0
             game.update()
-        elif game.web_level_intro_active():
-            pool = (game.current_level, quality, id(game.level_enemy_defs))
-            if pool != intro_pool:
-                intro_pool = pool
-                intro_images = iter(_enemy_images(game))
-            filename = next(intro_images, None)
-            if filename:
-                image_asset(filename)
+        elif web_intro_active:
             if config.campaign_time_ms is None and game.difficulty is not None:
                 campaign_seconds = pygame.time.get_ticks() / 1000
                 config.campaign_time_ms = round(campaign_seconds * 1000)
@@ -673,7 +785,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             else:
                 accumulator = 0.0
                 if not hidden and game.state in (GameState.INFINITE_CONTINUE, GameState.INFINITE_COUNTDOWN,
-                                                  GameState.PAID_REVIVE):
+                                                  GameState.INFINITE_REVIVING, GameState.PAID_REVIVE):
                     game.update()
         if game.state == GameState.MENU and game.exit_prompt is None:
             if lan is not None:
@@ -710,77 +822,69 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             draw_started = perf_counter()
         labels = [] if draw_ui else None
         level = game.infinite_background_level if game.infinite_mode else game.current_level
-        use_hd = game.state in (GameState.MENU, GameState.DIFFICULTY_SELECT, GameState.PLAYING,
-                                GameState.BOSS_FIGHT, GameState.LEVEL_TRANSITION)
         scene = config.SCR
         layers_drawn = False
         try:
-            if use_hd or browser_window is None:
-                if foreground is None or foreground.get_size() != window.get_size():
-                    foreground = pygame.Surface(window.get_size(), pygame.SRCALPHA)
-                    rendered = None
-                if rendered is None or resized:
-                    rendered = RenderSurface(foreground, scene.get_size(), config.VIEW_SIZE,
-                                             config.VIEW_OFFSET, track_damage=True, desktop_ui=browser_window is None)
-                    previous_background = None
-                config.SCR = rendered
-                background = game.scrolling_background(config.VIEW_SIZE)
-                if background is None:
-                    background = background_art(level, config.VIEW_SIZE)
-                defer_fade = game.exit_prompt is None
-                fade = game.level_fade_alpha() if defer_fade else 0
-                intro_shade = (100 if presenter is not None and background is not None
-                               and game.campaign_boss_intro_active() else 0)
-                web_intro = (browser_window is not None and background is not None
-                             and game.web_level_intro_active())
-                if web_intro:
-                    background = _shaded_level_background(background)
-                whale_on_background = (browser_window is not None and background is not None and game.finale_whale
-                                       and game.finale_whale.phase in ('outside', 'inhaling') and not web_intro)
-                game.draw(labels, draw_whale_motion=not whale_on_background, draw_background=background is None, draw_level_fade=not defer_fade,
-                          draw_intro_scrim=not (intro_shade or web_intro), blank_foreground=background is not None)
-                if show_timings:
-                    compose_started = perf_counter()
-                scroll_phase = 0
-                if (background is not None and level != 12 and game._scrolls_background()
-                        and not web_intro and background.get_abs_parent() is not background):
-                    travel = background.get_abs_parent().get_height() - background.get_height()
-                    progress = min(1, game.background_scroll_ticks / BACKGROUND_SCROLL_TICKS)
-                    scroll_phase = round(4 * travel * (1 - progress)) - 4 * background.get_abs_offset()[1]
-                if presenter is not None:
-                    layers_drawn = presenter.draw_layers(background, rendered,
-                                                         pygame.Rect(config.VIEW_OFFSET, config.VIEW_SIZE),
-                                                         pygame.Rect(config.VIEW_OFFSET, native_view),
-                                                         fade=fade, shade=intro_shade, scroll_phase=scroll_phase)
-                if not layers_drawn:
-                    if scroll_phase:
-                        draw_scrolling_background_art(window, config.VIEW_OFFSET, level, config.VIEW_SIZE, progress)
-                    elif background is not None and background is previous_background:
-                        rendered.restore_background(window, background, config.OCEAN_DEEP)
-                    elif background is not None:
-                        if config.VIEW_SIZE != window.get_size():
-                            window.fill(config.OCEAN_DEEP)
-                        window.blit(background, config.VIEW_OFFSET)
-                    else:
-                        window.fill(config.OCEAN_DEEP)
-                    if whale_on_background:
-                        whale_scene.draw_motion(window.subsurface((config.VIEW_OFFSET, config.VIEW_SIZE)), game.finale_whale)
-                    if intro_shade:
-                        config.SCR = RenderSurface(window, scene.get_size(), config.VIEW_SIZE, config.VIEW_OFFSET)
-                        game._draw_scrim(intro_shade)
-                    blit_flags = 0 if native_window is not None and quality == 4 else pygame.BLEND_ALPHA_SDL2
-                    rendered.composite_onto(window, blit_flags=blit_flags)
-                    if fade:
-                        brightness = 255 - fade
-                        window.fill((brightness,) * 3, pygame.Rect(config.VIEW_OFFSET, config.VIEW_SIZE),
-                                    special_flags=pygame.BLEND_RGB_MULT)
-                previous_background = None if layers_drawn or fade or intro_shade or scroll_phase or whale_on_background else background
-            else:
+            if foreground is None or foreground.get_size() != window.get_size():
+                foreground = pygame.Surface(window.get_size(), pygame.SRCALPHA)
+                rendered = None
+            if rendered is None or resized:
+                rendered = RenderSurface(foreground, scene.get_size(), config.VIEW_SIZE,
+                                         config.VIEW_OFFSET, track_damage=True, desktop_ui=browser_window is None)
                 previous_background = None
-                game.draw(labels)
-                if show_timings:
-                    compose_started = perf_counter()
-                scaled = _draw_scaled(window, scaled)
+            config.SCR = rendered
+            background = game.scrolling_background(config.VIEW_SIZE)
+            if background is None:
+                background = background_art(level, config.VIEW_SIZE)
+            defer_fade = game.exit_prompt is None
+            fade = game.level_fade_alpha() if defer_fade else 0
+            intro_shade = (100 if presenter is not None and background is not None
+                           and game.campaign_boss_intro_active() else 0)
+            web_intro = (browser_window is not None and background is not None
+                         and game.web_level_intro_active())
+            if web_intro:
+                background = _shaded_level_background(background)
+            whale_on_background = (browser_window is not None and background is not None and game.finale_whale
+                                   and game.finale_whale.phase in ('outside', 'inhaling') and not web_intro)
+            game.draw(labels, draw_whale_motion=not whale_on_background, draw_background=background is None, draw_level_fade=not defer_fade,
+                      draw_intro_scrim=not (intro_shade or web_intro), blank_foreground=background is not None)
+            if show_timings:
+                compose_started = perf_counter()
+            scroll_phase = 0
+            if (background is not None and level != 12 and game._scrolls_background()
+                    and not web_intro and background.get_abs_parent() is not background):
+                travel = background.get_abs_parent().get_height() - background.get_height()
+                progress = min(1, game.background_scroll_ticks / BACKGROUND_SCROLL_TICKS)
+                scroll_phase = round(4 * travel * (1 - progress)) - 4 * background.get_abs_offset()[1]
+            if presenter is not None:
+                layers_drawn = presenter.draw_layers(background, rendered,
+                                                     pygame.Rect(config.VIEW_OFFSET, config.VIEW_SIZE),
+                                                     pygame.Rect(config.VIEW_OFFSET, native_view),
+                                                     fade=fade, shade=intro_shade, scroll_phase=scroll_phase)
+            if not layers_drawn:
+                if scroll_phase:
+                    draw_scrolling_background_art(window, config.VIEW_OFFSET, level, config.VIEW_SIZE, progress)
+                elif background is not None and background is previous_background:
+                    rendered.restore_background(window, background, config.OCEAN_DEEP)
+                elif background is not None:
+                    if config.VIEW_SIZE != window.get_size():
+                        window.fill(config.OCEAN_DEEP)
+                    window.blit(background, config.VIEW_OFFSET)
+                    if whale_on_background:
+                        arena = game.boss_arena_rect(pygame.Rect(config.VIEW_OFFSET, config.VIEW_SIZE))
+                        whale_scene.draw_motion(window.subsurface(arena), game.finale_whale)
+                else:
+                    window.fill(config.OCEAN_DEEP)
+                if intro_shade:
+                    config.SCR = RenderSurface(window, scene.get_size(), config.VIEW_SIZE, config.VIEW_OFFSET)
+                    game._draw_scrim(intro_shade)
+                blit_flags = 0 if native_window is not None and quality == 4 else pygame.BLEND_ALPHA_SDL2
+                rendered.composite_onto(window, blit_flags=blit_flags)
+                if fade:
+                    brightness = 255 - fade
+                    window.fill((brightness,) * 3, pygame.Rect(config.VIEW_OFFSET, config.VIEW_SIZE),
+                                special_flags=pygame.BLEND_RGB_MULT)
+            previous_background = None if layers_drawn or fade or intro_shade or scroll_phase or whale_on_background else background
         finally:
             config.SCR = scene
         if show_timings:
@@ -789,6 +893,12 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                       combat=game.state in (GameState.PLAYING, GameState.BOSS_FIGHT)
                       and game.exit_prompt is None and not game.web_level_intro_active())
         if draw_ui:
+            viewport_rect = pygame.Rect(config.VIEW_OFFSET, config.VIEW_SIZE)
+            arena = game.boss_arena_rect(viewport_rect)
+            arena_scale = arena.w / viewport_rect.w
+            pixels_per_unit = viewport_rect.w / config.SCREEN_WIDTH
+            arena_offset = ((arena.x - viewport_rect.x) / pixels_per_unit,
+                            (arena.y - viewport_rect.y) / pixels_per_unit)
             in_battle = (game.exit_prompt is None and game.state in (GameState.PLAYING, GameState.BOSS_FIGHT)
                          and not game.web_level_intro_active())
             if in_battle and not hidden:
@@ -818,11 +928,15 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                         fps_frames = 0
                 fps_label = 'FPS --' if displayed_fps is None else f'FPS {displayed_fps}'
                 diagnostics_y = game.hud_diagnostics_y
-                labels.append((fps_label, 10, False, (180, 220, 232), *game.hud_fps_rect, 'right'))
+                fps_rect = game.hud_fps_rect
+                if arena != viewport_rect:
+                    fps_rect.y -= config.WEB_SAFE_INSETS[1]
+                diagnostics = [(fps_label, 10, False, (180, 220, 232), *fps_rect, 'right')]
                 if timing_label:
-                    labels.append((timing_label, 10, False, (180, 220, 232), 17, diagnostics_y + 14, 285, 13, 'left'))
+                    diagnostics.append((timing_label, 10, False, (180, 220, 232), 17, diagnostics_y + 14, 285, 13, 'left'))
                     sizes = f'场景 {window.get_width()}×{window.get_height()} · 输出 {display.get_width()}×{display.get_height()}'
-                    labels.append((sizes, 10, False, (180, 220, 232), 17, diagnostics_y + 28, 245, 13, 'left'))
+                    diagnostics.append((sizes, 10, False, (180, 220, 232), 17, diagnostics_y + 28, 245, 13, 'left'))
+                labels.extend(boss_hud.project_labels(diagnostics, arena_scale, arena_offset))
             else:
                 fps_started = None
                 fps_frames = 0
@@ -833,13 +947,17 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             home = lan is None and game.state == GameState.MENU
             frame = (labels, config.SCREEN_WIDTH, config.SCREEN_HEIGHT, in_battle, paused, '', home)
             if paused:
-                frame += tuple(game._web_pause_quality_rect())
+                quality_rect = game._web_pause_quality_rect()
+                frame += (quality_rect.x * arena_scale + arena_offset[0],
+                          quality_rect.y * arena_scale + arena_offset[1],
+                          quality_rect.w * arena_scale, quality_rect.h * arena_scale)
             if frame != previous_ui:
                 draw_ui(json.dumps(labels, separators=(",", ":")), *frame[1:])
                 previous_ui = frame
         if not hidden and game.difficulty and game.state in advancing_states:
             next_level = None
-            if game.infinite_mode and level != 11 and use_hd and game.bg_transition_prev is None:
+            if (game.infinite_mode and level != 11 and game.state != GameState.VICTORY
+                    and game.bg_transition_prev is None):
                 following = level % len(config.INFINITE_BOSS_HP) + 1
                 if native_window is not None and submit_preload is not None and asset_loader.pc_4k_assets:
                     next_level = following
@@ -850,7 +968,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                         warmed_background = background_key
             elif level == 11 or (not game.infinite_mode and level < len(config.LEVEL_CONFIGS)):
                 next_level = level + 1
-            if next_level is not None:
+            if next_level is not None and not prepared_entry_art:
                 intro = game.web_level_intro_active()
                 # Keep the first part of the level card free of background work.
                 may_prepare = not intro or game.level_title_until - game._level_title_ticks() < 2000
@@ -859,6 +977,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 if may_prepare and browser_window is not None:
                     busy_band_interval = 1 if intro or game.state == GameState.LEVEL_TRANSITION else 8
                 panorama = campaign_preload.advance(next_level, config.VIEW_SIZE, browser_ready=browser_ready,
+                                                    logical_background=game.infinite_mode,
                                                     busy_band_interval=busy_band_interval)
                 if presenter is not None and panorama is not None:
                     presenter.prepare_background(panorama)

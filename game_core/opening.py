@@ -40,8 +40,27 @@ def opening_viewport(size):
     return rect
 
 
+def _group_framing(index, artwork, view_width):
+    actors = ACTORS[index]
+    if len(actors) == 1 or artwork.w <= view_width:
+        return artwork.x, artwork.w, artwork.h
+
+    # Keep feet on the illustrated floor. Bring the outer actors into the crop
+    # and shrink the party only when each member has less than one body of room.
+    tallest = max(scale for _, _, _, scale in actors)
+    height = min(artwork.h, .96 * view_width / (len(actors) * tallest))
+    margin = height * tallest / 2
+    first = actors[0][1]
+    last = actors[-1][1] + (.026 if index == 5 else 0)
+    left = max(margin, artwork.x + artwork.w * first)
+    right = min(view_width - margin, artwork.x + artwork.w * last)
+    width = (right - left) / (last - first)
+    return left - first * width, width, height
+
+
 class Opening:
     assets = ASSETS
+    portrait_illustrations = False
     cuts = CUTS
     audio_name = 'opening.ogg'
     quiet_menu_music = True
@@ -90,24 +109,25 @@ class Opening:
         if self.quiet_menu_music:
             stop_music(fade_ms=300)
 
-    def _scene(self, index):
-        if index not in self.scenes:
-            background = pygame.image.load(str(self.assets / f'scene-{index + 1}.jpg')).convert()
-            self.scenes[index] = [background, None]
+    def _scene(self, index, portrait=False):
+        name = f'scene-{index + 1}{"-portrait" if portrait else ""}.jpg'
+        if name not in self.scenes:
+            background = pygame.image.load(str(self.assets / name)).convert()
+            self.scenes[name] = [background, None]
             if len(self.scenes) > 2:
                 self.scenes.popitem(last=False)
-        self.scenes.move_to_end(index)
-        return self.scenes[index]
+        self.scenes.move_to_end(name)
+        return self.scenes[name]
 
     def _draw_actors(self, image, index, elapsed, artwork):
-        width, height = artwork.size
-        if self.sprite_size != artwork.size:
+        left, width, actor_height = _group_framing(index, artwork, image.get_width())
+        if self.sprite_size != image.get_size():
             self.sprites.clear()
-            self.sprite_size = artwork.size
+            self.sprite_size = image.get_size()
         for order, (character, x, y, scale) in enumerate(ACTORS[index]):
             motion = 'run' if index == 5 else 'idle'
             pose = 0 if index < 3 else (elapsed // 360 + order) % 4
-            visible_height = max(1, round(height * scale))
+            visible_height = max(1, round(actor_height * scale))
             angle = -23 if index == 2 else 0
             key = (character, motion, pose, visible_height, angle)
             if key not in self.sprites:
@@ -124,7 +144,7 @@ class Opening:
             sprite = self.sprites[key]
             drift = min(.026, elapsed * .000004) if index == 5 or index == 3 and order == 0 else 0
             bob = sin(elapsed / 820 + order) * .003 if index >= 3 else 0
-            anchor = artwork.x + round(width * (x + drift)), artwork.y + round(height * (y + bob))
+            anchor = round(left + width * (x + drift)), artwork.y + round(artwork.h * (y + bob))
             image.blit(sprite, sprite.get_rect(midbottom=anchor))
 
     def _draw_particles(self, image, index, elapsed, artwork):
@@ -149,7 +169,8 @@ class Opening:
         step = min(elapsed, duration - 1) * FPS // 1000
         key = (index, step, size)
         if key not in self.frames:
-            background, scaled = scene = self._scene(index)
+            portrait = self.portrait_illustrations and size[0] <= size[1]
+            background, scaled = scene = self._scene(index, portrait)
             if scaled is None or scaled.get_size() != size:
                 # Crop before scaling so only the visible pixels are rendered.
                 crop = pygame.Rect((0, 0), size).fit(background.get_rect())

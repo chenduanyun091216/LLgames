@@ -4,6 +4,7 @@ import math
 import pygame
 
 from ... import config
+from ...combat_stats import attack_credit
 from . import FISHER_NAME
 from .tactical import landing_point
 
@@ -113,12 +114,13 @@ def ice_wall_blades(effect, age):
         yield x + distance * dx, y + distance * dy, dx, dy
 
 
-def apply_hit(actor, kind, enemy, point, skill):
+def apply_hit(actor, kind, enemy, point, skill, *, credit=None):
     world = actor.encounter
     element = ELEMENT[skill]
+    credit = credit or attack_credit(actor.player, element)
     color = config.CHARACTER_DEFS[element].color if element else (255, 176, 96)
     if skill in ('grenade', 'fireball', 'fire_rocket'):
-        shatter_ice(actor, kind, enemy, point)
+        shatter_ice(actor, kind, enemy, point, credit=credit)
     if element == 'ice':
         duration = 65 if skill == 'ice_floor' else 27
         if kind == 'unit':
@@ -129,14 +131,14 @@ def apply_hit(actor, kind, enemy, point, skill):
             world.frozen_crabs[x] = at, max(until, world.clock + duration)
     damage = .8 if skill == 'ice_floor' else config.SKILL_DAMAGE[skill]
     strike = world.damage if kind == 'unit' else actor.damage_crab
-    strike(enemy, damage, point, color, element)
+    strike(enemy, damage, point, color, element, credit=credit)
 
 
 def near_point(box, point):
     return (max(box.left, min(point[0], box.right)), max(box.top, min(point[1], box.bottom)))
 
 
-def shatter_ice(actor, kind, enemy, point):
+def shatter_ice(actor, kind, enemy, point, *, credit=None):
     """Heavy rounds and heat break a freeze into a short-range burst."""
     world = actor.encounter
     if kind == 'unit' and enemy['frozen_until'] > world.clock:
@@ -151,34 +153,34 @@ def shatter_ice(actor, kind, enemy, point):
     for other_kind, other, box in actor.enemy_targets(point[0], 156):
         contact = near_point(box, point)
         if math.dist(point, contact) <= 70:
-            actor.apply_shot_hit(other_kind, other, box, contact, 1.1, color, 'ice')
+            actor.apply_shot_hit(other_kind, other, box, contact, 1.1, color, 'ice', credit=credit)
 
 
-def explode(actor, point, skill):
+def explode(actor, point, skill, *, credit=None):
     grenade = skill == 'grenade'
     actor.encounter.effect('evac_grenade_blast' if grenade else 'evac_rocket',
                            point, (255, 158, 68), heavy=grenade, element=ELEMENT[skill])
-    damage_area(actor, skill, point, 85 if grenade else 46)
+    damage_area(actor, skill, point, 85 if grenade else 46, credit=credit)
 
 
-def damage_area(actor, skill, point, radius):
+def damage_area(actor, skill, point, radius, *, credit=None):
     # Snapshot candidates before detonating. Destroyed ordnance leaves the host's list immediately.
     for kind, enemy, box in list(actor.bullet_targets(point[0], radius + 88)):
         if kind == 'cover':
             continue
         contact = near_point(box, point)
         if math.dist(point, contact) <= radius:
-            hit_projectile_target(actor, kind, enemy, box, contact, skill)
+            hit_projectile_target(actor, kind, enemy, box, contact, skill, credit=credit)
 
 
-def hit_projectile_target(actor, kind, target, box, point, skill):
+def hit_projectile_target(actor, kind, target, box, point, skill, *, credit=None):
     if kind in ('unit', 'crab'):
-        apply_hit(actor, kind, target, point, skill)
+        apply_hit(actor, kind, target, point, skill, credit=credit)
     elif kind != 'ordnance' or target in actor.encounter.shots:
         element = ELEMENT[skill]
         color = config.CHARACTER_DEFS[element].color if element else (255, 176, 96)
         amount = 2 if kind == 'canister' else config.SKILL_DAMAGE[skill]
-        actor.apply_shot_hit(kind, target, box, point, amount, color, element)
+        actor.apply_shot_hit(kind, target, box, point, amount, color, element, credit=credit)
 
 
 def advance_ice_wall(actor, effect, age):
@@ -202,7 +204,8 @@ def advance_ice_wall(actor, effect, age):
 
 
 def advance_projectile(actor, effect, age):
-    skill, x, y, dx, dy, _ = effect
+    skill, x, y, dx, dy, _ = effect[:6]
+    credit = effect[6] if len(effect) > 6 else None
     origin, end = (x, y), (x + dx, y + dy)
     effect[1:3] = end
     if skill == 'grenade':
@@ -222,9 +225,9 @@ def advance_projectile(actor, effect, age):
     if targets or grenade_finished:
         point, kind, enemy, box = min(targets, key=lambda hit: math.dist(origin, hit[0]), default=(end, 'cover', None, None))
         if skill in ('grenade', 'fire_rocket'):
-            explode(actor, point, skill)
+            explode(actor, point, skill, credit=credit)
         elif kind != 'cover':
-            hit_projectile_target(actor, kind, enemy, box, point, skill)
+            hit_projectile_target(actor, kind, enemy, box, point, skill, credit=credit)
         else:
             actor.encounter.effect('cover', point, (145, 219, 255) if skill == 'ice_ball' else (248, 167, 91))
         return True
@@ -234,7 +237,7 @@ def advance_projectile(actor, effect, age):
 
 def advance_effects(actor):
     for effect in actor.effects[:]:
-        kind, _, _, _, _, start = effect
+        kind, _, _, _, _, start = effect[:6]
         age = actor.encounter.clock - start
         if kind in FLIGHT:
             expired = advance_projectile(actor, effect, age)

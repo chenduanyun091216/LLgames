@@ -3,6 +3,7 @@ import math
 from dataclasses import dataclass
 
 from ... import config
+from ...combat_stats import attack_credit
 from ...entities import Bullet
 from .skills import FLIGHT
 from .stage import RESCUE_BERTHS
@@ -40,6 +41,7 @@ def fire_support(actor, muzzle, bearing, now):
         return
     actor.support_ammo -= 1
     supply = CREW_SUPPLIES[actor.stage]
+    credit = attack_credit(actor.player, actor.player.character)
     if supply.special:
         launch(actor, supply.special, muzzle, bearing)
         return
@@ -47,7 +49,7 @@ def fire_support(actor, muzzle, bearing, now):
         heading = math.radians(bearing)
         speed = FLIGHT['fire_rocket']
         actor.effects.append(['fire_rocket', *muzzle, math.sin(heading) * speed,
-                              -math.cos(heading) * speed, actor.tick])
+                              -math.cos(heading) * speed, actor.tick, credit])
         return
 
     if actor.stage == 0:
@@ -57,6 +59,7 @@ def fire_support(actor, muzzle, bearing, now):
         weapon, offsets, damage, speed, lifetime = 'sniper', (0,), 2, 21, 1250
     for offset in offsets:
         shot = Bullet(*muzzle, config.WEAPON_DEFS[weapon], weapon, angle=bearing + offset)
+        shot.combat_credit = credit
         shot.damage, shot.speed = damage, speed
         shot.color, shot.radius = CREW_SUPPLIES[actor.stage].color, 6
         shot.spawn_time, shot.max_lifetime = now, lifetime

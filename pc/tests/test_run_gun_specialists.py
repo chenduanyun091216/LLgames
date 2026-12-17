@@ -67,6 +67,21 @@ class HostilePatternsTests(unittest.TestCase):
         directions = [math.atan2(s[3], s[2]) for s in self.world.shots]
         self.assertEqual(len(set(directions)), 3)
 
+    def test_missed_stinger_dart_keeps_flying_past_its_old_deadline(self):
+        self.actor.x = 480
+        stinger = self.world.spawn('stinger', 750, floor=400, reinforcement=False)
+        stinger.update(x=750, y=150, dx=-1, dy=0, facing=-1)
+        self.world.fire(stinger)
+        self.world.units.clear()
+        dart = min(self.world.shots, key=lambda shot: shot[3])
+        self.tick(117)
+        self.assertIn(dart, self.world.shots)
+        self.assertGreater(dart[0], 0)
+        self.assertGreater(dart[1], 0)
+        self.tick(180)
+        self.assertNotIn(dart, self.world.shots)
+        self.assertLess(dart[1], -48)
+
     def test_mine_bounces_then_lights_its_fuse_on_the_deck(self):
         self.world.shots.append([160., 345., .15, 1.5, 250, Round.MINE])
         sequence = []

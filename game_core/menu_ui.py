@@ -5,6 +5,7 @@ from textwrap import wrap
 
 import pygame
 
+from . import bitmap_ui
 from . import animation, config, keycaps
 from .asset_loader import home_art, image_asset, scale_surface_cached
 from .menu_style import (BRASS, DANGER, DANGER_EDGE, EDGE, GOLD, INK, MUTED, PAPER, SIGNAL, SURFACE, button_colors)
@@ -74,6 +75,27 @@ def _text(game, value, rect, *, font=None, color=INK, align='left', center_ink_y
         game._draw_text_fit(value, font or game.font_small, color, rect, align=align, center_ink_y=center_ink_y)
 
 
+@lru_cache(maxsize=64)
+def link_preview(value, font, width, *, typing=False):
+    if font.size(value)[0] <= width:
+        return value
+
+    def shortened(length):
+        if typing:
+            return '…' + value[len(value) - length:]
+        head = (length + 1) // 2
+        return value[:head] + '…' + value[len(value) - length + head:]
+
+    lower, upper = 0, len(value)
+    while lower + 1 < upper:
+        length = (lower + upper) // 2
+        if font.size(shortened(length))[0] <= width:
+            lower = length
+        else:
+            upper = length
+    return shortened(lower)
+
+
 def _panel(game, rect, *, selected=False, fill=SURFACE, radius=8, edge=None, alpha=249):
     if rect.w > 0 and rect.h > 0:
         game._draw_panel(*rect, accent=edge or (GOLD if selected else EDGE), fill=fill, r=radius, alpha=alpha)
@@ -104,7 +126,10 @@ def _hold_button(game, rect, label, *, hint='N', font=None, style='danger'):
     hint_width = min(rect.w, game.font_hold_hint.size(hold_hint)[0] + 12)
     hint_rect = pygame.Rect(0, rect.bottom + _HOLD_HINT_GAP, hint_width, _HOLD_HINT_HEIGHT)
     hint_rect.centerx = rect.centerx
-    Draw.rect(config.SCR, PAPER, hint_rect, border_radius=6)
+    if bitmap_ui.evacuation_menu.get():
+        bitmap_ui.plate(config.SCR, hint_rect, PAPER)
+    else:
+        Draw.rect(config.SCR, PAPER, hint_rect, border_radius=6)
     _text(game, hold_hint, hint_rect, font=game.font_hold_hint, color=INK, align='center', center_ink_y=True)
     progress = game.exit_hold_progress(pygame.time.get_ticks(), rect)
     if progress is None:
@@ -120,6 +145,9 @@ def _hold_button(game, rect, label, *, hint='N', font=None, style='danger'):
 
 
 def _draw_hold_ring(target, rect, track, color, progress):
+    if bitmap_ui.evacuation_menu.get():
+        bitmap_ui.progress_ring(target, rect, track, color, progress)
+        return
     if isinstance(target, RenderSurface):
         rect = pygame.Rect(target.rect(rect))
         blit = target.blit_pixels
@@ -262,7 +290,7 @@ def _home_web_rect(frame, entry_qr):
         scale = config.VIEW_SIZE[0] / config.SCREEN_WIDTH
         # Keep at least two rendered pixels per QR module on small windows.
         code_size = max(60 if landscape else 76, ceil(2 * entry_qr.index('\n') / scale))
-        width, height = code_size + 140, code_size + 12
+        width, height = code_size + 168, code_size + 12
     width = min(width, frame.w // 2 if landscape else frame.w - 32)
     rect = pygame.Rect(0, 0, width, height)
     rect.bottom = bottom - 10
@@ -454,11 +482,16 @@ def _draw_web_entry(game, rect, url, modules):
             box = pygame.Rect(target.rect(box))
         code = _entry_qr_surface(modules, box.w)
         (target.blit_pixels if rendered else target.blit)(code, code.get_rect(center=box.center).topleft)
-    title = pygame.Rect(text.left, text.centery - 17, text.w, 19)
     align = 'left' if modules else 'center'
-    _text(game, '手机游戏入口', title, font=game.font_tiny, color=_HOME_GOLD, align=align)
-    line = pygame.Rect(title.x, title.bottom + 2, title.w, 15)
-    _text(game, url, line, font=game.font_home_hint, color=INK, align=align)
+    title = pygame.Rect(text.left, text.centery - 16, text.w, 13)
+    _text(game, '手机游戏入口', title, font=game.font_home_hint, color=_HOME_GOLD, align=align)
+    font = game.font_hold_hint
+    width = min(text.w, font.size(url)[0] + 14)
+    capsule = pygame.Rect(text.left, title.bottom + 2, width, 18)
+    if not modules:
+        capsule.centerx = text.centerx
+    game._draw_panel(*capsule, accent=accent, fill=(5, 29, 32), r=capsule.h // 2, alpha=234)
+    _text(game, url, capsule.inflate(-14, -4), font=font, color=INK, align='center')
 
 
 def _draw_entrances(game, detail, entry_url, entry_qr, can_create):
@@ -569,7 +602,12 @@ def room_action_rects(count, *, hold_last=False):
 
 
 def draw_room(game, rows, rects, status, invite, *, title='联机房间', hold_last=False):
-    _draw_entrance_scene(web=game.web)
+    if bitmap_ui.evacuation_menu.get():
+        from .modes.run_gun.menu import draw_room_backdrop
+
+        draw_room_backdrop()
+    else:
+        _draw_entrance_scene(web=game.web)
     panel = _room_panel_rect()
     gold, rim = _HOME_GOLD, _HOME_BRASS
     game._draw_panel(*panel, accent=rim, fill=(4, 29, 33), r=12, alpha=255)
@@ -583,7 +621,7 @@ def draw_room(game, rows, rects, status, invite, *, title='联机房间', hold_l
         _text(game, code_label, code_rect, font=game.font_tiny, color=gold, align='right')
         title_rect.w -= code_width + 6
     _text(game, title, title_rect, font=game.font_heading, color=gold)
-    Draw.line(config.SCR, rim, heading.bottomleft, heading.bottomright)
+    bitmap_ui.dialog_rule(config.SCR, rim, heading.bottomleft, heading.bottomright)
 
     lines = []
     max_chars = max(1, heading.w // max(1, game.font_tiny.size('房')[0]))
@@ -600,7 +638,8 @@ def draw_room(game, rows, rects, status, invite, *, title='联机房间', hold_l
     if show_invite:
         copy_rect = pygame.Rect(text_row.right - 53, text_row.y, 53, text_row.h)
         link_rect = pygame.Rect(text_row.x, text_row.y, text_row.w - 59, text_row.h)
-        _text(game, invite, link_rect, font=game.font_home_hint, color=gold)
+        _text(game, link_preview(invite, game.font_home_hint, link_rect.w),
+              link_rect, font=game.font_home_hint, color=gold)
         _button(game, copy_rect, '复制', font=game.font_tiny)
 
     for (label, action), rect, key in zip(rows, rects, room_shortcuts(len(rows))):
@@ -733,10 +772,14 @@ def draw_campaign(game):
     detail = rects['detail']
     _panel(game, detail, edge=BRASS, fill=PAPER, radius=12)
     _scene(detail.inflate(-4, -4), level, 215)
-    left = detail.x + 13
-    _text(game, f'第 {level} 关', pygame.Rect(left, detail.y + 9, detail.w - 26, 18),
+    heading = pygame.Rect(detail.x + 8, detail.y + 6, detail.w - 16, 56)
+    if not config.MOBILE_LANDSCAPE_VIEW and level != 12:
+        heading.w = detail.w // 2 - 14
+    _panel(game, heading, fill=PAPER, radius=6, alpha=235)
+    left = heading.x + 5
+    _text(game, f'第 {level} 关', pygame.Rect(left, detail.y + 9, heading.w - 10, 18),
           font=game.font_tiny, color=GOLD)
-    _text(game, info['title'], pygame.Rect(left, detail.y + 29, detail.w - 26, 31),
+    _text(game, info['title'], pygame.Rect(left, detail.y + 29, heading.w - 10, 31),
           font=game.font_heading, color=GOLD)
     if config.MOBILE_LANDSCAPE_VIEW or level == 12:
         art = pygame.Rect(left, detail.y + 64, detail.w - 26, detail.h - 159)
@@ -976,7 +1019,10 @@ def draw_shop(game):
                  pygame.Rect(inner.x + 10, inner.y + 90, inner.w - 20, skills_y - inner.y - 96))
         _draw_skills(game, selected, pygame.Rect(inner.x, skills_y, inner.w, end - skills_y))
     else:
-        lines = (WEAPON_DESCRIPTIONS[selected], *config.WEAPON_UPGRADE_DESCRIPTIONS[selected])
+        if selected == 'pistol' and selected in levels:
+            lines = config.PISTOL_TEAM_UPGRADE_DESCRIPTIONS
+        else:
+            lines = (WEAPON_DESCRIPTIONS[selected], *config.WEAPON_UPGRADE_DESCRIPTIONS[selected])
         row_h = max(13, min(20, (end - inner.y - 53) // len(lines)))
         labels_y = max(inner.y + 52, end - len(lines) * row_h)
         text_w = inner.w if wide else inner.w * 2 // 3

@@ -10,7 +10,7 @@ from functools import lru_cache
 from . import asset_loader
 from .asset_loader import image_asset, scale_surface_cached
 from .config import (
-    WHITE, BLACK, GOLD_COLOR, make_font,
+    WHITE, BLACK, GOLD_COLOR,
 )
 
 def _make_lit_sprite(image, color, strength):
@@ -1275,10 +1275,13 @@ def make_coin_surface():
             nx = cx + int(9.5 * math.cos(rad))
             ny = cy + int(9.5 * math.sin(rad))
             _circle(surf, (200, 160, 30), (nx, ny), 1)
-        # 符号
-        font = make_font(16, bold=True)
-        txt = font.render('$', True, (200, 160, 30))
-        surf.blit(txt, (cx - txt.get_width() // 2, cy - txt.get_height() // 2))
+        # 船锚印记
+        bronze = (154, 86, 17)
+        _circle(surf, bronze, (cx, cy - 5), 2, 1)
+        _line(surf, bronze, (cx, cy - 3), (cx, cy + 5), 2)
+        _line(surf, bronze, (cx - 3, cy - 1), (cx + 3, cy - 1), 2)
+        Draw.lines(surf, bronze, False, ((cx - 5, cy + 1), (cx - 4, cy + 4),
+                                         (cx, cy + 6), (cx + 4, cy + 4), (cx + 5, cy + 1)), 2)
         # 内圈发光
         _circle(surf, (255, 255, 200, 40), (cx, cy), 5, 1)
     _COIN_SURFACE_CACHE = make_sprite((26, 26), draw)

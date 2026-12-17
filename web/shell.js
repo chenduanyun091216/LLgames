@@ -16,6 +16,7 @@
     const startupArt = document.getElementById('ttgames-startup-art');
     const visibleViewport = window.visualViewport;
     let updateGameSize;
+    let redrawTextLayer;
     if (visibleViewport) {
         const positionViewport = () => {
             if (visibleViewport.width <= 0 || visibleViewport.height <= 0) return;
@@ -115,6 +116,7 @@
                     game.right - safe.right, game.bottom - safe.bottom]
                     .map(inset => Math.max(0, Math.ceil(inset))).join(',');
             }
+            redrawTextLayer?.();
         };
         const layoutObserver = new ResizeObserver(updateGameSize);
         layoutObserver.observe(canvas);
@@ -304,10 +306,17 @@
     let previous = '';
     let previousLayout = '';
     let previousLabels = [];
+    let previousFullscreenSlot = '';
     let lastTextFrame;
+    const labelMetrics = new Map();
+    redrawTextLayer = () => {
+        if (lastTextFrame) drawLabels(...lastTextFrame);
+    };
+    window.addEventListener('resize', redrawTextLayer);
     // The scene keeps its logical resolution; this separate layer draws glyphs at device resolution.
     window.ttgamesDrawUI = (frame, width, height, inBattle, paused, cutscene = '', home = false,
-                            qualityX = 0, qualityY = 0, qualityWidth = 0, qualityHeight = 0) => {
+                            qualityX = 0, qualityY = 0, qualityWidth = 0, qualityHeight = 0,
+                            fullscreenX = 0, fullscreenY = 0, fullscreenSize = 0, evacuation = false) => {
         if (!finished) finishProgress();
         if (!loading.hidden) {
             gameCanvas.setAttribute('data-game-ready', '');
@@ -319,6 +328,17 @@
         if (offlineStatus) offlineStatus.hidden = !home || paused;
         button.hidden = Boolean(cutscene) || !request;
         button.toggleAttribute('data-menu', !inBattle);
+        document.documentElement.toggleAttribute('data-evacuation-ui', Boolean(evacuation || fullscreenSize));
+        const slot = fullscreenSize && inBattle ? [fullscreenX / width, fullscreenY / height, fullscreenSize / width] : [];
+        if (slot.join(',') !== previousFullscreenSlot) {
+            previousFullscreenSlot = slot.join(',');
+            button.toggleAttribute('data-evacuation', Boolean(slot.length));
+            if (slot.length) {
+                button.style.setProperty('--evacuation-x', slot[0]);
+                button.style.setProperty('--evacuation-y', slot[1]);
+                button.style.setProperty('--evacuation-size', slot[2]);
+            }
+        }
         quality.hidden = !paused || !qualityWidth;
         if (!quality.hidden) {
             const scaleX = canvas.clientWidth / width;
@@ -350,7 +370,9 @@
         previous = key;
         if (canvas.width !== w) canvas.width = w;
         if (canvas.height !== h) canvas.height = h;
-        ctx.setTransform(w / width, 0, 0, h / height, 0, 0);
+        const scaleX = w / width;
+        const scaleY = h / height;
+        ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
         if (layout !== previousLayout) {
             ctx.clearRect(0, 0, width, height);
         } else {
@@ -360,18 +382,39 @@
         }
         previousLayout = layout;
         previousLabels = JSON.parse(frame);
-        ctx.textBaseline = 'middle';
+        ctx.textBaseline = 'alphabetic';
         for (const [label, size, face, color, x, y, rw, rh, align] of previousLabels) {
             ctx.textAlign = align;
-            const [weight, family] = fonts[face] ?? fonts.regular;
-            ctx.font = `${weight} ${Math.min(size, rh)}px "${family}", "TTgames UI", system-ui, sans-serif`;
+            const {font, rise} = fitLabel(label, size, face, rw, rh);
+            ctx.font = font;
+            const tx = Math.round((x + (align === 'center' ? rw / 2 : align === 'right' ? rw : 0)) * scaleX) / scaleX;
+            const ty = Math.round((y + rh / 2 + rise) * scaleY) / scaleY;
             ctx.fillStyle = 'rgba(1, 9, 18, .85)';
-            const tx = x + (align === 'center' ? rw / 2 : align === 'right' ? rw : 0);
-            const ty = y + rh / 2;
-            ctx.fillText(label, tx + .75, ty + 1, rw);
+            ctx.fillText(label, tx + 1 / scaleX, ty + 1 / scaleY);
             ctx.fillStyle = `rgb(${color.join(',')})`;
-            ctx.fillText(label, tx, ty, rw);
+            ctx.fillText(label, tx, ty);
         }
+    }
+
+    function fitLabel(label, size, face, width, height) {
+        const key = `${size}:${face}:${width}:${height}:${label}`;
+        let fitted = labelMetrics.get(key);
+        if (fitted) return fitted;
+        const [weight, family] = fonts[face] ?? fonts.regular;
+        let fontSize = size;
+        for (;;) {
+            ctx.font = `${weight} ${fontSize}px "${family}", "TTgames UI", system-ui, sans-serif`;
+            const {width: advance, actualBoundingBoxAscent: ascent, actualBoundingBoxDescent: descent} = ctx.measureText(label);
+            const fit = Math.min(1, width / Math.max(1, advance), height / Math.max(1, ascent + descent));
+            if (fit >= 1 || fontSize <= 1) {
+                fitted = {font: ctx.font, rise: (ascent - descent) / 2};
+                break;
+            }
+            fontSize = Math.max(1, Math.min(fontSize - .1, Math.floor(fontSize * fit * 10) / 10));
+        }
+        if (labelMetrics.size >= 512) labelMetrics.delete(labelMetrics.keys().next().value);
+        labelMetrics.set(key, fitted);
+        return fitted;
     }
 
     if (document.fonts) {
@@ -379,7 +422,8 @@
         // A static menu may have painted once before the faces finished loading.
         Promise.allSettled(loadingFonts).then(() => {
             previous = '';
-            if (lastTextFrame) drawLabels(...lastTextFrame);
+            labelMetrics.clear();
+            redrawTextLayer();
         });
     }
 })();

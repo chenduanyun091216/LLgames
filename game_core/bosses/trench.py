@@ -9,7 +9,8 @@ from .. import config
 from .abyss import AbyssBoss, AbyssProjectile, WHALE_HEAD_ASSET, _blit
 from ..asset_loader import image_asset, scale_surface_cached, web_atlas_frame
 from ..entities import BossProjectile
-from ..render import Draw, RenderSurface, blit_effect, effect_layer, scaled_surface
+from ..render import Draw, RenderSurface, scaled_surface
+from ..skill_art import skill_sprite
 from ..visuals import draw_glow
 
 
@@ -31,7 +32,7 @@ def enemy_shots(enemy, target, now, tier=1):
     shots = []
     for offset in config.TRENCH_FAN_ANGLES[tier]:
         shot = AbyssProjectile('pearl_fragment', x, y, angle=angle + offset,
-                               speed=speed, warning_ms=delay, active_ms=3600, scale=enemy.size_scale)
+                               speed=speed, warning_ms=delay, active_ms=None, scale=enemy.size_scale * 1.2)
         shot.spawn_time = shot.last_update = now
         shots.append(shot)
     return shots
@@ -108,7 +109,11 @@ def draw_whale_cannon(surf, now, fire_at, side, projectiles, *, visual_scale=1):
     if firing:
         _draw_whale_head(target, muzzle, side, color)
     else:
-        _draw_charge_glow(target, now, muzzle, 16, color)
+        progress = 1 - (fire_at - now) / config.TRENCH_CANNON['warning']
+        diameter = min(50, 32 + 19 * progress + 6 * math.sin(now / 42))
+        image = 'whale-ice-charge' if side else 'whale-fire-charge'
+        if not skill_sprite(target, image, muzzle, (diameter, diameter), opacity=round(145 + 110 * progress)):
+            _draw_charge_glow(target, now, muzzle, 16, color)
 
 
 def draw_cannon_charge(surf, now, fire_at, side, *, visual_scale=1):
@@ -118,19 +123,23 @@ def draw_cannon_charge(surf, now, fire_at, side, *, visual_scale=1):
         color = config.TRENCH_CANNON['colors'][kind]
         muzzle = cannon_muzzle(index)
         target = scaled_surface(surf, muzzle, visual_scale)
-        layer = effect_layer(target, size)
-        mouth = pygame.Rect((0, 0), size)
-        Draw.ellipse(layer, (*color, 160), mouth)
-        mouth.center = muzzle
-        blit_effect(target, layer, mouth.topleft)
+        draw_glow(target, muzzle, max(2, round(min(size) * .60)), color)
         if index == side and 0 <= fire_at - now <= config.TRENCH_CANNON['warning']:
-            _draw_charge_glow(target, now, muzzle, max(size) / 2, color)
+            progress = 1 - (fire_at - now) / config.TRENCH_CANNON['warning']
+            flare = tuple(edge * (.80 + .65 * progress) for edge in size)
+            if not skill_sprite(target, f'whale-{kind}-charge', muzzle, flare,
+                                opacity=round(90 + 150 * progress)):
+                _draw_charge_glow(target, now, muzzle, max(size) / 2, color)
 
 
 class TrenchBolt(AbyssProjectile):
     """Delayed aimed shots use the existing projectile lifecycle and collision."""
     COLORS = {'bone': (255, 230, 166), 'armor': (225, 208, 173),
               **config.TRENCH_CANNON['colors']}
+    SHOT_ART = {'bone': ('shieldfish-bone-spike', 1.35, 2.65),
+                'armor': ('shieldfish-armor', 1.8, 1.9),
+                'fire': ('trench-fire-bolt', 1.7, 2.35),
+                'ice': ('trench-ice-bolt', 1.7, 2.35)}
 
     def __init__(self, kind, x, y, angle=0, *, speed, damage=1, delay=0,
                  boss=None, offset=0, scale=1, skill='pearl_fragment'):
@@ -167,6 +176,16 @@ class TrenchBolt(AbyssProjectile):
             return
         if self.skill == 'whale_ember':
             super().draw(surf)
+            return
+        angle = math.radians(self.angle)
+        if self.skill == 'whale_frost':
+            center = (self.x - math.sin(angle) * self.r * .63, self.y - math.cos(angle) * self.r * .63)
+            image, width, height = 'whale-ice-orb', 2.4, 3.8
+        else:
+            lead = self.r * .24 if self.kind == 'bone' else 0
+            center = (self.x + math.sin(angle) * lead, self.y + math.cos(angle) * lead)
+            image, width, height = self.SHOT_ART[self.kind]
+        if skill_sprite(surf, image, center, (self.r * width, self.r * height), angle=round(self.angle)):
             return
         color = self.COLORS[self.kind]
         if self.kind in ('fire', 'ice'):
@@ -227,6 +246,8 @@ class TrenchSpire(BossProjectile):
         Draw.lines(surf, (255, 155, 72), False, path, 2)
         height = self.rise(age)
         if height > 0:
+            if skill_sprite(surf, 'shieldfish-ground-spire', (x, y - height / 2), (self.width, height)):
+                return
             tip = (x, y - height)
             Draw.polygon(surf, (225, 205, 175), ((x - w, y), tip, (x + w, y)))
             Draw.polygon(surf, (136, 121, 133), (tip, (x + w, y), (x + w * .12, y)))

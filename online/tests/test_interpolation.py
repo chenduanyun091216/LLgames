@@ -188,6 +188,8 @@ class InterpolationTests(unittest.TestCase):
         for player in host.all_players:
             player.x, player.y = 450, 500
             player.water_boost_until = config.game_ticks() + 4000
+        host.all_players[0].swift_field_until = config.game_ticks() + 3000
+        host.all_players[1].radiation_field_until = config.game_ticks() + 3500
         state = dict(host.snapshot(), match_id='buffs', mode='campaign')
         viewport = (844, 390)
         client = LAN(SimpleNamespace(slot=1, error='', send=lambda message: None))
@@ -202,13 +204,21 @@ class InterpolationTests(unittest.TestCase):
                     client.battle(game, state, [], False, None, window)
                     self.assertTrue(blend.called)
                 buffs = [label for label in client.ui_labels if label[0].startswith('水增益')]
+                fields = [label for label in client.ui_labels if label[2] == 'number' and label[0].endswith('s')]
                 self.assertEqual(len(buffs), 2)
+                self.assertEqual(len(fields), 2)
                 self.assertTrue(any(label[0].startswith('FPS ') for label in client.ui_labels))
                 self.assertTrue(any(label[0].startswith('第 1 关') for label in client.ui_labels))
                 rectangles = []
                 for _, size, bold, _, x, y, width, height, align in buffs:
                     self.assertAlmostEqual(size * viewport[1] / config.SCREEN_HEIGHT, 12, delta=.25)
                     self.assertTrue(bold)
+                    self.assertEqual(align, 'center')
+                    rect = pygame.Rect(x, y, width, height)
+                    self.assertEqual(rect.collidelist(rectangles), -1)
+                    rectangles.append(rect)
+                for _, size, _, _, x, y, width, height, align in fields:
+                    self.assertGreater(size * viewport[1] / config.SCREEN_HEIGHT, 11)
                     self.assertEqual(align, 'center')
                     rect = pygame.Rect(x, y, width, height)
                     self.assertEqual(rect.collidelist(rectangles), -1)

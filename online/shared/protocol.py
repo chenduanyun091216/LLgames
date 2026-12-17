@@ -8,9 +8,11 @@ VERSION = 1
 UNIFIED_VERSION = 2
 COOP_MODES = {'run_gun': RUN_GUN_TITLE}
 # The host and clients use the same evacuation routes and loadout rules.
-COOP_WIRE_IDS = {'run_gun': 'run_gun_loadouts2'}
+COOP_WIRE_IDS = {'run_gun': 'run_gun_rescue3'}
 MAX_MESSAGE = 2048
-ACTIONS = frozenset(('skill1', 'skill2', 'laser', 'dart', 'shop_open', 'shop_close', 'revive', 'weapon', 'character', 'restart', 'suspend', 'resume', 'pause', 'unpause', 'continue', 'rage', 'upgrade', 'add_gold'))
+ACTIONS = frozenset(('skill1', 'skill2', 'laser', 'dart', 'shop_open', 'shop_close', 'revive', 'weapon',
+                     'weapon_prev', 'weapon_next', 'character', 'restart', 'suspend', 'resume', 'pause',
+                     'unpause', 'continue', 'rage', 'upgrade', 'add_gold'))
 
 class ProtocolError(ValueError):
     pass
@@ -94,7 +96,7 @@ def decode(raw, version=VERSION):
                 any(type(msg[k]) not in (int,float) or not -1 <= msg[k] <= 1 for k in ('x','y'))):
             raise ProtocolError('invalid_mode_input')
         if 'aim' in msg and (not isinstance(msg['aim'],list) or len(msg['aim'])!=2 or
-                any(type(n) is not int or n not in (-1,0,1) for n in msg['aim']) or not any(msg['aim'])):
+                any(type(n) not in (int, float) or not -1 <= n <= 1 for n in msg['aim']) or not any(msg['aim'])):
             raise ProtocolError('invalid_aim')
         if kind == 'mode_action':
             action = msg['action']

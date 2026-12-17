@@ -29,6 +29,18 @@ _WEAPON_ASSETS = {
 }
 
 
+@lru_cache(maxsize=16)
+def _character_portrait(image):
+    # The visor and shoulder armor distinguish the suits in a 38px equipment slot.
+    body = image.get_bounding_rect(min_alpha=32)
+    if not body.h:
+        return image
+    side = max(1, round(body.h * .61))
+    crop = pygame.Rect(0, 0, side, side)
+    crop.midtop = body.midtop
+    return image.subsurface(crop.clip(image.get_rect()))
+
+
 # Each path is drawn in a 20px square.
 _SKILL_GLYPHS = {
     'fisher_grenade': (((6, 6), (13, 6), (16, 10), (15, 16), (6, 17), (3, 12), (6, 6)),
@@ -52,7 +64,7 @@ _SKILL_GLYPHS = {
 
 
 @lru_cache(maxsize=96)
-def _control_art(diameter, corner, color, enabled, active, action, selected, source, icon_size, stroke=1):
+def touch_button_art(diameter, corner, color, enabled, active, action, selected=False, source=None, icon_size=None, stroke=1):
     padding = max(4, diameter // 7)
     size = diameter + 2 * padding
     tile = pygame.Surface((size, size), pygame.SRCALPHA)
@@ -97,7 +109,7 @@ def _control_art(diameter, corner, color, enabled, active, action, selected, sou
 
 
 @lru_cache(maxsize=24)
-def _joystick_base(radius, edge):
+def joystick_base_art(radius, edge):
     size = radius * 2
     image = panel_surface(size, size, edge, (9, 25, 39), radius, 202).copy()
     pygame.draw.circle(image, (100, 172, 191, 140), (radius, radius), round(radius * 0.72), 1)
@@ -109,7 +121,7 @@ def _joystick_base(radius, edge):
 
 
 @lru_cache(maxsize=24)
-def _joystick_grip(radius, edge):
+def joystick_grip_art(radius, edge):
     size = radius * 2
     image = panel_surface(size, size, edge, (26, 59, 79), radius, 255).copy()
     for dy in (-1, 0, 1):
@@ -117,6 +129,11 @@ def _joystick_grip(radius, edge):
         half = max(3, radius // 4)
         pygame.draw.line(image, (*edge, 230), (radius - half, y), (radius + half, y), 2)
     return image
+
+
+def touch_position(event, window_size=None):
+    width, height = window_size or pygame.display.get_window_size()
+    return config.window_to_game((int(event.x * width), int(event.y * height)))
 
 
 class MobileControls:
@@ -135,12 +152,13 @@ class MobileControls:
             return config.SCREEN_WIDTH, config.SCREEN_HEIGHT
 
     def event_position(self, event):
-        width, height = self._window_size()
-        return config.window_to_game((int(event.x * width), int(event.y * height)))
+        return touch_position(event, self._window_size())
 
-    def _buttons(self, game, *, reserve=False):
+    def _buttons(self, game, *, reserve=False, safe_top=None):
         width, height = config.SCREEN_WIDTH, config.SCREEN_HEIGHT
-        safe_left, safe_top, safe_right, safe_bottom = config.WEB_SAFE_INSETS
+        safe_left, _, safe_right, safe_bottom = config.WEB_SAFE_INSETS
+        if safe_top is None:
+            safe_top = game.hud_top_inset
         bottom = height - safe_bottom
         compact = bottom - safe_top < 500
         touch_landscape = config.MOBILE_LANDSCAPE_VIEW and not game.desktop_controls
@@ -161,8 +179,8 @@ class MobileControls:
         if game.desktop_controls:
             utility_y += 5
             char_radius = weapon_radius = 20
-            char_positions = [(right, 104 + index * 48) for index in range(len(_CHAR_KEYS_ORDERED))]
-            weapon_y = game.hud_diagnostics_y + 8 + weapon_radius
+            char_positions = [(right, safe_top + 104 + index * 48) for index in range(len(_CHAR_KEYS_ORDERED))]
+            weapon_y = safe_top + game.hud_diagnostics_y + 8 + weapon_radius
             weapon_positions = [(36, weapon_y + index * 48) for index in range(len(_WEAPON_KEYS_ORDERED))]
         else:
             if compact:
@@ -230,9 +248,9 @@ class MobileControls:
 
     def _gift_rects(self, game, right, y):
         if config.MOBILE_LANDSCAPE_VIEW and not game.desktop_controls:
-            _, top, safe_right, _ = config.WEB_SAFE_INSETS
+            _, _, safe_right, _ = config.WEB_SAFE_INSETS
             right = config.SCREEN_WIDTH - safe_right - 8
-            return [pygame.Rect(right - 40 - 43 * index, top + 1, 40, 15) for index in range(4)]
+            return [pygame.Rect(right - 40 - 43 * index, game.hud_top_inset + 1, 40, 15) for index in range(4)]
         if config.MOBILE_LANDSCAPE_VIEW:
             return [pygame.Rect(right - 70 - 74 * (index % 2), y + 21 * (index // 2), 70, 18)
                     for index in range(4)]
@@ -401,6 +419,55 @@ class MobileControls:
                                 pygame.Rect(status_x, row_y, status_width, row_height), align='right')
         game._draw_gift_hud(now, self._gift_rects(game, cx + radius, y + 12 + row_height * len(skills)))
 
+    def _button_art(self, game, action, radius, color, scale):
+        active = action in self.fingers.values()
+        enabled = action in ('shop', 'pause', 'attack', 'auto_fire', 'skill1', 'laser', 'dart')
+        if action == 'auto_fire':
+            active = self.auto_fire
+        if action == 'skill2':
+            enabled = bool(game.player.character)
+        source = None
+        icon_box = None
+        selected = False
+        upgrade_level = 0
+        if action.startswith('weapon:'):
+            key = action.split(':', 1)[1]
+            upgrades = game.player.weapon_upgrades
+            enabled = key in game.player.owned_weapons
+            if game.infinite_mode and not game.online_view and key == 'pistol' and key not in upgrades:
+                enabled = False
+            selected = active = key == game.player.current_weapon
+            source = image_asset(_WEAPON_ASSETS[key], shared_art=True) or game.weapon_icons[key]
+            icon_box = (radius * 2 - 6, radius - 2)
+            upgrade_level = upgrades.get(key, 0) if enabled else 0
+        elif action.startswith('character:'):
+            key = action.split(':', 1)[1]
+            enabled = key in game.player.owned_characters
+            selected = active = key == game.player.character
+            source = image_asset(_CHAR_ASSETS[key])
+            if source is not None:
+                source = _character_portrait(source)
+            icon_box = (min(radius * 2 - 6, 38), min(radius * 2 - 6, 40))
+            upgrade_level = getattr(game.player, 'character_upgrades', {}).get(key, 0) if enabled else 0
+
+        if source is not None:
+            source = trim_transparent(source)[0]
+        diameter = round(radius * 2 * scale)
+        corner = radius if action in ('attack', 'skill1', 'skill2') else 12
+        icon_size = tuple(round(value * scale) for value in icon_box) if source is not None else None
+        stroke = max(1, round(scale)) if game.desktop_controls else 1
+        art = touch_button_art(diameter, round(corner * scale), color, enabled, active, action, selected,
+                               source, icon_size, stroke)
+        return art, enabled, active, source is not None, upgrade_level
+
+    def prepare_button_art(self, game, scale):
+        # The projected battlefield already accounts for the top safe inset.
+        for action, _, radius, _, color in self._buttons(game, safe_top=0):
+            art, *_ = self._button_art(game, action, radius, color, scale)
+            if not game.desktop_controls:
+                trim_transparent(art)
+            yield
+
     def draw(self, surface, game):
         hd = isinstance(surface, RenderSurface)
         scale = surface.scale if hd else 1
@@ -416,39 +483,7 @@ class MobileControls:
 
         buttons = self._buttons(game)
         for action, center, radius, label, color in buttons:
-            active = action in self.fingers.values()
-            enabled = action in ('shop', 'pause', 'attack', 'auto_fire', 'skill1', 'laser', 'dart')
-            if action == 'auto_fire':
-                active = self.auto_fire
-            if action == 'skill2':
-                enabled = bool(game.player.character)
-            source = None
-            icon_box = None
-            selected = False
-            upgrade_level = 0
-            if action.startswith('weapon:'):
-                key = action.split(':', 1)[1]
-                enabled = key in game.player.owned_weapons and not (game.infinite_mode and key == 'pistol')
-                selected = active = key == game.player.current_weapon
-                source = image_asset(_WEAPON_ASSETS[key]) or game.weapon_icons[key]
-                icon_box = (radius * 2 - 8, radius - 4)
-                upgrade_level = game.player.weapon_upgrades.get(key, 0) if enabled else 0
-            elif action.startswith('character:'):
-                key = action.split(':', 1)[1]
-                enabled = key in game.player.owned_characters
-                selected = active = key == game.player.character
-                source = image_asset(_CHAR_ASSETS[key])
-                icon_box = (min(radius * 2 - 6, 38), min(radius * 2 - 6, 40))
-                upgrade_level = getattr(game.player, 'character_upgrades', {}).get(key, 0) if enabled else 0
-
-            if source is not None:
-                source = trim_transparent(source)[0]
-            diameter = round(radius * 2 * scale)
-            corner = radius if action in ('attack', 'skill1', 'skill2') else 12
-            icon_size = tuple(round(value * scale) for value in icon_box) if source is not None else None
-            art = _control_art(diameter, round(corner * scale), color, enabled,
-                               active, action, selected, source, icon_size,
-                               max(1, round(scale)) if game.desktop_controls else 1)
+            art, enabled, active, has_icon, upgrade_level = self._button_art(game, action, radius, color, scale)
             blit_center(art, center)
             if upgrade_level:
                 cx, cy = center
@@ -468,7 +503,7 @@ class MobileControls:
                 else:
                     hint = (cx - offset, cy)
                 game._draw_keycap(key, hint)
-            if source is not None:
+            if has_icon:
                 continue
             font = game.font_tiny if action in ('shop', 'auto_fire') else game.font_small
             skill_type = None
@@ -522,13 +557,16 @@ class MobileControls:
                 center = (center[0], center[1] - 4)
             label_rect = pygame.Rect(0, 0, radius * 2 - 6, 25)
             label_rect.center = center
-            if game.desktop_controls:
-                game._draw_text_fit(label, font, text_color, label_rect, align='center')
-            elif not game.queue_ui_text(label, font, text_color, label_rect, 'center'):
-                text = font.render(label, True, text_color)
-                surface.blit(text, text.get_rect(center=center))
+            game._draw_text_fit(label, font, text_color, label_rect, align='center', target=surface)
 
         if game.desktop_controls:
+            _, (x, y), radius, _, _ = next(button for button in reversed(buttons) if button[0].startswith('weapon:'))
+            previous = game._keycap_text(game._key('p1_weapon_prev'))
+            following = game._keycap_text(game._key('p1_weapon_next'))
+            left = x - radius
+            hint = pygame.Rect(left, y + radius + 4, game._diagnostics_rect().right - left, 15)
+            game._draw_text_fit(f'{previous} / {following} 切枪', game.font_hold_hint, (180, 220, 232),
+                                hint, target=surface)
             self._draw_desktop_skill_status(game, buttons[-1])
             return
         _, (cx, cy), radius, _, _ = buttons[-1]
@@ -541,6 +579,6 @@ class MobileControls:
             right = self._left_column_edge(game, buttons) - radius
             center = (max(left, min(right, center[0])), center[1])
         edge = (111, 226, 226) if self.joystick_origin is not None else (106, 172, 192)
-        blit_center(_joystick_base(round(radius * scale), edge), center)
+        blit_center(joystick_base_art(round(radius * scale), edge), center)
         thumb = tuple(round(pos + axis * (radius - 16)) for pos, axis in zip(center, self.axis))
-        blit_center(_joystick_grip(round((18 if radius == 46 else 23) * scale), edge), thumb)
+        blit_center(joystick_grip_art(round((18 if radius == 46 else 23) * scale), edge), thumb)

@@ -105,13 +105,11 @@ def fire_specialist(world, unit):
         unit['dash_until'] = world.clock + 26
         return
     elif kind == 'stinger':
-        spread(world.shots, origin, math.atan2(unit['dy'], unit['dx']), (-11, 11), 3.8,
-               world.clock + 116, Round.SHARD)
+        spread(world.shots, origin, math.atan2(unit['dy'], unit['dx']), (-11, 11), 3.8, None, Round.SHARD)
     elif kind == 'spitter':
         dx, dy = unit['mark'][0] - origin[0], unit['mark'][1] - origin[1]
         flight = max(26, abs(dx) / 4.8)
-        world.shots.append([*origin, dx / flight, dy / flight - .055 * (flight - 1) / 2,
-                            world.clock + 145, Round.CINDER])
+        world.shots.append([*origin, dx / flight, dy / flight - .055 * (flight - 1) / 2, None, Round.CINDER])
     elif kind == 'burrower':
         unit['x'], floor = unit['mark']
         unit['y'] = floor - 20

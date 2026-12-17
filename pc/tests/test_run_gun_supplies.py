@@ -132,6 +132,19 @@ class CrewRescueTests(unittest.TestCase):
         room.add_player(2)
         self.assertEqual(room.actors[1].support_ammo, 11)
 
+    def test_leaving_the_party_cancels_unsampled_presses_from_the_previous_epoch(self):
+        room = RunGunRoom()
+        for actor in room.party:
+            actor.x, actor.y = CREW_SUPPLIES[0].sites[0]
+            for held in (USE | SHOOT, 0):
+                room.mode_input(actor.slot, dict(type='mode_input', x=0, y=0, held=held))
+        room.remove_player(2)
+        room.mode_input(1, dict(type='mode_action', action='continue_solo'))
+        room.step()
+        self.assertFalse(room.actors[0].player.owned_characters)
+        self.assertFalse(room.actors[0].bullets)
+        self.assertFalse(room.actors[1].pressed('use'))
+
     def test_room_enforces_then_shares_unlocks_and_rejoining_keeps_them(self):
         room = RunGunRoom()
 

@@ -8,7 +8,8 @@ from game_core.modes.run_gun.finale_sorties import (
     TIDE_CODE, TIDE_EXIT, TIDE_SEALS, VALVE_HOLD, CoolingPump, EvacuationLift, TideChamber,
 )
 from game_core.modes.run_gun.room import RunGunRoom
-from game_core.modes.run_gun.sorties import Sortie, SortieInput
+from game_core.modes.run_gun.sorties import Sortie, SortieInput, make_episode
+from pc.tests.test_run_gun_handovers import rescue_inputs
 
 
 def direction(delta, tolerance=6):
@@ -35,6 +36,20 @@ def pilot(scene):
 
 
 class FinaleSortiesTests(unittest.TestCase):
+    def test_reading_an_older_pump_snapshot_keeps_its_scene_and_progress(self):
+        old = Sortie(7)
+        old.episode = CoolingPump()
+        for _ in range(80):
+            old.episode.step(SortieInput(**pilot(old.episode)))
+        replica = Sortie(7)
+        replica.load_snapshot(json.loads(json.dumps(old.snapshot())))
+        self.assertIsInstance(replica.episode, CoolingPump)
+        self.assertEqual((replica.episode.x, replica.episode.valves), (old.episode.x, old.episode.valves))
+        fresh = Sortie(7)
+        fresh.episode = make_episode(7)
+        replica.load_snapshot(json.loads(json.dumps(fresh.snapshot())))
+        self.assertEqual(replica.episode.phase, 'rescue_leg')
+
     def test_steam_returns_to_a_completed_valve_and_preserves_its_progress(self):
         scene = CoolingPump()
         scene.valves[0] = VALVE_HOLD
@@ -61,7 +76,7 @@ class FinaleSortiesTests(unittest.TestCase):
         self.assertEqual((scene.height, scene.armor, scene.debris), (LIFT_DOCK, 3, []))
 
     def test_new_midsections_share_inputs_and_return_to_the_main_route(self):
-        for stage in range(7, 10):
+        for stage in range(10):
             with self.subTest(stage=stage):
                 room = RunGunRoom()
                 room.start_stage(stage)
@@ -76,8 +91,8 @@ class FinaleSortiesTests(unittest.TestCase):
                 client = Sortie(stage)
                 client.load_snapshot(wire)
                 self.assertEqual(client.episode.brief(), sortie.episode.brief())
-                for _ in range(2500):
-                    controls = SortieInput(**pilot(sortie.episode))
+                for _ in range(600):
+                    controls = rescue_inputs(sortie.episode)
                     room.mode_input(1, dict(type='mode_input', x=controls.dx, y=controls.dy, held=0))
                     held = SHOOT * controls.shoot + USE * controls.use
                     room.mode_input(2, dict(type='mode_input', x=0, y=0, held=held))

@@ -1,3 +1,4 @@
+import math
 import os
 os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
 os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
@@ -100,10 +101,10 @@ class CombatScalingTests(unittest.TestCase):
         target = type('Target', (), {'x': 150, 'y': 100, 'h': 20})()
         bolt = E.Lightning(100, 200, [target], 1)
         with patch.object(config, 'game_ticks', return_value=bolt.spawn_time + 100), \
-                patch('game_core.entities.draw_electric_arc') as draw:
+                patch('game_core.entities.skill_strip', return_value=True) as draw:
             game._draw_combat_entity(bolt)
-        self.assertEqual(draw.call_args.args[1:3], ((100, 200), (150, 110)))
-        self.assertEqual(draw.call_args.kwargs['visual_scale'], 1.5)
+        self.assertEqual(draw.call_args.args[1:4], ('lightning-chain', (100, 200), (150, 110)))
+        self.assertAlmostEqual(draw.call_args.args[4], (6 + math.hypot(50, 90) * .12) * 1.5)
 
 
 class IntegratedCombatScalingTests(unittest.TestCase):

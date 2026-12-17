@@ -2,7 +2,8 @@
 import pygame
 
 from ...asset_loader import image_asset
-from ...render import Draw
+from .effect_art import effect_sprite
+from .scenery import scenery_strip
 
 
 class RailCart:
@@ -46,28 +47,21 @@ class RailCart:
 
 def draw_rail_cart(surface, cart, camera, tick):
     rail_end = cart.END + cart.WIDTH + 23
-    if camera + 960 < cart.START - 28 or camera > rail_end:
+    width = surface.get_size()[0]
+    if camera + width < cart.START - 28 or camera > rail_end:
         return
-    left, right = max(-4, cart.START - 28 - camera), min(964, rail_end - camera)
-    for wx in range(cart.START - 22, rail_end, 35):
-        if left - 12 <= wx - camera <= right:
-            Draw.rect(surface, (103, 76, 58), (wx - camera, 470, 13, 6))
-    Draw.line(surface, (35, 44, 49), (left, 469), (right, 469), 5)
-    Draw.line(surface, (169, 166, 143), (left, 467), (right, 467), 2)
+    start = cart.START - 28
+    scenery_strip(surface, 'maintenance_track', (start - camera, 467, rail_end - start, 9), 35)
 
     x, y, w = round(cart.x) - camera, cart.TOP, cart.WIDTH
-    if x > 970 or x + w < -20:
+    if x > width + 10 or x + w < -20:
         return
     image = image_asset('modes/run_gun/rail_cart.png', (surface.length(w + 16), surface.length(48)))
     if image is not None:
         surface.blit_pixels(image, surface.point((x - 2, y)))
-    else:
-        Draw.rect(surface, (171, 109, 55), (x, y, w, 30), border_radius=3)
-        for offset in (24, w - 23):
-            Draw.circle(surface, (43, 54, 62), (x + offset, 454), 13)
     if cart.speed > 2:
         for i in range(3):
             age = (tick + i * 5) % 16
             px = x + 22 - age * 1.7
             py = 466 - age * (16 - age) * .09
-            Draw.line(surface, (249, 185 - age * 3, 94), (px + 3, py - 1), (px, py), 1)
+            effect_sprite(surface, 'muzzle', px, py, 8, 4, opacity=210-age*7, tint=(249,185-age*3,94))

@@ -1,6 +1,6 @@
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
 os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
@@ -125,3 +125,19 @@ class OpeningTests(unittest.TestCase):
                 end = pygame.image.tobytes(opening._frame(index, duration - 1, size), 'RGB')
                 with self.subTest(scene=index + 1):
                     self.assertEqual(start == end, index < 3)
+
+    def test_portrait_group_scenes_keep_each_actor_inside_the_frame(self):
+        opening = Opening()
+        self.addCleanup(opening.close)
+        size = (390, 844)
+        for index, count in ((3, 2), (4, 5), (5, 5)):
+            for elapsed in (0, CUTS[index + 1] - CUTS[index] - 1):
+                with self.subTest(scene=index + 1, elapsed=elapsed):
+                    surface = pygame.Surface(size)
+                    target = Mock(wraps=surface)
+                    opening._draw_actors(target, index, elapsed, opening_viewport(size))
+                    actors = [call.args[1] for call in target.blit.call_args_list]
+                    self.assertEqual(len(actors), count)
+                    self.assertTrue(all(surface.get_rect().contains(rect) for rect in actors))
+                    for left, right in zip(actors, actors[1:]):
+                        self.assertLess(left.centerx, right.left)

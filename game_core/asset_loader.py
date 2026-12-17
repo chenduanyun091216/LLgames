@@ -24,10 +24,9 @@ _scaled_cache_bytes = 0
 _JPEG_FIRST = ('jpg', 'png')
 _PNG_FIRST = ('png', 'jpg')
 _BROWSER = sys.platform in ('emscripten', 'wasi')
-# Old local redraws have a visible matte. Repaired 4K versions can still override the standard art.
+# The old local redraw has a visible matte. Repaired 4K art can still override the standard art.
 _LEGACY_4K_MATTE_DIGESTS = {
     'effects/lightning_reactor.png': 'f3aa99898e330ee3c4538c615491e57b5ac4a1426005534b8b9b24f78879b91e',
-    'bosses/mecha_lizard/effects/mecha_emp_ring.png': '0848e7fdef55586a73b2deea6d6f65448df78b6d18854829e673758da2fbce29',
 }
 
 
@@ -193,6 +192,10 @@ def web_atlas_frame(sheet_path, index):
     if _BROWSER:
         return image_asset(f'{sheet_path.removesuffix(".png")}/{index}.png')
     return None
+
+
+def level_title_preview_path(name):
+    return f'ui/level-titles/{name}'
 
 
 def image_asset(name, size=None, *, shared_art=False):

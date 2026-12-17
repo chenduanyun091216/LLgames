@@ -10,6 +10,7 @@ from ..asset_loader import image_asset, scale_surface_cached
 from .skills import circle_hits_rect
 from ..entities import Boss, BossProjectile, Enemy, Particle
 from ..render import Draw, RenderSurface, blit_effect, effect_layer, scale_rect
+from ..skill_art import skill_sprite, skill_strip
 from ..sounds import play_sound
 from ..sprites import blit_lit_sprite
 from ..visuals import draw_electric_arc, draw_glow
@@ -94,6 +95,10 @@ class OrochiSideOrb(BossProjectile):
 
     def draw(self, surf):
         center = round(self.x), round(self.y)
+        diameter = (self.r + 3) * 2
+        image = 'orochi-side-ice' if self.ice else 'orochi-side-fire'
+        if skill_sprite(surf, image, center, (diameter, diameter), angle=round(self.angle)):
+            return
         color = self.ICE if self.ice else self.FIRE
         draw_glow(surf, center, self.r + 6, color, 180)
         Draw.circle(surf, color, center, self.r)
@@ -113,6 +118,13 @@ class OrochiBoss(Boss):
     BUBBLE_COLORS = ((95, 204, 255), (182, 143, 255), (255, 161, 90), (255, 105, 133),
                      (90, 234, 202), (255, 216, 101), (139, 158, 255), (255, 150, 218))
     BUBBLE_NAMES = ('sky-blue', 'lavender', 'amber', 'rose', 'mint', 'gold', 'indigo', 'orchid')
+    BUBBLE_ART = tuple(f'effects/orochi_bubble_{name}.png' for name in BUBBLE_NAMES)
+    IDLE_ART = 'bosses/orochi/anim_boss_orochi_idle.png'
+    SLAM_ART = 'bosses/orochi/boss_orochi_slam.png'
+    LASER_ART = 'bosses/orochi/boss_orochi_laser.png'
+    SPLIT_ART = 'bosses/orochi/anim_boss_orochi_split.png'
+    FIRE_ART = 'bosses/orochi/effects/orochi_fireball.png'
+    ENTRY_ART = (IDLE_ART, SLAM_ART, LASER_ART, SPLIT_ART, *BUBBLE_ART, FIRE_ART)
     IDLE_COLUMNS = 6
     IDLE_ROWS = 4
     IDLE_STEP = 80
@@ -168,12 +180,12 @@ class OrochiBoss(Boss):
     def _load_artwork(self):
         self._hd_artwork = asset_loader.image_variant()
         self.idle_frames = self._load_idle_frames()
-        self.slam_art = _load_art('bosses/orochi/boss_orochi_slam.png')
-        self.laser_art = _load_art('bosses/orochi/boss_orochi_laser.png')
-        split_sheet = image_asset('bosses/orochi/anim_boss_orochi_split.png')
+        self.slam_art = _load_art(self.SLAM_ART)
+        self.laser_art = _load_art(self.LASER_ART)
+        split_sheet = image_asset(self.SPLIT_ART)
         self.split_frames = self._slice_sheet(split_sheet, self.SPLIT_COLUMNS, self.SPLIT_ROWS) if split_sheet else ()
-        self.bubble_art = tuple(image_asset(f'effects/orochi_bubble_{name}.png') for name in self.BUBBLE_NAMES)
-        self.fire_art = _load_art('bosses/orochi/effects/orochi_fireball.png')
+        self.bubble_art = tuple(image_asset(path) for path in self.BUBBLE_ART)
+        self.fire_art = _load_art(self.FIRE_ART)
         self.gold_fire_art = _gold_fireball(self.fire_art) if self.fire_art is not None else None
 
     def should_attack(self, now):
@@ -234,7 +246,7 @@ class OrochiBoss(Boss):
 
     @classmethod
     def _load_idle_frames(cls):
-        sheet = image_asset('bosses/orochi/anim_boss_orochi_idle.png')
+        sheet = image_asset(cls.IDLE_ART)
         if sheet is None:
             return ()
         return cls._slice_sheet(sheet, cls.IDLE_COLUMNS, cls.IDLE_ROWS)
@@ -643,8 +655,10 @@ class OrochiBoss(Boss):
         Draw.circle(surf, (216, 201, 255, alpha), (x, y), radius, 2)
         Draw.circle(surf, (155, 213, 255, alpha), (x, y), round(radius * (.25 + .75 * progress)), 2)
         fork = (x - 30, y * .44)
-        draw_electric_arc(surf, (x + 40, 0), fork, (176, 134, 255), alpha, now, 7, 8)
-        draw_electric_arc(surf, fork, (x, y), (209, 183, 255), alpha, now, 13, 7)
+        if not skill_strip(surf, 'orochi-storm-laser', (x + 24, 0), (x, y),
+                           max(26, radius * 1.14), vertical=True, opacity=alpha):
+            draw_electric_arc(surf, (x + 40, 0), fork, (176, 134, 255), alpha, now, 7, 8)
+            draw_electric_arc(surf, fork, (x, y), (209, 183, 255), alpha, now, 13, 7)
         for side in (-1, 1):
             draw_electric_arc(surf, fork, (x + side * (radius - 5), y - 18),
                               (137, 188, 255), alpha, now, side + 21, 3)
@@ -666,6 +680,10 @@ class OrochiBoss(Boss):
     def _draw_slam_impact(self, surf, x, y, progress, lane):
         fade = round(255 * (1 - progress))
         radius = 12 + round(98 * progress)
+        span = 2 * radius + 26
+        height = span * .44
+        if skill_sprite(surf, 'orochi-slam-fissure', (x, y - height * .35), (span, height), opacity=fade):
+            return
         wave = pygame.Rect(x - radius, y - 12 - radius // 4, 2 * radius, 12 + radius // 2)
         Draw.ellipse(surf, (255, 121, 51, fade // 2), wave.inflate(12, 6), 6)
         Draw.ellipse(surf, (255, 220, 139, fade), wave, 2)

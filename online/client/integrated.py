@@ -1,17 +1,21 @@
 """Shared Pygame entry and room UI for native and browser transports."""
 import asyncio
+from contextlib import nullcontext
 import gc
+from itertools import chain
 import json
 from subprocess import SubprocessError
 from time import monotonic
 
 import pygame
 
-from game_core import config, menu_dialogs, menu_ui
+from game_core import bitmap_ui, boss_hud, config, menu_dialogs, menu_ui
 from game_core.entities import Player
 from game_core.menu_style import BRASS, GOLD, MUTED, PAPER, SIGNAL
+from game_core.modes.run_gun.menu import draw_room_backdrop, menu_target
 from game_core.render import RenderSurface
 from game_core.game import BACKGROUND_SCROLL_TICKS, BG_FADE_MS, GameState
+from game_core.main import _BrowserBossEntryPreload
 from game_core.sounds import start_music
 from online.shared.protocol import COOP_MODES, COOP_WIRE_IDS
 from .interpolation import PositionBuffer, LocalPrediction
@@ -111,6 +115,7 @@ class LAN:
         self.page = 'home'
         self.text = ''
         self.join_side_menu = None
+        self.evacuation_ui = False
         self.last_send = 0
         self.last_input = None
         self.settings_sent = False
@@ -129,6 +134,7 @@ class LAN:
         self.desktop_level_art = None
         self.panorama_key = None
         self.panorama_steps = None
+        self.boss_entry_art = _BrowserBossEntryPreload()
         self.prepared_shop_art = set()
         self.scene = None
         self.scene_layout = None
@@ -191,6 +197,7 @@ class LAN:
         self.side_view = None
         self.requested_mode = None
         self.join_side_menu = None
+        self.evacuation_ui = False
         self.page = 'home'
         self.presentation = None
         self.scene = None
@@ -217,10 +224,12 @@ class LAN:
             self.leave_task = asyncio.create_task(self.transport.leave())
 
     def _draw_join_backdrop(self, game):
-        if self.join_side_menu is None:
-            menu_ui.draw_home(game, entrances=True, can_create=self.can_create_rooms)
-        else:
+        if self.join_side_menu is not None:
             self.join_side_menu.menu.frame((), None)
+        elif self.evacuation_ui:
+            draw_room_backdrop()
+        else:
+            menu_ui.draw_home(game, entrances=True, can_create=self.can_create_rooms)
 
     def _cancel_join(self):
         if self.join_side_menu is None:
@@ -259,7 +268,9 @@ class LAN:
         menu_ui._text(game, '房间码或邀请链接', pygame.Rect(field.x, field.y - 30, field.w, 24),
                       font=game.font_tiny, color=SIGNAL)
         menu_ui._panel(game, field, edge=BRASS)
-        menu_ui._text(game, self.text or '输入四位房间码', field.inflate(-20, -8),
+        input_text = field.inflate(-20, -8)
+        display_value = menu_ui.link_preview(self.text, game.font_small, input_text.w, typing=True)
+        menu_ui._text(game, display_value or '输入四位房间码', input_text,
                       color=GOLD if self.text else MUTED)
         menu_ui._button(game, cancel, '取消', hint='Esc')
         menu_ui._button(game, join, '加入房间', style='primary' if value else 'disabled', hint='Enter')
@@ -293,6 +304,8 @@ class LAN:
     def join_form(self, *, side_menu=None):
         self.text = ''
         self.join_side_menu = side_menu
+        if side_menu is not None:
+            self.evacuation_ui = True
         self.notice_until = 0
         self.page = 'join'
         if isinstance(self.transport, BrowserTransport):
@@ -358,11 +371,10 @@ class LAN:
                          lambda: settings(start_level=state['start_level'] % levels + 1)),
                     ])
             if me:
-                if (isinstance(self.transport, BrowserTransport) and me['ready']
-                        and state['mode'] == 'campaign' and state['start_level'] == 11):
-                    from game_core.background import trench_boss_art
-                    trench_boss_art(config.VIEW_SIZE)
-                    self._warm_trench_art()
+                if isinstance(self.transport, BrowserTransport) and me['ready'] and state['mode'] == 'campaign':
+                    level = state['start_level']
+                    if not self.boss_entry_art.advance(level, config.VIEW_SIZE) and level == 11:
+                        self._warm_trench_art()
                 revision = state['settings_revision']
                 rows.append(('取消准备' if me['ready'] else '准备', lambda: self.transport.send(
                     {'type': 'ready', 'ready': not me['ready'], 'settings_revision': revision})))
@@ -515,6 +527,16 @@ class LAN:
             events = ()
         if self.page in ('home', 'join') or not (state and state.get('world')):
             start_music()
+        if self.requested_mode == 'run_gun':
+            self.evacuation_ui = True
+        elif self.page == 'room' and state:
+            # The confirmed room mode takes over once the server responds.
+            self.evacuation_ui = state['mode'] == 'run_gun'
+        with menu_target(None) if self.evacuation_ui else nullcontext():
+            self._draw_page(game, events, window, state, direction, away, touch_active, resized, interrupted)
+        return not game.application_exiting
+
+    def _draw_page(self, game, events, window, state, direction, away, touch_active, resized, interrupted):
         if self.page == 'home':
             self.draw_home(game, events, window, touch_active=touch_active, interrupted=interrupted)
         elif self.page == 'join':
@@ -552,7 +574,6 @@ class LAN:
                 menu_dialogs.draw_exit_confirmation(game)
             self.ui_state = (False, False)
             self.ui_labels = ()
-        return not game.application_exiting
 
     def record_rendered_frame(self, now, *, reset=False):
         if reset or not self.ui_state[0]:
@@ -628,7 +649,10 @@ class LAN:
     def draw_illustrated(self, window, draw, *, clear_borders=True):
         scene = config.SCR
         if clear_borders and window.get_size() != config.VIEW_SIZE:
-            window.fill(config.OCEAN_DEEP)
+            if self.evacuation_ui:
+                bitmap_ui.stamp(window, 'scrim', window.get_rect(), config.OCEAN_DEEP)
+            else:
+                window.fill(config.OCEAN_DEEP)
         config.SCR = RenderSurface(window, scene.get_size(), config.VIEW_SIZE,
                                    config.VIEW_OFFSET, desktop_ui=True)
         try:
@@ -674,6 +698,7 @@ class LAN:
         view.clock = game.clock
         view.lan = self
         view.menu_game = game
+        view.supports_weapon_cycle = state.get('weapon_cycle', False)
         view.match_active = state['phase'] == 'playing'
         local_surface = config.SCR
         view.player_hp, view.max_player_hp = me['hp'], max(1, me['max_hp'])
@@ -688,8 +713,10 @@ class LAN:
             view.state = GameState.VICTORY
         elif state['phase'] == 'lost':
             view.state = GameState.GAME_OVER
-        elif mode == 'infinite' and not me['alive'] and not me['continue_ms']:
-            if waiting_to_continue:
+        elif mode == 'infinite' and not me['alive']:
+            if me['continue_ms']:
+                view.state = GameState.INFINITE_REVIVING
+            elif waiting_to_continue:
                 view.state = GameState.INFINITE_CONTINUE
             else:
                 view._show_infinite_continue()
@@ -763,7 +790,11 @@ class LAN:
                     menu_ui._text(view, status, rect.inflate(-12, 0), font=view.font_tiny,
                                   color=SIGNAL, align='center')
                 else:
-                    view._draw_text_fit(status, view.font_tiny, (224, 244, 253), rect, align='center')
+                    rect.w = min(width, view.font_tiny.size(status)[0] + 18)
+                    rect.centerx = health.centerx
+                    view._draw_panel(*rect, accent=(69, 116, 138), fill=(6, 23, 37), r=6, alpha=235)
+                    view._draw_text_fit(status, view.font_tiny, (224, 244, 253),
+                                        rect.inflate(-10, -2), align='center')
         finally:
             view._ui_labels = None
             config.SCR = local_surface
@@ -783,11 +814,12 @@ class LAN:
         if key != self.panorama_key:
             keep_bands = is_web_panorama_reduction(self.panorama_key, key)
             self.panorama_key = key
-            if next_level == 12:
-                from game_core.main import _load_browser_level_art
-                self.panorama_steps = _load_browser_level_art(*key, (), ())
-            elif not keep_bands:
+            if not keep_bands:
                 self.panorama_steps = prepare_web_panorama(*key)
+                if next_level == 12:
+                    from game_core.main import _load_browser_level_art
+
+                    self.panorama_steps = chain(self.panorama_steps, _load_browser_level_art(*key, ()))
         if self.panorama_steps is not None and next(self.panorama_steps, True) is True:
             self.panorama_steps = None
 
@@ -887,9 +919,9 @@ class LAN:
         if new_state:
             self.positions.push(state, stamp)
         positions, scroll = self.positions.sample(stamp)
-        # Local movement is predicted immediately, while remote objects use the buffer.
+        # Keep reviving characters at their authoritative defeat positions.
         for player in state['world']['players']:
-            if player['slot'] == slot:
+            if player['slot'] == slot or player['slot'] in view.reviving_slots:
                 positions.pop(player['id'], None)
         moving = positions != self.render_positions or scroll != self.render_scroll
         self.render_positions, self.render_scroll = positions, scroll
@@ -927,8 +959,10 @@ class LAN:
         local_surface = config.SCR
         view_size = config.VIEW_SIZE if projected else local_surface.get_size()
         offset = config.VIEW_OFFSET if projected else (0, 0)
-        rect = pygame.Rect(0, 0, *size).fit(pygame.Rect(offset, view_size))
         hud_scale = view_size[0] / local_surface.get_width()
+        viewport = pygame.Rect(offset, view_size)
+        arena = boss_hud.battlefield(viewport, round(view.hud_top_inset * hud_scale))
+        rect = pygame.Rect(0, 0, *size).fit(arena)
         local_landscape = local['MOBILE_LANDSCAPE_VIEW']
         room_landscape = presentation.orientation == 'landscape'
         if local_landscape and room_landscape:
@@ -940,7 +974,7 @@ class LAN:
             # Fit the room's travel range with room for the character art at either edge.
             scale = min(rect.w / size[0], max(1, right - left - 2 * radius) * hud_scale / center_span)
             rect.size = (max(1, int(size[0] * scale)), max(1, round(size[1] * scale)))
-            rect.center = (offset[0] + round((left + right) * hud_scale / 2), offset[1] + view_size[1] // 2)
+            rect.center = (offset[0] + round((left + right) * hud_scale / 2), arena.centery)
         room_scale = rect.w / size[0]
         # Keep the complete room; compensate object sizes for its letterboxing.
         view.presentation_scale = hud_scale / room_scale
@@ -962,9 +996,9 @@ class LAN:
         try:
             # Map the local buttons onto the fitted room canvas used by the actors.
             if self.browser_viewport is not None:
-                css_scale = min(pixels / extent for pixels, extent in zip(self.browser_viewport, size))
+                css_scale = room_scale * self.browser_viewport[1] / view_size[1]
                 # Keep the base 16 px status font legible when the room is letterboxed on a phone.
-                view._water_status_scale = max(1, min(1.75, 12 / (16 * css_scale)))
+                view._status_badge_scale = max(1, min(1.75, 12 / (16 * css_scale)))
             view._projected_field_badge_obstacles = [
                 pygame.Rect(round((button.x * hud_scale + offset[0] - rect.x) / room_scale),
                             round((button.y * hud_scale + offset[1] - rect.y) / room_scale),
@@ -1024,14 +1058,16 @@ class LAN:
                  (rect.x + x * room_scale) * ui_x, (rect.y + y * room_scale) * ui_y,
                  w * room_scale * ui_x, h * room_scale * ui_y, align)
                 for text, font_size, bold, color, x, y, w, h, align in labels)
-        from game_core.background import background_art, draw_scrolling_background_art, scrolling_background_art, trench_boss_art
+        from game_core.background import background_art, draw_scrolling_background_art, scrolling_background_art
         level = view.infinite_background_level if view.infinite_mode else view.current_level
         finale = level == 12
-        if not finale and (view.web or self.desktop_level_art is not None):
+        intro = view.web_level_intro_active()
+        entry_loading = (view.web and (view.boss is None or intro)
+                         and (not intro or view.level_title_until - presentation.time_ms < 2000)
+                         and self.boss_entry_art.advance(level, view_size))
+        if not finale and not entry_loading and (view.web or self.desktop_level_art is not None):
             self._prepare_next_panorama(view, level, view_size)
-        if view.web and level == 11 and view.boss is None:
-            # A running party can reach the trench without visiting the lobby.
-            trench_boss_art(view_size)
+        if view.web and not entry_loading and level == 11 and view.boss is None and not intro:
             self._warm_trench_art(now)
         if target.get_size() != view_size:
             target.fill(config.OCEAN_DEEP)
@@ -1050,7 +1086,7 @@ class LAN:
                 target.blit(background, offset)
                 if finale:
                     from game_core.bosses.whale_scene import draw_motion
-                    draw_motion(target.subsurface((offset, view_size)), view.finale_whale, room_size=size)
+                    draw_motion(target.subsurface(arena), view.finale_whale, room_size=size)
             else:
                 target.fill(config.OCEAN_DEEP)
         if view.bg_transition_prev is not None:

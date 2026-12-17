@@ -1,10 +1,11 @@
 """Display authoritative visual snapshots using the unchanged original pygame renderer."""
 import pygame
 from functools import lru_cache
-from game_core import config, entities as E
+from game_core import boss_hud, config, entities as E
 from game_core.bosses import special as S, orochi as O
 from game_core.bosses import whale_scene
 from game_core.background import make_background
+from game_core.controls import weapon_cycle_target
 from game_core.sounds import play_sound, start_music, advance_music
 from game_core.game import Game, GameState
 from game_core.render import RenderSurface
@@ -38,13 +39,21 @@ def _orochi_fire_art(gold):
 
 class _View(Game):
     online_view = True
+    reviving_slots = frozenset()
+    pause_combat_stats = None
+
     @property
     def players(self):
         players = getattr(self, 'all_players', (self.player,))
         return [p for p in players if getattr(p,'alive',True)] or list(players)
     def _players_to_draw(self):
         return [p for p in getattr(self, 'all_players', self.players)
-                if getattr(p, 'alive', True) or p.character in config.CHARACTER_DEFS] or self.players
+                if (getattr(p, 'alive', True) or p.character in config.CHARACTER_DEFS
+                    or self._player_is_reviving(p))] or self.players
+
+    def _player_is_reviving(self, player):
+        return getattr(player, 'slot', None) in self.reviving_slots
+
     def _player_downed_age(self, player, now):
         if getattr(player, 'alive', True):
             return None
@@ -60,15 +69,18 @@ class _View(Game):
 
 class _IntegratedView(_View):
     world_scrims = None
+    project_boss_arena = False
+    supports_weapon_cycle = False
+
+    @property
+    def hud_top_inset(self):
+        return super().hud_top_inset + boss_hud.HEIGHT
 
     def _draw_scrim(self, alpha, color=(2, 16, 25)):
         if self.world_scrims is not None:
             self.world_scrims.append((alpha, color))
         else:
             super()._draw_scrim(alpha, color)
-
-    def _draw_boss_hud(self):
-        pass
 
     def _draw_salvage_labels(self, now):
         # The fitted room can be offset inside the local viewport.
@@ -78,7 +90,7 @@ class _IntegratedView(_View):
     def draw_local_hud(self, fps=None):
         super(_View, self)._draw_hud()
         if self.boss:
-            super()._draw_boss_hud()
+            self._draw_boss_hud()
         if self.state in (GameState.PLAYING, GameState.BOSS_FIGHT):
             self.mobile_controls.draw(config.SCR, self)
             if fps is None:
@@ -104,12 +116,13 @@ class _IntegratedView(_View):
             self._draw_victory()
 
     def _handle_hud_click(self, position):
-        left, hp, right = self._hud_controls()
+        left, health, right = self._hud_controls()
         if left.collidepoint(position) or right.collidepoint(position):
             self.lan.message('仅开局可选关')
             return True
-        if hp.collidepoint(position):
-            self.lan.send('rage')
+        if health.collidepoint(position):
+            if self.infinite_mode:
+                self.lan.send('rage')
             return True
         return False
 
@@ -176,6 +189,17 @@ class _IntegratedView(_View):
         elif action == 'shop':
             self._open_shop()
 
+    def _cycle_local_weapon(self, direction):
+        if self.supports_weapon_cycle:
+            self.lan.send('weapon_prev' if direction < 0 else 'weapon_next')
+            return
+        occupied = {p.current_weapon for p in self.all_players if p is not self.player}
+        occupied.discard('pistol')
+        available = [key for key in self.player.owned_weapons if key not in occupied]
+        target = weapon_cycle_target(self.player.current_weapon, available, direction)
+        if target is not None:
+            self.lan.send('weapon', target)
+
     def _resume_match(self):
         self.check_exit_hold(interrupted=True)
         self.lan.send('unpause')
@@ -199,7 +223,7 @@ class _IntegratedView(_View):
         super()._handle_click(pos)
 
     def handle_local_events(self, events, *, touch_active=None, interrupted=False):
-        from game_core.game import DESKTOP_HUD_KEYS, DESKTOP_BATTLE_KEYS, DESKTOP_WEAPON_KEYS
+        from game_core.game import RAGE_KEY, DESKTOP_HUD_KEYS, DESKTOP_BATTLE_KEYS, DESKTOP_WEAPON_KEYS
         if self.state == GameState.INFINITE_CONTINUE:
             self.handle_events(events)
             return
@@ -250,11 +274,12 @@ class _IntegratedView(_View):
                     self.lan.leave()
                 continue
             if active:
-                if key in (DESKTOP_HUD_KEYS[0], DESKTOP_HUD_KEYS[-1]):
+                if key in DESKTOP_HUD_KEYS:
                     self.lan.message('仅开局可选关')
                     continue
-                if key == DESKTOP_HUD_KEYS[1]:
-                    self.lan.send('rage')
+                if key == RAGE_KEY:
+                    if not self.infinite_mode or not getattr(event, 'repeat', False):
+                        self.lan.send('rage')
                     continue
                 if pos is not None and clicked and self._handle_hud_click(pos):
                     continue
@@ -282,12 +307,9 @@ class _IntegratedView(_View):
                         if key == self._key('p1_char_' + name):
                             self.lan.send('character', name)
                             break
-                    if key in (self._key('p1_weapon_prev'), self._key('p1_weapon_next')):
-                        owned = self.player.owned_weapons
-                        if owned:
-                            index = owned.index(self.player.current_weapon) if self.player.current_weapon in owned else 0
-                            step = -1 if key == self._key('p1_weapon_prev') else 1
-                            self.lan.send('weapon', owned[(index + step) % len(owned)])
+                    if (key in (self._key('p1_weapon_prev'), self._key('p1_weapon_next'))
+                            and not getattr(event, 'repeat', False)):
+                        self._cycle_local_weapon(-1 if key == self._key('p1_weapon_prev') else 1)
                 if action:
                     self._handle_mobile_action(action)
             elif clicked and pos is not None:
@@ -466,9 +488,15 @@ class Presentation:
             converted = value(v)
             if k in ('water_heal_effects','muzzle_flashes'): converted = [tuple(row) for row in converted]
             setattr(self.view,k,converted)
+        player_states = {p['slot']: p for p in full_snapshot.get('players', ())}
+        self.view.pause_combat_stats = full_snapshot.get('combat_stats')
+        self.view.reviving_slots = {slot for slot, p in player_states.items()
+                                   if self.view.infinite_mode and p.get('continue_ms')}
         for p in snap['players']:
-            live[p['id']].slot = p['slot']
-            live[p['id']].alive = p['alive']
+            player = live[p['id']]
+            player.slot = p['slot']
+            player.alive = p['alive']
+            player.revive_protection_until = player_states.get(player.slot, {}).get('revive_protection_until', 0)
         self.view.all_players = tuple(live[p['id']] for p in snap['players'])
         if self.view.all_players: self.view.player = next((p for p in self.view.all_players if getattr(p,'slot',1)==local_slot),self.view.all_players[0])
         self.view.boss = live.get(snap.get('boss'))
@@ -539,7 +567,8 @@ class Presentation:
                 background = self.view.scrolling_background(target.get_size(), room_size=size)
                 if background is not None:
                     target.blit(background, (0, 0))
-                    whale_scene.draw_motion(target, self.view.finale_whale, room_size=size)
+                    arena = self.view.boss_arena_rect(rect)
+                    whale_scene.draw_motion(target.subsurface(arena), self.view.finale_whale, room_size=size)
                 else:
                     target.fill(config.OCEAN_DEEP)
                 config.SCR = RenderSurface(target, size, rect.size, rect.topleft)

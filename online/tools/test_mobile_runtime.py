@@ -104,6 +104,8 @@ async def screenshot(client, output, name):
 
 
 async def check_canvas(client):
+    from game_core.main import HD_MAX_VIEW, _sdl_browser_size
+
     canvas = client.page.locator('#canvas')
     box = await canvas.bounding_box()
     width,height=client.state['world_size']
@@ -112,13 +114,19 @@ async def check_canvas(client):
     if await controls.is_visible():
         overlay = await controls.bounding_box()
         assert all(abs(overlay[key] - box[key]) < 1 for key in ('x', 'y', 'width', 'height')), (box, overlay)
-    assert await canvas.get_attribute('width') == str(width)
-    assert await canvas.get_attribute('height') == '720'
+    css_width, css_height, dpr = await canvas.evaluate(
+        'canvas => [canvas.clientWidth, canvas.clientHeight, window.devicePixelRatio]')
+    viewport = (css_width, css_height)
+    density = min(dpr, HD_MAX_VIEW[0] / max(viewport), HD_MAX_VIEW[1] / min(viewport))
+    pixels_w, pixels_h = _sdl_browser_size(viewport, density)
+    assert await canvas.get_attribute('width') == str(pixels_w)
+    assert await canvas.get_attribute('height') == str(pixels_h)
     # Screenshot pixels, not a fabricated canvas or a readiness-only claim.
     pixels = Image.open(io.BytesIO(await canvas.screenshot())).convert('RGB')
     variation = max(ImageStat.Stat(pixels).stddev)
     assert variation > 8, f'{client.label}: canvas appears blank (variation={variation:.2f})'
     return {'css_width': round(box['width'], 2), 'css_height': round(box['height'], 2),
+            'render_width': pixels_w, 'render_height': pixels_h,
             'pixel_stddev': round(variation, 2)}
 
 
@@ -201,7 +209,7 @@ async def run(args, report):
         for slot in (1,2):
             touch = slot != 1 or not args.desktop_p1
             context = await browser.new_context(viewport=viewport if touch else desktop_viewport, is_mobile=touch,
-                                                has_touch=touch, device_scale_factor=1)
+                                                has_touch=touch, device_scale_factor=3 if touch else 2)
             contexts.append(context)
             client = Client(await context.new_page(), f'P{slot}')
             clients.append(client)

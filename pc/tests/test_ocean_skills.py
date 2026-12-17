@@ -119,24 +119,30 @@ class OceanSkillTests(unittest.TestCase):
         self.assertTrue(saw_warning)
         self.assertTrue(release_times)
 
-    def test_finite_shots_expire_at_their_configured_range(self):
+    def test_missed_shots_outlast_the_original_range_and_exit_the_viewport(self):
         start = config.game_ticks()
-        for key in ('octopus_pink', 'mantis_shrimp', *RANGED_REPLACEMENTS):
-            with self.subTest(key=key):
-                config.campaign_time_ms = start
-                enemy = Enemy(DEFINITIONS[key])
-                enemy.x, enemy.y = 480, 100
-                skill = config.OCEAN_WAVE_SKILLS[key]
-                shot = make_ocean_shots(enemy, skill)[0]
-                for frame in range(1, 301):
-                    config.campaign_time_ms = start + round(frame * 1000 / config.FPS)
-                    shot.update()
-                    if not shot.alive:
-                        break
-                self.assertFalse(shot.alive)
-                self.assertGreater(shot.travel, skill['reach'] - shot.speed)
-                self.assertLessEqual(shot.travel, skill['reach'])
-                self.assertEqual(shot.damage, 1)
+        for width, height in ((960, 720), (480, 1120)):
+            with patch.multiple(config, SCREEN_WIDTH=width, SCREEN_HEIGHT=height, GAME_AREA_RIGHT=width):
+                for key in ('octopus_pink', 'mantis_shrimp', *RANGED_REPLACEMENTS):
+                    with self.subTest(key=key, size=(width, height)):
+                        config.campaign_time_ms = start
+                        enemy = Enemy(DEFINITIONS[key])
+                        enemy.x, enemy.y = width / 2, 100
+                        skill = config.OCEAN_WAVE_SKILLS[key]
+                        shot = make_ocean_shots(enemy, skill)[0]
+                        direction = shot.angle
+                        for frame in range(1, 650):
+                            config.campaign_time_ms = start + round(frame * 1000 / config.FPS)
+                            shot.update()
+                            if not shot.alive:
+                                break
+                        self.assertFalse(shot.alive)
+                        self.assertGreater(shot.travel, skill['reach'])
+                        self.assertTrue(shot.y - shot.r > height or shot.x + shot.r < 0)
+                        self.assertEqual(shot.angle, direction)
+                        self.assertEqual(shot.damage, 1)
+                        if key == 'octopus_pink' and height == 1120:
+                            self.assertGreater(config.game_ticks() - start, 6500)
 
     def test_aimed_shot_can_hit_a_player_above_the_enemy(self):
         for key in ('seahorse', 'mantis_shrimp', 'anglerfish'):
@@ -244,7 +250,7 @@ class OceanSkillTests(unittest.TestCase):
         self.assertAlmostEqual(max(steps), skill['speed'])
         self.assertTrue(shot.alive)
 
-    def test_finite_shots_do_not_wind_up_for_players_beyond_their_range(self):
+    def test_minions_do_not_wind_up_for_players_beyond_their_cast_range(self):
         for key in RANGED_REPLACEMENTS:
             with self.subTest(key=key):
                 game = self.wave(4)
@@ -273,7 +279,7 @@ class OceanSkillTests(unittest.TestCase):
                         self.assertEqual(enemy.special_attack_at, deadline)
                         self.assertFalse(game.enemy_projectiles)
                         released = False
-                        for frame in range(1, 190):
+                        for frame in range(1, 330):
                             elapsed = round(frame * 1000 / config.FPS)
                             now = config.campaign_time_ms = start + elapsed
                             game.mobile_controls.axis = (int(dodge and 100 <= now - deadline < 520), 0)
@@ -286,6 +292,9 @@ class OceanSkillTests(unittest.TestCase):
                                 self.assertTrue(all(isinstance(shot, OceanSkillShot) for shot in game.enemy_projectiles))
                                 self.assertEqual(game.player_hp, hp)
                                 released = True
+                                enemy.attack_interval = 100000
+                            elif not game.enemy_projectiles and not enemy.ocean_burst_left:
+                                break
                         self.assertTrue(released)
                         self.assertFalse(game.enemy_projectiles)
                         self.assertEqual(enemy.rect().center, origin)

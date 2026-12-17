@@ -69,24 +69,14 @@ def panel_surface(w, h, accent, fill, radius, alpha, stroke=1):
     return pygame.transform.smoothscale(panel, (w, h))
 
 
-@lru_cache(maxsize=128)
-def _native_label(text, size, bold, color):
-    return make_font(size, bold=bold).render(text, True, color)
-
-
 @lru_cache(maxsize=256)
-def small_desktop_label(font, text, color, size, *, alpha=255):
-    # Average the coverage of a 2× glyph raster at the final pixel size.
-    image = pygame.transform.smoothscale(font.render(text, True, color), size)
-    if alpha != 255:
-        image.set_alpha(alpha)
-    return image
+def _native_label(text, size, face, color):
+    return make_font(size, face=face).render(text, True, color)
 
 
-def blit_label(target, font, text, color, center, size, *, bold=False, alpha=255):
-    native = isinstance(target, RenderSurface) and target.desktop_ui
-    if native:
-        image = _native_label(text, target.length(size), bold, color)
+def blit_label(target, font, text, color, center, size, *, bold=False, face=None, alpha=255):
+    if isinstance(target, RenderSurface):
+        image = _native_label(text, target.length(size), face or ('medium' if bold else 'regular'), color)
         center = target.point(center)
         blit = target.blit_pixels
     else:
@@ -126,6 +116,72 @@ def draw_glow(surface, center, radius, color, opacity=255):
     else:
         glow.set_alpha(alpha)
         surface.blit(glow, position)
+
+
+def draw_player_impact(surface, position, progress, color):
+    fade = 1 - progress
+    radius = round(25 + 68 * progress)
+    extent = radius + 24
+    impact = effect_layer(surface, (2 * extent + 1, 2 * extent + 1))
+    center = extent, extent
+    if progress < .25:
+        Draw.circle(impact, (255, 240, 210, round(170 * (1 - 4 * progress))), center, 27)
+    Draw.circle(impact, (*color, round(240 * fade)), center, radius, max(1, round(7 * fade)))
+    for index in range(8):
+        angle = (index + .5) * math.tau / 8
+        dx, dy = math.cos(angle), math.sin(angle)
+        inner = radius * .75
+        outer = radius + 22 * fade
+        Draw.line(impact, (255, 205, 130, round(255 * fade)),
+                  (int(extent + dx * inner), int(extent + dy * inner)),
+                  (int(extent + dx * outer), int(extent + dy * outer)), 3)
+    blit_effect(surface, impact, (position[0] - extent, position[1] - extent))
+
+
+def draw_water_heal(surface, center, progress):
+    cx, cy = 72, 101
+    layer = effect_layer(surface, (2 * cx, 172))
+    draw_glow(layer, (cx, cy), 38, (106, 255, 220), round(240 * (1 - progress)))
+    for index in range(8):
+        phase = min(1, progress + index * .04)
+        angle = index * math.tau / 8 + 2.4 * phase
+        dx, dy = math.cos(angle), math.sin(angle)
+        radius = 12 + 47 * (1 - phase)
+        x, y = cx + dx * radius, cy + dy * radius
+        alpha = round(245 * (1 - phase) ** .7)
+        Draw.line(layer, (68, 218, 234, alpha), (x, y), (x + dx * 10, y + dy * 10), 4)
+        Draw.circle(layer, (211, 255, 243, alpha), (x, y), 3)
+
+    lift = min(1, progress * 1.35)
+    y = cy - 44 - 37 * lift
+    alpha = round(255 * (1 - lift) ** .62)
+    draw_glow(layer, (cx, round(y)), 15, (83, 255, 198), alpha)
+    Draw.line(layer, (42, 196, 161, alpha), (cx - 10, y), (cx + 10, y), 7)
+    Draw.line(layer, (42, 196, 161, alpha), (cx, y - 10), (cx, y + 10), 7)
+    Draw.line(layer, (227, 255, 244, alpha), (cx - 9, y), (cx + 9, y), 3)
+    Draw.line(layer, (227, 255, 244, alpha), (cx, y - 9), (cx, y + 9), 3)
+    blit_effect(surface, layer, (center[0] - cx, center[1] - cy))
+
+
+def draw_tidal_surge(surface, center, progress):
+    cx, cy = 112, 65
+    layer = effect_layer(surface, (2 * cx, 2 * cy))
+    spread = 1 - (1 - progress) ** 2
+    rx, ry = 38 + 59 * spread, 18 + 30 * spread
+    y = cy - 9 * progress
+    ellipse = (cx - rx, y - ry, 2 * rx, 2 * ry)
+    alpha = round(255 * (1 - progress) ** .72)
+    for side in range(2):
+        angle = side * math.pi - .46 + .66 * progress
+        Draw.arc(layer, (19, 107, 187, alpha * 2 // 3), ellipse, angle, angle + 1.34, 14)
+        Draw.arc(layer, (66, 212, 254, alpha), ellipse, angle + .12, angle + 1.34, 8)
+        Draw.arc(layer, (222, 254, 255, alpha), ellipse, angle + .49, angle + 1.32, 3)
+        for index in range(3):
+            tip = angle + 1.03 + .17 * index
+            reach = (4 + index * 3) * (1 + spread * .55)
+            point = (cx + (rx + reach) * math.cos(tip), y - (ry + reach * .55) * math.sin(tip))
+            Draw.circle(layer, (165, 249, 255, alpha), point, 3 - index // 2)
+    blit_effect(surface, layer, (center[0] - cx, center[1] - cy))
 
 
 @lru_cache(maxsize=48)

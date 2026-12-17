@@ -173,7 +173,6 @@ class WebServerTests(unittest.TestCase):
                 ('anim_player1_run.png', (2880, 720), (288, 288), (384, 384)),
                 ('bg1.png', (2880, 720), (1620, 405), (2160, 540)),
                 ('bg2.png', (1920, 2880), (1200, 1800), (1600, 2400)),
-                ('evacuation-harbor.png', (1672, 941), (1254, 706), (1672, 941)),
             ):
                 source = root / name
                 Image.new('RGBA', source_size, (10, 20, 30, 150)).save(source)
@@ -193,6 +192,18 @@ class WebServerTests(unittest.TestCase):
                             self.assertEqual(image.format, 'JPEG')
                 with Image.open(source) as image:
                     self.assertEqual(image.size, source_size)
+
+    def test_evacuation_paintings_are_native_pngs_shared_by_both_quality_tiers(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ('evacuation-harbor.png', 'evacuation-harbor-rescue.png'):
+                source = root / name
+                Image.new('RGB', (1672, 941), (26, 82, 91)).save(source)
+                prepare_image(source, root / 'standard', root / 'hd')
+                self.assertEqual((root / 'standard' / name).read_bytes(), source.read_bytes())
+                self.assertFalse((root / 'hd' / name).exists())
+                self.assertFalse((root / 'standard' / source.with_suffix('.jpg').name).exists())
 
     def test_replacing_the_pc_pack_cannot_change_staged_web_images(self):
         from PIL import Image
@@ -220,6 +231,31 @@ class WebServerTests(unittest.TestCase):
 
             self.assertEqual(set(before), {Path('assets/images') / sprite, Path('assets/images-hd') / sprite})
             self.assertEqual(before, after)
+
+    def test_level_card_portrait_is_packaged_at_display_size_with_alpha(self):
+        from PIL import Image
+        from game_core.asset_loader import level_title_preview_path
+        from game_core.game import level_title_assets
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            images, hd = root / 'images', root / 'images-hd'
+            name = level_title_assets(6)[-1]
+            original = hd / 'bosses' / 'boss' / 'boss.png'
+            original.parent.mkdir(parents=True)
+            image = Image.new('RGBA', (1000, 1000))
+            image.paste((128, 80, 200, 192), (100, 200, 900, 600))
+            image.save(original)
+
+            build.prepare_level_title_images(images, hd)
+
+            with Image.open(images / level_title_preview_path(name)) as card:
+                self.assertEqual(card.size, (416, 208))
+                self.assertEqual(card.getpixel((208, 104))[3], 192)
+                for actual, expected in zip(card.getpixel((208, 104))[:3], (128, 80, 200)):
+                    self.assertAlmostEqual(actual, expected, delta=1)
+            with Image.open(original) as battle_art:
+                self.assertEqual(battle_art.size, (1000, 1000))
 
     def test_web_atlas_preserves_each_frame_without_blending_into_its_neighbor(self):
         from PIL import Image

@@ -3,6 +3,7 @@ import math
 from dataclasses import dataclass, field
 
 import pygame
+from ...combat_stats import attack_credit
 from .hostile_fire import Round
 
 
@@ -49,6 +50,7 @@ class TacticalRound:
     dx: float
     dy: float
     born: int
+    combat_credit: tuple | None = None
     spent: bool = False
     returning: bool = False
     hit: set = field(default_factory=set)
@@ -64,7 +66,9 @@ class TacticalRound:
 def launch(actor, kind, origin, bearing):
     radians = math.radians(bearing)
     speed = SPEED[kind]
-    shot = TacticalRound(kind, *origin, speed * math.sin(radians), -speed * math.cos(radians), actor.tick)
+    credit = attack_credit(actor.player, actor.player.character)
+    shot = TacticalRound(kind, *origin, speed * math.sin(radians), -speed * math.cos(radians), actor.tick,
+                         combat_credit=credit)
     if kind == 'magnet_shell':
         shot.dy -= 1.2
     actor.tactical_rounds.append(shot)
@@ -105,13 +109,13 @@ def landing_point(actor, start, end):
     return min(hits, key=lambda p: math.dist(start, p), default=None)
 
 
-def chain_arc(actor, first):
+def chain_arc(actor, first, credit):
     """Each new conductor must be in sight and in range of the last one struck."""
     _, point, kind, target, box = first
     visited = set()
     for index, power in enumerate((1.65, 1.3, 1.0, .8)):
         visited.add(id(target))
-        actor.apply_shot_hit(kind, target, box, point, power, ARC, 'radiation')
+        actor.apply_shot_hit(kind, target, box, point, power, ARC, 'radiation', credit=credit)
         if index == 3:
             break
         options = []
@@ -147,7 +151,7 @@ def trigger_charge(actor, charge):
             if kind == 'charge':
                 waiting.append(target)
             elif kind != 'cover':
-                actor.apply_shot_hit(kind, target, box, nearest, 3, MAGNET, 'fire')
+                actor.apply_shot_hit(kind, target, box, nearest, 3, MAGNET, 'fire', credit=current.combat_credit)
 
 
 def advance_saw(actor, shot, age, start, end, hits):
@@ -166,7 +170,7 @@ def advance_saw(actor, shot, age, start, end, hits):
     for _, point, kind, target, box in hits:
         if kind != 'cover' and id(target) not in shot.hit:
             shot.hit.add(id(target))
-            actor.apply_shot_hit(kind, target, box, point, 1.35, SAW, None)
+            actor.apply_shot_hit(kind, target, box, point, 1.35, SAW, None, credit=shot.combat_credit)
     shot.x, shot.y = end
     return age >= 122
 
@@ -215,7 +219,7 @@ def advance_interceptor(actor, shot, age):
         return True
     if hits:
         _, impact, kind, target, box = hits[0]
-        actor.apply_shot_hit(kind, target, box, impact, 1.2, SWARM, None)
+        actor.apply_shot_hit(kind, target, box, impact, 1.2, SWARM, None, credit=shot.combat_credit)
         return True
     shot.x, shot.y = end
     return age >= 61
@@ -245,7 +249,8 @@ def advance(actor, shot):
         for offset in (-.68, 0, .68):
             angle = direction + offset
             actor.tactical_rounds.append(TacticalRound('interceptor', *start, 9.6 * math.cos(angle),
-                                                        9.6 * math.sin(angle), actor.tick))
+                                                        9.6 * math.sin(angle), actor.tick,
+                                                        combat_credit=shot.combat_credit))
         actor.encounter.effect('evac_warning', start, SWARM)
         return True
     if hits:
@@ -253,7 +258,7 @@ def advance(actor, shot):
         if hit[2] == 'cover':
             actor.encounter.effect('cover', hit[1], ARC)
         else:
-            chain_arc(actor, hit)
+            chain_arc(actor, hit, shot.combat_credit)
         return True
     shot.x, shot.y = end
     return age >= 66 or not -20 < shot.y < actor.HEIGHT + 20

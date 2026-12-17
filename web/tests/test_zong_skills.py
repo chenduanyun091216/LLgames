@@ -1,3 +1,4 @@
+import math
 import os
 import unittest
 from unittest.mock import patch
@@ -7,7 +8,7 @@ os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
 os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 import pygame
 from game_core import config
-from game_core.entities import Enemy
+from game_core.entities import Bullet, Enemy
 from game_core.game import Game
 from game_core.render import RenderSurface
 from game_core.bosses.special import ZongBoss, ZongReflectBullet
@@ -39,8 +40,9 @@ class ZongSkillsTests(unittest.TestCase):
             boss.update()
             self.assertEqual(boss.snow_until, 8000)
 
-    def test_split_body_resistance_uses_mode_and_damage_source(self):
-        for mode, resisted in (('easy', 1), ('medium', .75), ('hard', .5), ('infinite', .5)):
+    def test_split_and_solo_bodies_keep_their_damage_immunity(self):
+        sources = ('skill', 'bullet')
+        for mode in ('easy', 'medium', 'hard', 'infinite'):
             with self.subTest(mode=mode):
                 game = Game()
                 game.current_level = 8
@@ -55,16 +57,65 @@ class ZongSkillsTests(unittest.TestCase):
                 boss = game.boss
                 self.assertIsInstance(boss, ZongBoss)
                 boss.y = Enemy.ENTRY_DAMAGE_Y
-                for index, box in enumerate(boss.hitboxes()):
-                    for source in ('bullet', 'skill'):
+                boxes = boss.hitboxes()
+                full_hp = boss.body_hp[:]
+                base = config.INFINITE_BOSS_DAMAGE_TAKEN['boss_zongzong'] if game.infinite_mode else 1
+                for index, box in enumerate(boxes):
+                    for source in sources:
                         with self.subTest(index=index, source=source):
                             before = boss.body_hp[:]
                             boss.hit_by('pistol', 2, source=source, hit_rect=box)
-                            reduced = source == ('bullet', 'skill')[index]
-                            base = config.INFINITE_BOSS_DAMAGE_TAKEN['boss_zongzong'] if game.infinite_mode else 1
                             self.assertAlmostEqual(before[index] - boss.body_hp[index],
-                                                   2 * base * (resisted if reduced else 1))
+                                                   2 * base if source == sources[index] else 0)
                             self.assertEqual(before[1 - index], boss.body_hp[1 - index])
+
+                for survivor, source in enumerate(sources):
+                    with self.subTest(survivor=survivor):
+                        other = 1 - survivor
+                        boss.body_hp[:] = full_hp
+                        boss.hp = sum(full_hp)
+                        boss.hit_by('pistol', boss.max_hp, source=sources[other], hit_rect=boxes[other])
+                        self.assertEqual(boss.body_hp[other], 0)
+                        before = boss.hp
+                        boss.hit_by('pistol', 2, source=sources[other], hit_rect=boxes[survivor])
+                        boss.hit_by('pistol', 2, source=source, hit_rect=boxes[other])
+                        self.assertEqual(boss.hp, before)
+                        boss.hit_by('pistol', 2, source=source, hit_rect=boxes[survivor])
+                        self.assertAlmostEqual(before - boss.hp, 4 * base)
+
+    def test_losing_a_body_ends_pending_or_active_fusion(self):
+        for phase in ('warning', 'rage'):
+            with self.subTest(phase=phase):
+                boss = self.make_boss()
+                boss.y = Enemy.ENTRY_DAMAGE_Y
+                boss.body_hp[0] = 1
+                boss.hp = sum(boss.body_hp)
+                right_x = boss.hitboxes()[1].centerx
+                if phase == 'warning':
+                    boss.fusion_warning_mode = 'rage'
+                else:
+                    boss.fusion_mode = 'rage'
+                boss.hit_by('pistol', 2, hit_rect=boss.hitboxes()[0])
+                self.assertEqual(boss.body_hp[0], 0)
+                self.assertIsNone(boss.fusion_mode)
+                self.assertIsNone(boss.fusion_warning_mode)
+                survivor, = boss.hitboxes()
+                self.assertEqual(survivor.centerx, right_x)
+
+    def test_rifle_blast_reaches_vulnerable_body_across_immune_body(self):
+        game = Game()
+        game.boss = boss = self.make_boss()
+        boss.y = Enemy.ENTRY_DAMAGE_Y
+        left, right = boss.hitboxes()
+        shot = Bullet(left.right - 1, left.centery, config.WEAPON_DEFS['rifle'], 'rifle')
+        shot.source_player = game.player
+        game.bullets.append(shot)
+        self.assertLess(right.left - shot.x, config.RIFLE_BLAST_RADIUS)
+        before = boss.body_hp[:]
+        with patch('game_core.game.play_sound'):
+            game._detonate_rifle_bullet(shot, config.game_ticks(), boss)
+        self.assertEqual(boss.body_hp[0], before[0])
+        self.assertAlmostEqual(before[1] - boss.body_hp[1], shot.damage / 1.5 * 2)
 
     def test_opening_and_rage_snow_use_difficulty_durations(self):
         for tier, duration in enumerate((3000, 4000, 5000)):
@@ -146,31 +197,32 @@ class ZongSkillsTests(unittest.TestCase):
         self.assertIs(shots[1].lightning_previous, shots[0])
         self.assertIs(shots[-1].lightning_previous, shots[-2])
 
-    def test_crescent_charge_locks_position_and_fires_four_aimed_shots(self):
+    def test_crescent_charge_locks_position_and_fires_five_aimed_shots(self):
         boss = self.make_boss()
         boss.y = 60
         boss.next_fusion_time = 999999
         with patch('game_core.entities.random.choice', return_value='wave'):
             self.assertEqual(boss.attack(10000, boss.x + 200, 500), [])
         start_x = boss.x
-        for now, count, target_x in ((11499, 0, start_x), (11500, 1, start_x + 200),
-                                     (11799, 1, start_x), (11800, 2, start_x),
-                                     (12100, 3, start_x - 200), (12400, 4, start_x + 100)):
-            with patch('game_core.config.game_ticks', return_value=now):
-                boss.update(target_x, 500)
-            self.assertEqual(boss.x, start_x)
-            self.assertEqual(len(boss.crescent_projectiles), count)
         shots = boss.crescent_projectiles
+        for now, count, dx, y in ((11499, 0, 0, 500), (11500, 1, 200, 500),
+                                  (11724, 1, 50, 520), (11725, 2, 0, 540),
+                                  (11950, 3, -200, 530), (12500, 4, 100, 550),
+                                  (12724, 4, 0, 510), (12725, 5, -100, 470)):
+            previous_count = len(shots)
+            with patch('game_core.config.game_ticks', return_value=now):
+                boss.update(start_x + dx, y)
+            self.assertEqual(boss.x, start_x)
+            self.assertEqual(len(shots), count)
+            if len(shots) > previous_count:
+                self.assertAlmostEqual(shots[-1].angle, math.degrees(math.atan2(dx, y - shots[-1].y)))
         width_scale = (config.GAME_AREA_RIGHT - config.GAME_AREA_LEFT) / 480
         self.assertTrue(all(shot.r == round(round(42 * width_scale) * .65) for shot in shots))
-        self.assertTrue(all(shot.speed == 12 for shot in shots))
-        self.assertGreater(shots[0].angle, 0)
-        self.assertAlmostEqual(shots[1].angle, 0)
-        self.assertLess(shots[2].angle, 0)
-        self.assertGreater(shots[3].angle, 0)
-        with patch('game_core.config.game_ticks', return_value=12401):
+        self.assertTrue(all(shot.speed == 16 for shot in shots))
+        with patch('game_core.config.game_ticks', return_value=12726):
             boss.update()
         self.assertNotEqual(boss.x, start_x)
+        self.assertEqual(len(shots), 5)
 
     def test_crescent_moves_and_rotates_at_arbitrary_angle(self):
         from game_core.bosses.special import CrescentWave

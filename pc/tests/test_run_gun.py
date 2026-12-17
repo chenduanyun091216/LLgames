@@ -1,13 +1,14 @@
 """Regression checks for the PC, browser and room's shared side-view rules."""
+import math
 import unittest
 from unittest.mock import patch
 
 import pygame
 
-from game_core.entities import Player
+from game_core.entities import Player, Bullet
 from game_core import config
 from game_core.controls import DEFAULT_CONTROLS
-from game_core.modes.run_gun.controls import SHOOT
+from game_core.modes.run_gun.controls import SHOOT, scene_projection
 from game_core.modes.run_gun.feedback import CombatFeedback
 from game_core.modes.run_gun.game import RunGun
 from game_core.modes.run_gun.mission import WAVE_TIMES, WINCH_TICKS
@@ -18,16 +19,62 @@ from game_core.modes.run_gun.view import SideView
 
 
 class SideViewTests(unittest.TestCase):
+    def test_off_angle_pointer_rounds_reach_and_damage_the_target_on_both_clients(self):
+        for web, size in ((False, (960, 540)), (True, (960, 720)), (True, (480, 1039))):
+            for position in ((387, 282), (305, 220), (260, 306)):
+                with self.subTest(web=web, size=size, target=position), patch.object(config, 'SCR', pygame.Surface(size)):
+                    actor = RunGun(web_controls=web, auto_fire=False)
+                    unit = actor.encounter.units[0]
+                    unit['x'], unit['y'] = position
+                    hp = unit['hp']
+                    tx, ty = actor.encounter.box(unit).center
+                    lens = scene_projection(config.SCR, actor)
+                    pos = (round((tx - lens.camera) * lens.scale + lens.origin[0]),
+                           round(ty * lens.scale + lens.origin[1]))
+                    actor.play_pointer_down('mouse', pos)
+                    actor.step()
+                    actor.mouse_up()
+                    actor.consume_presses()
+                    angle = actor.bullets[0].angle
+                    self.assertGreater(abs(angle - 45 * round(angle / 45)), 8)
+                    for _ in range(43):
+                        actor.step()
+                    self.assertEqual(unit['hp'], hp - config.CAMPAIGN_BULLET_DAMAGE['pistol'])
+
+    def test_keyboard_can_hold_an_intermediate_pitch_and_release_stops_quickly(self):
+        actor = RunGun(auto_fire=False)
+        actor.keys = {pygame.K_LCTRL, pygame.K_UP}
+        for _ in range(13):
+            actor.step()
+        self.assertAlmostEqual(math.degrees(math.atan2(actor.aim[1], actor.aim[0])), -26, places=2)
+        actor.keys = {pygame.K_LCTRL, pygame.K_j}
+        actor.step()
+        self.assertAlmostEqual(actor.bullets[0].angle, 64, places=2)
+        actor.keys = {pygame.K_d}
+        for _ in range(12):
+            actor.step()
+        actor.keys.clear()
+        stop = actor.x
+        for _ in range(4):
+            actor.step()
+        self.assertEqual(actor.vx, 0)
+        self.assertLess(actor.x - stop, 7)
+
     def test_portrait_aim_follows_the_physical_diagonal_swipe(self):
         actor = RunGun(touch=True)
-        canvas = pygame.Surface((390, 844))
-        actor.touch_aim[7] = (.75, .75)
-        swipe = pygame.event.Event(pygame.FINGERMOTION, finger_id=7, x=.75 + 32/390, y=.75 - 32/844)
-        with patch.object(config, 'SCR', canvas), patch.object(config, 'VIEW_SCALE', 1), \
-             patch.object(pygame.display, 'get_window_size', return_value=canvas.get_size()), \
+        canvas = pygame.Surface((480, 1039))
+        size = (390, 844)
+        scale = size[0] / canvas.get_width()
+        with patch.multiple(config, SCR=canvas, VIEW_SCALE=scale, VIEW_OFFSET=(0, 0), WEB_SAFE_INSETS=(0, 0, 0, 0)), \
+             patch.object(pygame.display, 'get_window_size', return_value=size), \
              patch('game_core.modes.run_gun.game.draw_scene'):
-            actor.frame([swipe], 0, False, None)
-        self.assertEqual(actor.room_input()[-1], (1, -1))
+            x, y = (pos * scale for pos in actor.buttons()['shoot'].center)
+            start = pygame.event.Event(pygame.FINGERDOWN, finger_id=7, x=x / size[0], y=y / size[1])
+            swipe = pygame.event.Event(pygame.FINGERMOTION, finger_id=7,
+                                       x=(x + 32) / size[0], y=(y - 32) / size[1])
+            actor.frame([start, swipe], 0, False, None)
+        ax, ay = actor.room_input()[-1]
+        self.assertAlmostEqual(math.degrees(math.atan2(ay, ax)), -45, delta=1)
 
     def test_escape_pauses_and_exit_hold_returns_to_the_side_mode_menu(self):
         from game_core.arcade import RunGunMenu
@@ -415,6 +462,21 @@ class SideViewTests(unittest.TestCase):
                 self.assertTrue(all(len(row) == 6 for row in world['bullets']))
                 self.assertEqual([(shot.radius, shot.color) for shot in SideView.snapshot_bullets(world)], expected)
 
+    def test_sniper_round_stops_at_first_side_view_target(self):
+        actor = RunGun(auto_fire=False)
+        bullet = Bullet(100, 100, config.WEAPON_DEFS['sniper'], 'sniper')
+        first = {'hp': 20, 'kind': 'turret'}
+        second = {'hp': 20, 'kind': 'turret'}
+        targets = [('unit', first, pygame.Rect(120, 90, 10, 20)),
+                   ('unit', second, pygame.Rect(150, 90, 10, 20))]
+        with patch.object(actor.terrain, 'ground_contact', return_value=None), \
+             patch.object(actor, 'bullet_targets', return_value=targets), \
+             patch.object(actor, 'apply_shot_hit') as hit:
+            impact = actor.bullet_hit((100, 100), (180, 100), bullet)
+        self.assertIsNotNone(impact)
+        self.assertEqual(hit.call_count, 1)
+        self.assertIs(hit.call_args.args[1], first)
+
     def test_fourth_sniper_shot_guides_and_splits_in_coop(self):
         room = RunGunRoom()
         actor = room.actors[0]
@@ -578,7 +640,7 @@ class SideViewTests(unittest.TestCase):
             press(pygame.K_l)
             press(pygame.K_SPACE)
             self.assertFalse(game.cast_ready)
-            self.assertEqual(game.jump_buffer, 0)
+            self.assertGreater(game.jump_buffer, 0)
 
             game.frame([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_k)], 1/60, False, None)
             self.assertLess(game.vy, -500)
@@ -599,7 +661,7 @@ class SideViewTests(unittest.TestCase):
             self.assertEqual(set(game.cast_ready) - {'ice_floor', 'ice_balls'}, {'radiation_laser', 'dart_shield'})
             self.assertIsNotNone(game.radiation.darts)
             self.assertGreater(game.radiation.laser_until, 0)
-            self.assertEqual(game.jump_buffer, 0)
+            self.assertGreater(game.jump_buffer, 0)
 
     def test_side_view_retains_compatible_custom_bindings(self):
         game = RunGun(controls=DEFAULT_CONTROLS | {'p1_skill1': pygame.K_v, 'p1_shoot': pygame.K_k,
@@ -607,6 +669,83 @@ class SideViewTests(unittest.TestCase):
         self.assertEqual(game.bindings['skill1'], pygame.K_v)
         self.assertEqual(game.bindings['shoot'], pygame.K_j)
         self.assertEqual(game.bindings['weapon_next'], pygame.K_e)
+
+    def test_airborne_reversal_and_shot_use_the_last_pressed_direction(self):
+        canvas = pygame.Surface((960, 540))
+        with patch.object(config, 'SCR', canvas), patch('game_core.modes.run_gun.game.draw_scene'):
+            for web in (False, True):
+                with self.subTest(web=web):
+                    game = RunGun(auto_fire=False, web_controls=web)
+
+                    def press(key, *, repeat=False):
+                        return pygame.event.Event(pygame.KEYDOWN, key=key, repeat=repeat)
+
+                    game.frame([press(pygame.K_d)], 4 / 60, False, None)
+                    game.frame([press(pygame.K_SPACE)], 1 / 60, False, None)
+                    game.frame([press(pygame.K_LEFT), press(pygame.K_j), press(pygame.K_d, repeat=True)],
+                               1 / 60, False, None)
+                    self.assertFalse(game.grounded)
+                    self.assertEqual(game.aim, (-1, 0))
+                    self.assertLess(game.bullets[-1].angle, 0)
+                    game.frame([], 3 / 60, False, None)
+                    self.assertLess(game.vx, 0)
+                    game.frame([pygame.event.Event(pygame.KEYUP, key=pygame.K_LEFT)], 0, False, None)
+                    self.assertEqual(game.room_input()[0], 1)
+
+    def test_airborne_pointer_tap_just_before_cooldown_uses_its_original_aim(self):
+        canvas = pygame.Surface((960, 540))
+        with patch.multiple(config, SCR=canvas, VIEW_OFFSET=(0, 0), VIEW_SCALE=1), \
+                patch('game_core.modes.run_gun.game.draw_scene'):
+            for web in (False, True):
+                with self.subTest(web=web):
+                    game = RunGun(auto_fire=False, web_controls=web)
+                    game.x = 200
+                    game.frame([pygame.event.Event(pygame.KEYDOWN, key=key)
+                                for key in (pygame.K_d, pygame.K_SPACE, pygame.K_j)], 1 / 60, False, None)
+                    game.frame([pygame.event.Event(pygame.KEYUP, key=pygame.K_j)], 4 / 60, False, None)
+                    for _ in range(4):
+                        game.frame([], 4 / 60, False, None)
+                    previous = game.player.last_shot_time
+                    game.frame([pygame.event.Event(kind, pos=(100, 160), button=1)
+                                for kind in (pygame.MOUSEBUTTONDOWN, pygame.MOUSEBUTTONUP)], 1 / 60, False, None)
+                    aimed = game.aim
+                    self.assertLess(aimed[0], 0)
+                    self.assertFalse(game.grounded)
+                    self.assertEqual(game.player.last_shot_time, previous)
+                    game.frame([], 3 / 60, False, None)
+                    self.assertEqual(game.player.last_shot_time, previous + 400)
+                    self.assertEqual(game.aim, aimed)
+                    self.assertGreater(game.vx, 0)
+                    self.assertFalse(game.pressed('shoot'))
+
+    def test_room_late_shot_waits_once_and_reset_cancels_it(self):
+        for tap_tick, reset, second_shot in ((20, False, True), (10, False, False), (20, True, False)):
+            with self.subTest(tap_tick=tap_tick, reset=reset):
+                room = RunGunRoom()
+                actor = room.actors[0]
+
+                def change(held, aim=None):
+                    room.mode_input(1, dict(type='mode_input', x=1, y=0, held=held, aim=aim))
+
+                change(SHOOT)
+                room.step()
+                first_shot = actor.player.last_shot_time
+                change(0)
+                for _ in range(tap_tick - 1):
+                    room.step()
+                change(SHOOT, (-1, -.5))
+                change(0)
+                room.step()
+                if reset:
+                    room.set_input(1, 0, 0, False)
+                for _ in range(4):
+                    room.step()
+                self.assertEqual(actor.player.last_shot_time, first_shot + 400 if second_shot else first_shot)
+                if second_shot:
+                    self.assertEqual(actor.aim, (-1, -.5))
+                for _ in range(26):
+                    room.step()
+                self.assertEqual(actor.player.last_shot_time, first_shot + 400 if second_shot else first_shot)
 
     def test_keyboard_jump_holds_through_the_room_input(self):
         client = RunGun()

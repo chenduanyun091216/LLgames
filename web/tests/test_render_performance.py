@@ -1,5 +1,6 @@
 """Pixel-preserving Web rendering regressions."""
 from collections import OrderedDict
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -61,6 +62,8 @@ class WebRenderPerformanceTests(unittest.TestCase):
         self.assertEqual(widths, sorted(set(widths)))
 
     def test_expanding_air_wave_composites_only_its_ring(self):
+        if pygame.display.get_surface() is None:
+            pygame.display.set_mode((1, 1))
         size = (864, 512)
         pixels = pygame.Surface(size, pygame.SRCALPHA)
         target = RenderSurface(pixels, (480, 300), (816, 510), (23, -17), track_damage=True)
@@ -83,15 +86,100 @@ class WebRenderPerformanceTests(unittest.TestCase):
                     if (x, y, phase) == (240, 180, .95):
                         self.assertLess(sum(r.w * r.h for r in dirty), pixels.get_width() * pixels.get_height() // 2)
 
-    def test_pulsing_storm_reuses_one_backing_surface(self):
+    def test_swift_tide_moves_fades_and_respects_the_viewport_clip(self):
+        if pygame.display.get_surface() is None:
+            pygame.display.set_mode((1, 1))
+        pixels = pygame.Surface((420, 620), pygame.SRCALPHA)
+        target = RenderSurface(pixels, (240, 360), (360, 540), (30, 40))
+        clip = pygame.Rect(12, 52, 382, 533)
+        view = pygame.Rect(target.offset, target.view_size).clip(clip)
+        character_fields._swift_tide_sprite.cache_clear()
+
+        def frame(now, until):
+            pixels.set_clip(None)
+            pixels.fill((0, 0, 0, 0))
+            pixels.set_clip(clip)
+            character_fields.draw_swift_tide(target, now, until)
+            return pixels.copy()
+
+        active = frame(870, 6000)
+        moving = frame(1120, 6000)
+        fading = frame(870, 990)
+        expired = frame(990, 990)
+        bounds = active.get_bounding_rect()
+        self.assertTrue(bounds)
+        self.assertTrue(view.contains(bounds))
+        self.assertNotEqual(pygame.image.tobytes(active, 'RGBA'), pygame.image.tobytes(moving, 'RGBA'))
+        self.assertTrue(fading.get_bounding_rect())
+        self.assertLess(pygame.mask.from_surface(fading, 25).count(), pygame.mask.from_surface(active, 25).count())
+        self.assertFalse(expired.get_bounding_rect())
+        self.assertEqual(character_fields._swift_tide_sprite.cache_info().misses, 2)
+
+    def test_magnetic_storm_marks_its_radius_and_reuses_one_backing_surface(self):
         pixels = pygame.Surface((540, 420), pygame.SRCALPHA)
         target = RenderSurface(pixels, (360, 280), pixels.get_size(), (0, 0))
         storm = MagneticStorm(180, 140)
+        storm.spawn_time = 0
+        if pygame.display.get_surface() is None:
+            pygame.display.set_mode((1, 1))
         render._effect_buffer.cache_clear()
-        for now in range(1000, 1300, 17):
-            with patch.object(config, 'game_ticks', return_value=now):
-                storm.draw(target)
+        edge, y = target.point((storm.x + storm.radius, storm.y))
+        for fallback in (False, True):
+            draw_texture = {'return_value': False} if fallback else {'wraps': entities.skill_sprite}
+            with patch.object(entities, 'skill_sprite', **draw_texture):
+                for now in (0, 1000, 1540, 1950):
+                    with self.subTest(fallback=fallback, now=now):
+                        pixels.fill((0, 0, 0, 0))
+                        with patch.object(config, 'game_ticks', return_value=now), \
+                                patch.object(entities, 'draw_electric_arc', wraps=entities.draw_electric_arc) as arc:
+                            storm.draw(target)
+                        self.assertEqual(arc.call_count, 3)
+                        self.assertGreater(max(pixels.get_at((x, y)).a for x in range(edge - 4, edge + 1)), 150)
+                        self.assertEqual(pixels.get_at((edge + 7, y)).a, 0)
         self.assertEqual(render._effect_buffer.cache_info().misses, 1)
+
+    def test_orbiting_darts_connect_every_adjacent_pair(self):
+        darts = entities.SpinningDarts(SimpleNamespace(x=210, y=190), duration=3000)
+        darts.spawn_time = 1000
+        pixels = pygame.Surface((420, 360), pygame.SRCALPHA)
+        for now in (1000, 1607, 3499, 3999):
+            with self.subTest(now=now), patch.object(darts, '_draw_disc'), \
+                    patch.object(entities, 'draw_electric_arc', wraps=entities.draw_electric_arc) as arc:
+                pixels.fill((0, 0, 0, 0))
+                darts.draw(pixels, now=now)
+                world = [point for point, _ in darts.dart_positions(now)]
+                links = [(call.args[1], call.args[2]) for call in arc.call_args_list]
+                self.assertEqual(len(links), len(world))
+                dx = links[0][0][0] - world[0][0]
+                dy = links[0][0][1] - world[0][1]
+                local = [(x + dx, y + dy) for x, y in world]
+                self.assertEqual(links, list(zip(local, local[1:] + local[:1])))
+                self.assertTrue(all(call.args[4] >= 200 for call in arc.call_args_list))
+                self.assertTrue(pixels.get_bounding_rect())
+
+    def test_radiation_laser_keeps_the_same_texture_width_while_sweeping(self):
+        if pygame.display.get_surface() is None:
+            pygame.display.set_mode((1, 1))
+        size = (480, 400)
+        for scale in (1, 2):
+            with self.subTest(scale=scale):
+                laser = entities.RadiationLaser(SimpleNamespace(x=240, y=343))
+                laser.spawn_time = 1000
+                frames = [pygame.Surface((size[0] * scale, size[1] * scale), pygame.SRCALPHA) for _ in range(2)]
+                laser.draw(RenderSurface(frames[0], size, frames[0].get_size(), (0, 0)), now=1400)
+                laser.whip(1190)
+                laser.whip(1340)
+                laser.draw(RenderSurface(frames[1], size, frames[1].get_size(), (0, 0)), now=1400)
+                centers = []
+                for y in (39, 76, 125, 180, 200):
+                    straight, swept = (frame.subsurface((0, y * scale, frame.get_width(), 1)) for frame in frames)
+                    rest, bend = (row.get_bounding_rect(min_alpha=16) for row in (straight, swept))
+                    self.assertGreater(rest.w, 0)
+                    self.assertEqual(bend.w, rest.w, y)
+                    self.assertEqual(pygame.image.tobytes(swept.subsurface(bend), 'RGBA'),
+                                     pygame.image.tobytes(straight.subsurface(rest), 'RGBA'), y)
+                    centers.append((rest.centerx, bend.centerx))
+                self.assertTrue(any(rest != bend for rest, bend in centers))
 
     def test_frozen_actors_share_art_at_the_same_size_and_scale(self):
         size = (360, 180)
@@ -105,6 +193,28 @@ class WebRenderPerformanceTests(unittest.TestCase):
         self.assertTrue(left.get_bounding_rect())
         self.assertEqual(pygame.image.tobytes(left, 'RGBA'), pygame.image.tobytes(right, 'RGBA'))
         self.assertEqual(entities._ice_shell_art.cache_info().misses, 1)
+
+    def test_textured_ice_wall_leaves_overlapping_contact_gaps_at_each_scale(self):
+        if pygame.display.get_surface() is None:
+            pygame.display.set_mode((1, 1))
+        for scale in (1, 2):
+            with self.subTest(scale=scale):
+                wall = entities.IceFloor(200, 100)
+                wall.w = 250
+                shot = entities.BossProjectile(211, 100, 0, 1)
+                area = pygame.Surface((400 * scale, 220 * scale), pygame.SRCALPHA)
+                target = RenderSurface(area, (400, 220), area.get_size(), (0, 0))
+                contact = pygame.Rect(166 * scale, 47 * scale, 98 * scale, 110 * scale)
+                wall.draw(target)
+                self.assertTrue(area.subsurface(contact).get_bounding_rect())
+                self.assertTrue(wall.block_projectile(shot))
+                wall.hit(200)
+                wall.hit(230)
+                self.assertFalse(wall.block_projectile(shot))
+                area.fill((0, 0, 0, 0))
+                wall.draw(target)
+                self.assertFalse(area.subsurface(contact).get_bounding_rect())
+                self.assertTrue(area.get_bounding_rect())
 
     def test_scaled_assets_keep_recent_sizes_within_the_pixel_budget(self):
         image = pygame.Surface((2, 2), pygame.SRCALPHA)

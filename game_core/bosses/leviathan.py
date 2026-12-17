@@ -8,6 +8,8 @@ from .abyss import AncientWhaleBoss
 
 
 class LeviathanBoss(AncientWhaleBoss):
+    _uses_sprite = False
+
     THRESHOLDS = (.75, .50, .25, .01)
     TRIAL_HP_PERCENT = (60, 70, 80, 90)
     TRIAL_HP_MULTIPLIER = 1.15
@@ -20,11 +22,12 @@ class LeviathanBoss(AncientWhaleBoss):
     CAST_MS = {**AncientWhaleBoss.CAST_MS, 'whale_embers': 1800, 'fluke_wake': 2300}
 
     def __init__(self, bdef, difficulty):
-        if 'encounter_hp' in bdef:
-            # Preserve the exterior's share of the Endless budget when strengthening the trials.
-            bdef = {**bdef, 'fixed_hp': bdef['encounter_hp'] * 100 / (100 + sum(self.TRIAL_HP_PERCENT))}
         super().__init__(bdef, difficulty)
-        self.trial_hp = tuple(self.max_hp * percent / 100 * self.TRIAL_HP_MULTIPLIER
+        trial_base_hp = self.max_hp
+        if 'encounter_hp' in bdef:
+            # Endless trials scale from a quarter of the chapter's boss health.
+            trial_base_hp = bdef['encounter_hp'] / 4
+        self.trial_hp = tuple(trial_base_hp * percent / 100 * self.TRIAL_HP_MULTIPLIER
                               for percent in self.TRIAL_HP_PERCENT)
         self.phase = 'outside'
         self.phase_at = self.fight_start_time = config.game_ticks()

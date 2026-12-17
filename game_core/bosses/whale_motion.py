@@ -57,17 +57,23 @@ def _body_columns(painting):
     width, height = painting.get_size()
     columns = []
     step = max(1, round(width / 128))
-    for x in range(0, width, step):
-        column = painting.subsurface((x, 0, min(step, width - x), height))
+    # The pectoral fin flexes relative to the torso. Narrow bands along this
+    # silhouette keep its painted edge continuous during a close camera pass.
+    fin_step = max(1, round(width / 640))
+    x = 0
+    while x < width:
+        span = fin_step if .31 * width <= x <= .69 * width else step
+        column = painting.subsurface((x, 0, min(span, width - x), height))
         content = column.get_bounding_rect(min_alpha=4)
         if content:
             u = (x + content.centerx) / width
             fin = ease((u - .32) / .27) * (1 - ease((u - .61) / .07))
             columns.append((x + content.x, content.y, u, fin, column.subsurface(content)))
+        x += span
     return columns
 
 
-@lru_cache(maxsize=144)
+@lru_cache(maxsize=384)
 def _scaled_column(column, width, height):
     return pygame.transform.smoothscale(column, (width, height))
 

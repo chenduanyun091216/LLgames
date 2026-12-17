@@ -1,4 +1,5 @@
 """Pack the shared Pygbag renderer for the main site or the online preview."""
+from base64 import b64encode
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -199,7 +200,13 @@ def prepare_image(path, target_images, hd_images):
     from PIL import Image
 
     evacuation = path.stem.startswith('evacuation-')
-    background = evacuation or re.fullmatch(
+    fixed_layout = path.parent in (IMAGE_SOURCE / 'modes/run_gun/ground', IMAGE_SOURCE / 'modes/run_gun/skin')
+    if evacuation or fixed_layout:
+        # Stage paintings and coordinate-indexed sheets are shared by both browser quality tiers.
+        target_images.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target_images / path.name)
+        return
+    background = re.fullmatch(
         r'bg[0-9]+|background|trench-boss-(wide|portrait)|whale-(water|mouth(-closed)?|belly)',
         path.stem)
     atlas = path.stem.startswith('anim_')
@@ -216,8 +223,6 @@ def prepare_image(path, target_images, hd_images):
         original = source.convert('RGB' if background else 'RGBA')
         if background:
             max_size = (1600, 2400) if source.height > source.width else (2160, 2160)
-            if evacuation:
-                max_size = source.size
         elif atlas:
             columns, rows, edge = _atlas_layout(source, path.stem)
         else:
@@ -225,7 +230,8 @@ def prepare_image(path, target_images, hd_images):
             max_size = (limit, limit) if limit else source.size
 
         previous_size = None
-        default_scale = 1 if category in ('ui', 'weapons') else DEFAULT_ASSET_SCALE
+        shared_effect = path.is_relative_to(IMAGE_SOURCE / 'effects' / 'skills')
+        default_scale = 1 if shared_effect or category in ('ui', 'weapons') else DEFAULT_ASSET_SCALE
         variants = [(target_images, default_scale)]
         if default_scale < 1:
             variants.append((hd_images, 1))
@@ -251,8 +257,8 @@ def prepare_image(path, target_images, hd_images):
                     image.crop((x, y, x + w, y + h)).save(frames / f'{index}.png')
             elif background:
                 image.save(target, quality=94, subsampling=0, optimize=True)
-                if re.fullmatch(r'bg[0-9]+', path.stem):
-                    # Independent JPEG bands let the browser prepare the next panorama across frames.
+                if re.fullmatch(r'bg[0-9]+|whale-water', path.stem):
+                    # Independent JPEG bands let the browser prepare the next background across frames.
                     bands = directory / (path.stem + '-bands')
                     bands.mkdir(exist_ok=True)
                     (bands / 'size.txt').write_text(f'{image.width} {image.height} 64', encoding='ascii')
@@ -275,6 +281,35 @@ def prepare_game_images(staging):
             continue  # The web UI does not load these desktop assets.
         category = path.parent.relative_to(IMAGE_SOURCE)
         prepare_image(path, target_images / category, hd_images / category)
+
+    prepare_level_title_images(target_images, hd_images)
+
+
+def prepare_level_title_images(images, hd_images):
+    from PIL import Image
+    from game_core.asset_loader import _image_path, level_title_preview_path
+    from game_core.config import LEVEL_CONFIGS
+    from game_core.game import level_title_assets
+
+    sizes = {}
+    for level in range(1, len(LEVEL_CONFIGS) + 1):
+        *enemies, boss = level_title_assets(level)
+        sizes.update(dict.fromkeys(enemies, 80))
+        sizes[boss] = 416
+    for name, edge in sizes.items():
+        source = _image_path(str(images), name, hd_images.name)
+        if source is None:
+            continue
+        with Image.open(source) as original:
+            art = original.convert('RGBA')
+            bounds = art.getbbox()
+            if not bounds:
+                continue
+            art = art.crop(bounds)
+            art.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+            destination = images / level_title_preview_path(name)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            art.save(destination, optimize=True)
 
 
 def prepare_sound_effects(staging):
@@ -470,7 +505,12 @@ def finalize_webroot(target, pygbag_output, manifest):
     for path in (style, shell):
         payload = path.read_bytes()
         if path == style:
-            payload = font_css + payload
+            skin = IMAGE_SOURCE / 'modes/run_gun/skin'
+            def evacuation_png(match):
+                name = match[1].decode('ascii')
+                return b'data:image/png;base64,' + b64encode((skin / f'{name}.png').read_bytes())
+
+            payload = font_css + re.sub(rb'__EVACUATION_PNG_([a-z_]+)__', evacuation_png, payload)
         name = f'{path.stem}-{hashlib.sha256(payload).hexdigest()[:16]}{path.suffix}'
         (webroot / name).write_bytes(payload)
         shell_names[path.suffix] = name

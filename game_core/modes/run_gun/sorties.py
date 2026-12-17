@@ -13,20 +13,26 @@ class Station:
 
 
 STATIONS = (
-    Station(12840, 13920, '两栖艇船台', '救出驾驶员，驾驶装甲艇突破船闸'),
-    Station(13750, 14840, '龙门吊机房', '抢修龙门吊，用吊臂搭起通路'),
-    Station(14180, 15620, '潜航器气闸', '炸开隔舱，潜入有暗流的支洞'),
-    Station(15000, 16500, '断船爆破口', '破开船体，在上层与坞底之间选路'),
-    Station(15880, 17040, '冰峡救援站', '凿冰救人，驾雪橇穿越崩塌冰道'),
-    Station(17720, 18165, '列车接驳台', '夺取截击车，切换道岔追击机车'),
-    Station(19080, 19515, '灯塔引航室', '接管探照灯，辨认船只并引航穿礁'),
-    Station(20080, 21040, '冷却泵站', '避开喷汽，扳下三只冷却阀'),
-    Station(20700, 21900, '潮纹阵室', '按石门刻印点亮潮纹，穿过暗流'),
-    Station(22160, 23460, '配重升降井', '驾驶升降舱，避开或击碎落石'),
+    Station(12840, 13920, '两栖艇船台', '用舰炮打开船闸，驾驶救援艇出港'),
+    Station(13750, 14840, '龙门吊机房', '把悬吊的桥梁放到亮灯的桥座上'),
+    Station(14180, 15620, '潜航器气闸', '驾驶潜航器回收一只救生舱'),
+    Station(15000, 16500, '干船坞绞盘', '启动绞盘，放下救生艇'),
+    Station(15880, 17040, '冰峡救援站', '驾驶雪橇去求援旗旁接回侦察员'),
+    Station(17720, 18165, '列车接驳台', '驾驶机车接上补给车厢'),
+    Station(19080, 19515, '灯塔引航室', '沿两座灯浮标把引航艇开进港'),
+    Station(20080, 21040, '冷却泵站', '扳动主阀，让冷却水恢复循环'),
+    Station(20700, 21900, '潮纹阵室', '依次点亮沿路两枚潮印，打开石门'),
+    Station(22160, 23460, '配重升降井', '乘升降台上行，避开或击碎三波落石'),
 )
 
 
 def make_episode(stage):
+    from .rescue_scenes import RescueScene
+    return RescueScene(stage)
+
+
+def _legacy_episode(stage):
+    """Read an in-progress handover from a snapshot predating the illustrated routes."""
     if stage in (0, 1, 5):
         from .vehicle_sorties import make
     elif stage in (2, 3):
@@ -62,7 +68,7 @@ class SortieInput:
                    any(actor.pressed('shoot') for actor in party),
                    any(actor.pressed('jump') or actor.jump_buffer for actor in party),
                    any(actor.pressed('use') for actor in party),
-                   next((actor.aim_override() for actor in party if actor.aim_override()), None))
+                   next((aim for actor in party if (aim := actor.aim_override()) is not None), None))
 
 
 class Sortie:
@@ -126,6 +132,8 @@ class Sortie:
         if row['scene'] is None:
             self.episode = None
         else:
-            if self.episode is None:
-                self.episode = make_episode(self.stage)
-            vars(self.episode).update(row['scene'])
+            scene = row['scene']
+            illustrated = 'stage' in scene
+            if self.episode is None or illustrated != hasattr(self.episode, 'stage'):
+                self.episode = make_episode(self.stage) if illustrated else _legacy_episode(self.stage)
+            vars(self.episode).update(scene)

@@ -5,6 +5,8 @@ import math
 import pygame
 
 from .render import Draw, RenderSurface, blit_effect, effect_layer
+from .skill_art import skill_sprite, skill_strip
+from .visuals import draw_electric_arc
 
 
 def _bounds(start, end, margin):
@@ -54,10 +56,16 @@ def _draw_chevron(surface, position, forward, color, opacity):
 
 
 def _draw_destination(surface, position, width, color, progress):
+    radius = round(max(11, width * .86))
+    diameter = 2 * (radius + round(5 * (1 - progress)))
+    if skill_sprite(surface, 'dash-destination', position, (diameter, diameter),
+                    opacity=round(150 + 100 * progress)):
+        x, y = position
+        Draw.polygon(surface, _highlight(color, 190), ((x - 3, y), (x, y - 3), (x + 3, y), (x, y + 3)))
+        return
     pad = max(18, width + 8)
     center = pygame.Vector2(pad, pad)
     layer = effect_layer(surface, (2 * pad + 1, 2 * pad + 1))
-    radius = round(max(11, width * .86))
     box = (pad - radius, pad - radius, radius * 2 + 1, radius * 2 + 1)
     Draw.circle(layer, (*color, 34), center, radius)
     Draw.arc(layer, (*color, 156), box, .35, 2.50, 2)
@@ -73,7 +81,8 @@ def draw_charge_path(surface, start, end, actor_width, color, progress):
     delta = round(end[0] - start[0]), round(end[1] - start[1])
     distance = math.hypot(*delta)
     width = min(18, max(10, round(actor_width * .19)))
-    if distance > 5:
+    if distance > 5 and not skill_strip(surface, 'dash-trail', end, start, width * 2.2,
+                                        vertical=True, opacity=round(145 + 100 * progress)):
         band, (x, y) = _charge_band(delta, width, color)
         anchor = start[0] + x, start[1] + y
         if isinstance(surface, RenderSurface):
@@ -93,12 +102,16 @@ def draw_charge_path(surface, start, end, actor_width, color, progress):
 
 def draw_muzzle_cue(surface, origin, aim, spread, color, progress):
     """A small open arc indicates launch direction and width at the mouth."""
-    pad = 38
-    center = pygame.Vector2(pad, pad)
-    layer = effect_layer(surface, (2 * pad + 1, 2 * pad + 1))
     radius = 24 + 8 * progress
     half_angle = math.radians(25 + min(42, spread) * .75)
     heading = math.radians(aim)
+    focal = (origin[0] + math.sin(heading) * radius / 2, origin[1] + math.cos(heading) * radius / 2)
+    size = (2 * radius * math.sin(half_angle), radius)
+    if skill_sprite(surface, 'cast-charge', focal, size, angle=round(aim), opacity=round(135 + 106 * progress)):
+        return
+    pad = 38
+    center = pygame.Vector2(pad, pad)
+    layer = effect_layer(surface, (2 * pad + 1, 2 * pad + 1))
     angles = (heading + half_angle * (i / 4 - 1) for i in range(9))
     points = [center + radius * pygame.Vector2(math.sin(rad), math.cos(rad)) for rad in angles]
     Draw.lines(layer, (*color, 75), False, points, 5)
@@ -169,26 +182,63 @@ def draw_minion_burst(surface, center, radius, color, progress, *, sparks=8):
     blit_effect(surface, layer, (center[0] - pad, center[1] - pad))
 
 
-def draw_minion_wake(surface, tail, head, color, width):
+def draw_minion_wake(surface, tail, head, color, width, *, accent=None, phase=0):
     """Taper a moving attack's wake toward where it came from."""
     direction = pygame.Vector2(head) - tail
     if direction.length_squared() < 4:
         return
-    normal = direction.normalize().rotate(90)
-    bounds = _bounds(tail, head, math.ceil(width) + 2)
+    forward = direction.normalize()
+    normal = forward.rotate(90)
+    bounds = _bounds(tail, head, math.ceil(width) + (5 if accent else 2))
     layer = effect_layer(surface, bounds.size)
     back = pygame.Vector2(tail) - bounds.topleft
     front = pygame.Vector2(head) - bounds.topleft
-    for spread, offset, alpha in ((1, 0, 45), (.64, .16, 86), (.28, .33, 153)):
+    wake_colors = ((1, 0, (*color, 45)), (.64, .16, (*color, 86)), (.28, .33, (*color, 153)))
+    if accent == 'ember':
+        wake_colors = ((1, 0, (255, 69, 38, 74)), (.64, .14, (255, 121, 44, 154)),
+                       (.28, .37, (255, 199, 91, 221)))
+    for spread, offset, ink in wake_colors:
         wing = normal * width * spread
-        Draw.polygon(layer, (*color, alpha),
+        Draw.polygon(layer, ink,
                      (back.lerp(front, offset), back.lerp(front, .52) + wing,
                       front + wing * .55, front - wing * .55, back.lerp(front, .52) - wing))
-    for side in (-1, 1):
-        glint = normal * width * side
-        Draw.lines(layer, _highlight(color, 158), False,
-                   (back.lerp(front, .24) + glint * .37, back.lerp(front, .49) + glint * .77,
-                    back.lerp(front, .75) + glint * .71))
+    if accent not in ('ink', 'ember'):
+        for side in (-1, 1):
+            glint = normal * width * side
+            Draw.lines(layer, _highlight(color, 158), False,
+                       (back.lerp(front, .24) + glint * .37, back.lerp(front, .49) + glint * .77,
+                        back.lerp(front, .75) + glint * .71))
+    if accent:
+        for index in range(4):
+            drift = (phase + index / 4) % 1
+            offset = normal * width * (1 if index % 2 else -1)
+            point = back.lerp(front, .12 + drift * .59) + offset * (.38 + .62 * drift)
+            alpha = round(235 * math.sin(math.pi * drift))
+            if accent == 'foam':
+                radius = 2 + index % 3
+                Draw.circle(layer, (*color, alpha // 3), point, radius)
+                Draw.circle(layer, _highlight(color, alpha), point, radius, 1)
+            elif accent == 'ink':
+                Draw.circle(layer, (*color, alpha * 2 // 3), point, 2 + index % 3)
+                Draw.circle(layer, _highlight(color, alpha), point - forward, 1)
+            elif accent == 'ember':
+                Draw.line(layer, (255, 102, 44, alpha * 2 // 3), point - forward * 4, point, 3)
+                Draw.line(layer, (255, 227, 144, alpha), point - forward * 2, point, 1)
+            else:
+                Draw.polygon(layer, _highlight(color, alpha),
+                             (point + forward * 3, point + normal,
+                              point - forward * 2, point - normal))
+    blit_effect(surface, layer, bounds.topleft)
+
+
+def draw_minion_arc(surface, start, end, color, now, seed=0, *, opacity=215):
+    if math.dist(start, end) < 3:
+        return
+    bounds = _bounds(start, end, 18)
+    layer = effect_layer(surface, bounds.size)
+    origin = pygame.Vector2(bounds.topleft)
+    draw_electric_arc(layer, pygame.Vector2(start) - origin, pygame.Vector2(end) - origin,
+                      color, opacity, now, seed)
     blit_effect(surface, layer, bounds.topleft)
 
 
@@ -220,6 +270,8 @@ def draw_minion_aura(surface, center, radius, color, progress, segments):
 
 def draw_bubble(surface, center, radius, color, opacity=255):
     radius = max(3, round(radius))
+    if skill_sprite(surface, 'goldfish-bubble', center, (radius * 2, radius * 2), opacity=opacity):
+        return
     pad = radius + 5
     layer = effect_layer(surface, (pad * 2 + 1, pad * 2 + 1))
     local = (pad, pad)
@@ -235,11 +287,14 @@ def draw_bubble(surface, center, radius, color, opacity=255):
     blit_effect(surface, layer, (center[0] - pad, center[1] - pad))
 
 
-def draw_minion_link(surface, start, end, color, now, phase=0, *, shield=False):
+def draw_minion_link(surface, start, end, color, now, phase=0, *, shield=False, art='puffer-link'):
     """Use a thin electric filament, with a visible blocking band for shields."""
     direction = pygame.Vector2(end) - start
     distance = direction.length()
     if distance < 3:
+        return
+    opacity = round(205 + 42 * math.sin(now / 95 + phase))
+    if skill_strip(surface, 'crab-shield' if shield else art, start, end, 19 if shield else 8, opacity=opacity):
         return
     direction /= distance
     normal = direction.rotate(90)

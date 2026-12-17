@@ -12,6 +12,8 @@ VALVE_STAGES = (1, 3, 7)
 CORE_STAGES = (2, 5, 8)
 SIGNAL_STAGES = (6, 9)
 VALVE_TICKS, CORE_DAMAGE, SIGNAL_TICKS = 24, 10, 72
+SUPPLY_REACH, VALVE_REACH, SIGNAL_REACH, WINCH_REACH = 52, 45, 54, 56
+REVIVE_REACH = 75
 
 
 class Evacuation:
@@ -59,7 +61,7 @@ class Evacuation:
         inventory = living[0].player
         supply = CREW_SUPPLIES[self.stage]
         for i, (x, floor) in enumerate(supply.sites):
-            if self.crew_released[i] is None and self.operated(operators, x, floor, 52):
+            if self.crew_released[i] is None and self.operated(operators, x, floor, SUPPLY_REACH):
                 self.crew_released[i] = encounter.clock
                 recruit = self.crew_recruits[i]
                 if recruit is not None:
@@ -73,7 +75,7 @@ class Evacuation:
                 self.weapon_collected[i] = encounter.clock
                 encounter.effect('evac_objective', (x, floor - 21), config.WEAPON_DEFS[weapon].color)
         if self.stage in SIGNAL_STAGES and encounter.boss['hp'] <= 0 and self.objectives[0] < SIGNAL_TICKS:
-            if self.operated(operators, self.exit_x - 130, 400, 54):
+            if self.operated(operators, self.exit_x - 130, 400, SIGNAL_REACH):
                 self.objectives[0] += 1
                 if self.objectives[0] == SIGNAL_TICKS:
                     encounter.effect('evac_objective', (self.exit_x - 130, 285), (255, 231, 139))
@@ -81,7 +83,7 @@ class Evacuation:
             if encounter.boss['hp'] <= 0:
                 for i, value in enumerate(self.objectives):
                     x = self.exit_x - 155 + i * 120
-                    if value < VALVE_TICKS and self.operated(operators, x, 400, 45):
+                    if value < VALVE_TICKS and self.operated(operators, x, 400, VALVE_REACH):
                         self.objectives[i] += 1
                         if self.objectives[i] == VALVE_TICKS:
                             encounter.effect('evac_objective', (x, 340), (130, 231, 199))
@@ -89,14 +91,14 @@ class Evacuation:
         if self.stage != 0:
             return
 
-        if not self.cargo and self.operated(operators, CARGO_X, CARGO_FLOOR, 52):
+        if not self.cargo and self.operated(operators, CARGO_X, CARGO_FLOOR, SUPPLY_REACH):
             self.cargo = True
             encounter.effect('evac_cargo', (CARGO_X, CARGO_FLOOR - 26), (255, 209, 109))
             encounter.spawn('sentry', CARGO_X - 176, floor=CARGO_FLOOR)
             encounter.spawn('sentry', CARGO_X + 192, floor=CARGO_FLOOR)
 
         if self.winch_at is None:
-            if encounter.boss['hp'] > 0 or not self.operated(operators, self.winch_x, 400, 56):
+            if encounter.boss['hp'] > 0 or not self.operated(operators, self.winch_x, 400, WINCH_REACH):
                 return
             self.winch_at = encounter.clock
             encounter.effect('evac_alarm', (self.winch_x, 370), (255, 157, 70))

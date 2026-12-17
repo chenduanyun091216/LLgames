@@ -85,7 +85,7 @@ DATA_KEYS = set('x y vx vy life max_life color size start text until at kind key
 DEFINITION_KEYS = 'campaign_hp key name is_large zongzong gold base_speed health_mult sprite_asset sprite_key enemy_key base_hp fixed_hp speed attack_interval projectile_count homing_chance laser_chance campaign_tier campaign_level size damage_cap final_boss easy_campaign laser_offsets shield_thresholds laser_interval_mult head_health_cap'.split()
 DEFINITION_KEYS += ['encounter_hp', 'whale_trial']
 
-DEFINITION_KEYS.extend(('resistance_tier', 'suction_interrupt_hp'))
+DEFINITION_KEYS.append('suction_interrupt_hp')
 DATA_KEYS.update(DEFINITION_KEYS)
 DATA_KEYS.update(('rescue_pos', 'chest_pos', 'expires_at', 'hold_since', 'holder_slot',
                   'result', 'reward_gold', 'healed', 'pearl_positions', 'collected'))
@@ -136,6 +136,9 @@ def encode_world(game):
             else:
                 record['fields'] = {k: _visual_sparks(obj) if k == 'sparks' else value(getattr(obj, k))
                                     for k in SCHEMA[name] if hasattr(obj, k)}
+                if record['fields'].get('max_lifetime', 0) is None:
+                    # Earlier clients compare the age with a numeric duration while drawing.
+                    record['fields']['max_lifetime'] = 2**31 - 1
             for attr in ('edef', 'bdef'):
                 if hasattr(obj, attr):
                     record[attr] = {k: value(v) for k,v in getattr(obj, attr).items() if k in DEFINITION_KEYS}

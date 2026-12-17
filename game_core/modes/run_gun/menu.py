@@ -6,19 +6,22 @@ from typing import NamedTuple
 
 import pygame
 
-from ... import config, keycaps
+from ... import bitmap_ui, config, keycaps
 from ...asset_loader import cover_image_asset, image_variant
-from ...menu_dialogs import _caption, _heading, _stats, action_pair, centered_panel, results_panel
+from ...controls import key_name
+from ...menu_dialogs import (_caption, _heading, _stats, action_pair, centered_panel, pause_layout,
+                             pause_scoreboard_rect, results_panel)
 from ...menu_style import BRASS, DANGER, DANGER_EDGE, EDGE, GOLD, INK, MUTED, PAPER
-from ...menu_ui import _button, _hold_button, _panel, _shade_menu_scene, _text
-from ...render import Draw, RenderSurface
-from . import BACKDROPS, FISHER_NAME, TITLE
+from ...menu_ui import _art, _button, _hold_button, _panel, _text
+from ...render import RenderSurface
+from . import BACKDROPS, FISHER_NAME
+from .controls import INTERACT, sortie_actions
+from .skills import skills_for
+from .scenery import fallback_panorama
 from .stage import BRIEFINGS, STAGES
 from .sorties import STATIONS
 from .supplies import CREW_SUPPLIES
-
-
-FISHER_TIP = '手雷飞行中再按一次技能键，可在空中引爆。'
+from .touch_icons import action_icon
 
 
 class PickerLayout(NamedTuple):
@@ -35,28 +38,37 @@ def menu_target(target):
     screen = config.SCR
     if target is not None:
         config.SCR = RenderSurface(target, screen.get_size(), target.get_size(), (0, 0), desktop_ui=True)
+    token = bitmap_ui.evacuation_menu.set(True)
     try:
         yield
     finally:
+        bitmap_ui.evacuation_menu.reset(token)
         config.SCR = screen
 
 
 @lru_cache(maxsize=12)
 def _stage_art(backdrop, size, variant, darkness):
-    image = cover_image_asset(f'backgrounds/{backdrop}', size, variant=variant)
-    return _shade_menu_scene(image, darkness) if image is not None else None
+    image = cover_image_asset(f'backgrounds/{backdrop}.png', size, variant=variant)
+    if image is None:
+        image = pygame.transform.smoothscale(fallback_panorama(), size)
+    rect = image.get_rect()
+    bitmap_ui.stamp(image, 'scrim', rect, (*PAPER, 35))
+    bitmap_ui.stamp(image, 'scene_shade', rect, (255, 255, 255, min(255, darkness)))
+    return image
 
 
 def _scene(backdrop, rect, darkness):
     target = config.SCR
     pixels = pygame.Rect(target.rect(rect)) if isinstance(target, RenderSurface) else pygame.Rect(rect)
     image = _stage_art(backdrop, pixels.size, image_variant(), darkness)
-    if image is None:
-        Draw.rect(target, PAPER, rect)
-    elif isinstance(target, RenderSurface):
+    if isinstance(target, RenderSurface):
         target.blit_pixels(image, pixels.topleft)
     else:
         target.blit(image, pixels.topleft)
+
+
+def draw_room_backdrop():
+    _scene(BACKDROPS[0], (0, 0, *config.SCR.get_size()), 170)
 
 
 def entry_layout(count):
@@ -157,11 +169,11 @@ def draw_picker(game, actor):
         _panel(game, card, fill=PAPER, selected=active or hover)
         _scene(preview, card.inflate(-4, -4), 192)
         if active or hover:
-            Draw.rect(screen, GOLD if active else BRASS, card, width=2 if active else 1, border_radius=8)
+            bitmap_ui.frame(screen, card, GOLD if active else BRASS, 8)
         compact = card.h < 54
         number = pygame.Rect(card.x + 8, card.centery - 10 if compact else card.y + 6, 28, 20)
         if active:
-            Draw.rect(screen, GOLD, number, border_radius=4)
+            bitmap_ui.plate(screen, number, GOLD, radius=4)
         else:
             _panel(game, number, fill=PAPER, radius=4)
         _text(game, f'{index + 1:02}', number, font=game.font_countdown,
@@ -179,14 +191,16 @@ def draw_picker(game, actor):
     heading = pygame.Rect(info.x, info.y, info.w, min(38, info.h // 4))
     _text(game, f'第 {selected + 1} 幕 · {STAGES[selected][0]}', heading, font=game.font_heading, color=GOLD)
     line_y = heading.bottom + 2
-    Draw.line(screen, EDGE, (info.x, line_y), (info.right, line_y))
+    bitmap_ui.rule(screen, EDGE, (info.x, line_y), (info.right, line_y))
     supply = CREW_SUPPLIES[selected]
+    tip = ('拖动射击键自由瞄准，跳跃后可滑回射击。' if actor.touch
+           else '左键自由瞄准射击，Ctrl 加上下键微调仰角。')
     briefing = (
         (f'开局  {FISHER_NAME} · {config.WEAPON_DEFS["pistol"].name}', INK),
         (f'本幕救援补给 · {supply.ammo}', supply.color),
         (STATIONS[selected].order, INK),
         (BRIEFINGS[selected][1], INK),
-        (FISHER_TIP, GOLD),
+        (tip, GOLD),
     )
     row_h = (info.bottom - line_y - 4) // len(briefing)
     for index, (label, color) in enumerate(briefing):
@@ -200,6 +214,93 @@ def draw_picker(game, actor):
             hint='' if actor.practice else 'P', font=game.font_tiny)
     _button(game, drill, '练中段', hint='M', font=game.font_tiny)
     _button(game, start, '出发', primary=True, hint='Enter')
+
+
+def control_reference(actor):
+    episode = actor.mission.sortie.episode
+    if actor.touch:
+        if episode is not None:
+            return [('move', '拖动控制方向'), *sortie_actions(episode).items()]
+        rows = [('move', '轻推慢走，推远奔跑'), ('shoot', '按住射击，拖动瞄准'), ('jump', '跳跃，可滑向射击'),
+                ('use', '救援或操作机关'), ('auto_fire', '切换自动射击')]
+        for i, skill in enumerate(skills_for(actor.player.character), 1):
+            rows.append((f'skill{i}', skill.name.removeprefix(FISHER_NAME)))
+        if len(actor.player.owned_weapons) > 1:
+            rows.append(('weapon', '切换武器'))
+        if actor.player.owned_characters:
+            rows.append(('hero', '切换队员'))
+        return rows
+
+    def keys(action):
+        primary = key_name(actor.bindings[action])
+        extra = actor.web_shortcut(action)
+        return f'{key_name(extra)} / {primary}' if extra else primary
+
+    directions = [keys(name) for name in ('up', 'left', 'down', 'right')]
+    letters = ''.join(directions) if all(len(key) == 1 for key in directions) else ' / '.join(directions)
+    rows = [('移动', f'{letters} / 方向键')]
+    if episode is not None:
+        shortcuts = {'shoot': f"左键 / {keys('shoot')}", 'jump': keys('jump'), 'use': key_name(INTERACT)}
+        return rows + [(label, shortcuts[action]) for action, label in sortie_actions(episode).items()]
+    rows.extend([('瞄准射击', '按住鼠标左键'), ('微调仰角', 'Ctrl + ↑ / ↓'),
+                 ('射击键', keys('shoot')), ('跳跃', keys('jump'))])
+    for i, skill in enumerate(skills_for(actor.player.character), 1):
+        rows.append((skill.name.removeprefix(FISHER_NAME), keys(f'skill{i}')))
+    if actor.player.character is None:
+        rows.append(('手雷空爆', f"再按 {keys('skill1')}"))
+    rows.extend([('操作机关', key_name(INTERACT)), ('切换连射', 'T')])
+    if len(actor.player.owned_weapons) > 1:
+        rows.append(('换枪', f"滚轮 / {keys('weapon_prev')} / {keys('weapon_next')}"))
+    if actor.player.owned_characters:
+        rows.append(('换人', 'C'))
+    return rows
+
+
+def _pause_controls_button(game):
+    _, (resume, leave), _, _ = pause_layout(game)
+    width = min(126, resume.left - leave.right - 12)
+    button = pygame.Rect(0, resume.y, max(1, width), resume.h)
+    button.centerx = (leave.right + resume.left) // 2
+    return button
+
+
+def handle_pause_controls(game, actor, pos):
+    if _pause_controls_button(game).collidepoint(pos):
+        actor.pause_controls_open = not actor.pause_controls_open
+        return True
+    return False
+
+
+def pause_controls(game, actor):
+    opened = actor.pause_controls_open
+    _button(game, _pause_controls_button(game), '战斗统计' if opened else '操作说明',
+            active=opened, font=game.font_tiny)
+    if not opened:
+        return
+    rows = control_reference(actor)
+    box = pause_scoreboard_rect(game)
+    columns = 2
+    _panel(game, box, fill=PAPER, edge=BRASS, radius=6, alpha=255)
+    title = pygame.Rect(box.x + 10, box.y + 4, box.w - 20, 27)
+    _text(game, '触屏操作' if actor.touch else '键鼠操作', title, font=game.font_small, color=GOLD)
+    bitmap_ui.rule(config.SCR, EDGE, (title.left, title.bottom), (title.right, title.bottom))
+    count = (len(rows) + columns - 1) // columns
+    row_h = (box.bottom - title.bottom - 5) // count
+    col_w = (box.w - 12) // columns
+    for index, (action, binding) in enumerate(rows):
+        col, row = index % columns, index // columns
+        rect = pygame.Rect(box.x + 8 + col * col_w, title.bottom + 2 + row * row_h, col_w - 6, row_h)
+        if actor.touch:
+            side = max(1, min(24, rect.h - 2))
+            tile = pygame.Rect(rect.x + 2, rect.centery - side // 2, side, side)
+            _art(action_icon(actor, action), tile)
+            label = pygame.Rect(tile.right + 7, rect.top, rect.right - tile.right - 7, rect.h)
+            _text(game, binding, label, font=game.font_tiny)
+            continue
+        split = min(rect.w * 2 // 5, 76)
+        _text(game, action, pygame.Rect(rect.x, rect.y, split, rect.h), font=game.font_tiny, color=MUTED)
+        _text(game, binding, pygame.Rect(rect.x + split + 2, rect.y, rect.w - split - 2, rect.h),
+              font=game.font_tiny, align='right')
 
 
 def overlay_layout(state):

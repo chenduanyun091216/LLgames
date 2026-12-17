@@ -227,12 +227,12 @@ class CampaignParityTests(unittest.TestCase):
                             if not game.boss:
                                 game._trigger_boss()
                         self.assertIs(type(single.boss), type(online.boss))
-                        expected_def = {**single.boss.bdef, 'fixed_hp': single.boss.max_hp * 1.5}
+                        expected_hp = config.round_boss_hp(single._campaign_boss_hp(level) * 1.5)
+                        expected_def = {**single.boss.bdef, 'fixed_hp': expected_hp}
                         if single.finale_whale:
                             expected_def['health_mult'] = 1.5
                         self.assertEqual(online.boss.bdef, expected_def)
-                        self.assertEqual(online.boss.max_hp, single.boss.max_hp * 1.5)
-                        self.assertEqual(online.boss.hp, single.boss.hp * 1.5)
+                        self.assertEqual((online.boss.hp, online.boss.max_hp), (expected_hp,) * 2)
                         for attr in ('speed', 'attack_interval', 'projectile_count', 'w', 'h', 'size_scale'):
                             self.assertEqual(getattr(single.boss, attr), getattr(online.boss, attr))
                         raw = json.dumps(online.snapshot(), allow_nan=False)
@@ -241,6 +241,7 @@ class CampaignParityTests(unittest.TestCase):
                             view.apply(json.loads(raw), slot)
                             self.assertEqual(view.view.boss.bdef, json.loads(json.dumps(online.boss.bdef)))
                             self.assertEqual(view.view.boss.hp, online.boss.hp)
+                            self.assertIs(type(view.view.boss.max_hp), int)
                             self.assertEqual(view.view.player.rect().size, single.player.rect().size)
 
     def test_enemy_and_boss_health_scales_with_starting_slots(self):
@@ -273,6 +274,20 @@ class CampaignParityTests(unittest.TestCase):
                     self.assertFalse(enemy.is_killed('pistol'))
                     enemy.hit_by('pistol', 1)
                     self.assertTrue(enemy.is_killed('pistol'))
+
+    def test_endless_boss_health_rounds_after_party_scaling(self):
+        for chapter, players, expected in ((12, 2, 730), (13, 1, 550), (34, 1, 1100)):
+            with self.subTest(chapter=chapter, players=players):
+                game = OnlineGame('medium', mode='infinite', player_slots=tuple(range(1, players + 1)))
+                game._begin_infinite_run(chapter)
+                if not game.boss:
+                    game._trigger_infinite_boss()
+                self.assertEqual((game.boss.hp, game.boss.max_hp), (expected, expected))
+                for slot in range(1, players + 1):
+                    view = Presentation(pygame.Surface(game.world_size))
+                    view.apply(game.snapshot(), slot)
+                    self.assertEqual(view.view.boss.max_hp, expected)
+                    self.assertIs(type(view.view.boss.max_hp), int)
 
     def test_hit_protection_matches_solo_in_every_mode_and_party_size(self):
         self.addCleanup(setattr, config, 'campaign_time_ms', config.campaign_time_ms)
@@ -486,7 +501,7 @@ class CampaignParityTests(unittest.TestCase):
     def test_new_projectile_damage_matches_single_and_hits_each_player_once(self):
         from game_core.bosses.abyss import AbyssProjectile, EFFECT_ASSETS, RAIL_EXTEND_MS, RINGS, LANES
         for difficulty in ('easy', 'medium', 'hard'):
-            for skill in EFFECT_ASSETS:
+            for skill in (*EFFECT_ASSETS, 'emp_ring'):
                 with self.subTest(difficulty=difficulty, skill=skill):
                     game = OnlineGame(difficulty)
                     game._start_level(9)

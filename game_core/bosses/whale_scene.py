@@ -6,7 +6,9 @@ from functools import lru_cache
 import pygame
 
 from .. import asset_loader, config
+from ..background import load_panorama
 from ..render import Draw, RenderSurface
+from ..skill_art import draw_sprite, skill_image
 from ..visuals import draw_glow
 from . import whale_motion
 
@@ -48,11 +50,6 @@ def actor_scale(whale, now):
         return 1.
     swallow = whale.swallow_progress(now) if whale.swallowing else 0.
     return 1 - .24 * _wide_amount(whale.swim_time(now), swallow)
-
-
-@lru_cache(maxsize=4)
-def _open_water(size, variant):
-    return asset_loader.cover_image_asset('backgrounds/whale-water', size, variant=variant)
 
 
 def _camera_scale(source_size, size, arena, mark):
@@ -194,9 +191,27 @@ def background(phase, size, variant=None, *, room_size=None, swallow=1., gate=1)
     size, room_size = tuple(size), tuple(room_size or size)
     variant = asset_loader.image_variant() if variant is None else variant
     if phase in ('intro', 'outside') or (phase == 'inhaling' and swallow < whale_motion.TURN_END):
-        return _open_water(size, variant)
+        return load_panorama(12, size, variant)
     name = 'mouth' if phase == 'inhaling' else 'belly'
     return _interior_plate(name, size, room_size, variant, max(1, gate) if name == 'belly' else 1)
+
+
+@lru_cache(maxsize=2)
+def _inward_currents(image):
+    return pygame.transform.flip(image, False, True)
+
+
+def draw_suction_currents(surface, mouth, strength):
+    image = skill_image('whale-suction-flow')
+    if image is None:
+        return False
+    width, height = surface.get_size()
+    span, reach = round(width * 1.12), round(height * .83)
+    # The art converges at its lower edge. Turn the flow so the mouth is at its upper end.
+    x, y = mouth
+    draw_sprite(surface, _inward_currents(image), (x, y + reach * .43), (span, reach),
+                opacity=round(228 * strength))
+    return True
 
 
 def draw_water(surface, whale, now):
@@ -214,10 +229,11 @@ def draw_water(surface, whale, now):
         if not strength:
             return
         x, y = arena_point(MOUTH)
+        textured = draw_suction_currents(surface, (x, y), strength)
         def point(angle, distance):
             a = angle + distance * .58
             return x + math.cos(a) * w * distance, y + math.sin(a) * h * distance
-        for i in range(round(36 * strength)):
+        for i in range(round((16 if textured else 36) * strength)):
             angle = i * 2.4
             d = (i * .127 - progress * progress * 2.4) % 1
             Draw.lines(surface, (87 + i % 47, 160 + i % 36, 174 + i % 39), False,

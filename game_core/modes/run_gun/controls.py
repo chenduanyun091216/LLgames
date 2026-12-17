@@ -1,5 +1,6 @@
 """Side-view input bindings and the room's held-button bits."""
 from collections import Counter
+from dataclasses import dataclass
 
 import pygame
 
@@ -38,6 +39,8 @@ SORTIE_ACTIONS = {
 
 
 def sortie_actions(episode):
+    if episode.phase == 'rescue_leg':
+        return episode.actions
     phase = episode.route if episode.phase == 'passage' else episode.phase
     return SORTIE_ACTIONS[phase]
 
@@ -54,8 +57,122 @@ def scene_bounds(target):
     return bounds
 
 
-def control_point(pos, bounds):
-    return (pos[0] - bounds.x) * 960 / bounds.w, (pos[1] - bounds.y) * 540 / bounds.h
+def web_toolbar(canvas, *, touch):
+    # The shell positions its native fullscreen button with this same rectangle.
+    width, height = canvas.get_size()
+    left, top, right, bottom = config.WEB_SAFE_INSETS
+    scale = min(1, (width - left - right) / 480, (height - top - bottom) / 360)
+    gap, side = max(1, round(8 * scale)), max(1, round(52 * scale))
+    pause = pygame.Rect(width - right - gap - side, top + gap, side, side)
+    fullscreen = pause.move(0, side + gap) if touch else pause.copy()
+    return pause, fullscreen
+
+
+@dataclass(frozen=True)
+class SceneProjection:
+    width: int
+    scale: float
+    origin: tuple
+    camera: int
+
+    def scene_point(self, pos):
+        return ((pos[0] - self.origin[0]) / self.scale, (pos[1] - self.origin[1]) / self.scale)
+
+
+def scene_projection(target, actor):
+    w, h = target.get_size()
+    kick = actor.combat_feedback.camera_kick()
+    if not actor.web_controls or actor.mission.sortie.episode is not None:
+        bounds = scene_bounds(target)
+        return SceneProjection(960, bounds.w / 960, bounds.topleft, int(actor.camera) + kick)
+
+    # Keep a readable local view on a phone. The room streams at least 1,220
+    # world units ahead of its camera, including at the very start of a map.
+    width = max(600, min(1220, round(540 * w / h)))
+    scale = w / width
+    camera = actor.camera - (width - 960) / 2
+    if width < 960:
+        camera = max(actor.camera, min(actor.camera + 960 - width, actor.x - width * .38))
+    camera = max(0, min(actor.length - width, camera))
+    extra = h - 540 * scale
+    if extra >= 0:
+        y = extra / 2
+    else:
+        # Very wide windows crop some sky/foreground. Follow high jumps so the
+        # player's gun and the landing remain visible.
+        y = max(extra, min(0, h * .64 - (actor.y - 20) * scale))
+    return SceneProjection(width, scale, (0, round(y)), int(camera) + kick)
+
+
+def touch_layout(canvas, *, web=False):
+    bounds = scene_bounds(canvas)
+    width, height = canvas.get_size()
+    left, top, right, bottom = config.WEB_SAFE_INSETS
+    safe = pygame.Rect(left, top, width - left - right, height - top - bottom)
+    portrait = portrait_controls(height, bounds.h)
+    scale = min(1, safe.w / 480, safe.h / 360)
+    reach = 78
+    if portrait:
+        # Keep the combat cluster below the central play area on tablets and tall phones.
+        space = safe.bottom - bounds.bottom
+        scale = min(scale, max(.72, (space - 5) / 214))
+        reach = max(reach, min(118, space // 3))
+        if web:
+            # A near-square tablet has less room below the action.
+            reach = max(65, min(reach, (space - 4) / scale - 141))
+            scale = min(scale, max(.1, (space - 4) / (reach + 141)))
+
+    def button(x, y, radius):
+        r = max(1, round(radius * scale))
+        return pygame.Rect(round(x) - r, round(y) - r, 2 * r, 2 * r)
+
+    y = safe.bottom - reach * scale
+    right_x = safe.right - 60 * scale
+    move_radius = 60 if portrait or height >= 500 else 50
+    left_x = safe.left + (move_radius + (26 if portrait else 14)) * scale
+    move_y = y if portrait else safe.bottom - (move_radius + 14) * scale
+    equipment_x = left_x if portrait else left_x + 10 * scale
+    buttons = {'move': button(left_x, move_y, move_radius)}
+    if web:
+        buttons['pause'] = web_toolbar(canvas, touch=True)[0]
+    else:
+        scene_scale = bounds.w / 960
+        pause_y = (bounds.top - 198 * scene_scale if portrait
+                   else bounds.top + 70 * scene_scale + 36 * scale)
+        pause_y = max(safe.top + 38 * scale, pause_y)
+        buttons['pause'] = button(right_x, pause_y, 28)
+    if web:
+        # Keep toggles together above the left stick. The right thumb can sweep
+        # from jump or a skill to fire without crossing a toggle or the use key.
+        gear_y = y - 112 * scale
+        fire_x = safe.right - 63 * scale
+        return buttons | {
+            'shoot': button(fire_x, y, 45),
+            'jump': button(fire_x - 95 * scale, y + 4 * scale, 39),
+            'skill1': button(fire_x - 122 * scale, y - 84 * scale, 35),
+            'skill2': button(fire_x - 42 * scale, y - 89 * scale, 34),
+            'use': button(fire_x - 178 * scale, y + 3 * scale, 33),
+            'auto_fire': button(safe.left + 40 * scale, gear_y, 29),
+            'weapon': button(safe.left + 108 * scale, gear_y, 29),
+            'hero': button(safe.left + 176 * scale, gear_y, 29),
+        }
+    return buttons | {
+        'shoot': button(right_x, y, 43),
+        'jump': button(right_x - 91 * scale, y + 4 * scale, 35),
+        'skill1': button(right_x - 146 * scale, y - 76 * scale, 33),
+        'skill2': button(right_x - 73 * scale, y - 91 * scale, 33),
+        'use': button(right_x, y - 102 * scale, 34),
+        'auto_fire': button(right_x - 165 * scale, y + 11 * scale, 28),
+        'weapon': button(equipment_x - 34 * scale, y - 106 * scale, 28),
+        'hero': button(equipment_x + 34 * scale, y - 106 * scale, 28),
+    }
+
+
+def web_stick_area(canvas, stick):
+    left, _, right, bottom = config.WEB_SAFE_INSETS
+    width = min((canvas.get_width() - left - right) * .41, stick.w * 3)
+    top = stick.top - stick.h // 9
+    return pygame.Rect(left, top, round(width), canvas.get_height() - bottom - top)
 
 
 def bindings_for(controls):

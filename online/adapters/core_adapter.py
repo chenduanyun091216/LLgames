@@ -19,6 +19,7 @@ from game_core import config
 from game_core import game as core_game
 from game_core.bosses import orochi as core_orochi
 from game_core.bosses import special as core_special_bosses
+from game_core.controls import weapon_cycle_target
 from game_core import entities as core_entities
 from game_core.game import Game, GameState, CONTACT_DAMAGE_COOLDOWN
 from game_core.entities import Player
@@ -106,8 +107,8 @@ class OnlineGame(Game):
             player = SharedPlayer(wallet)
             player.slot = slot
             self.players_by_slot[slot] = player
-        self.enemy_hp_mult = config.coop_enemy_hp_multiplier(len(self.players_by_slot))
         self.player = next(iter(self.players_by_slot.values()))
+        self._update_party_difficulty()
         with self._capture_sounds():
             if mode == 'infinite':
                 self._begin_infinite_run()
@@ -182,6 +183,7 @@ class OnlineGame(Game):
             self.remove_player(slot)
         player.shop_open = self._shop_opener is not None
         self.players_by_slot[slot] = player
+        self.combat_stats.join(player, slot)
         self.players_by_slot = dict(sorted(self.players_by_slot.items()))
         self.departed.discard(slot)
         self._inputs[slot] = (0., 0., False)
@@ -193,6 +195,15 @@ class OnlineGame(Game):
     def _update_party_difficulty(self):
         count = len(self.players_by_slot) - len(self.departed)
         self.enemy_hp_mult = config.coop_enemy_hp_multiplier(max(1, count))
+        self._sync_pistol_upgrade()
+
+    def _sync_pistol_upgrade(self):
+        upgrades = self.player.weapon_upgrades
+        if len(self.players_by_slot) - len(self.departed) == 4:
+            # Include level zero so the clients can show the inheritance rule before any purchase.
+            upgrades['pistol'] = max(upgrades.get(key, 0) for key in config.WEAPON_DEFS if key != 'pistol')
+        else:
+            upgrades.pop('pistol', None)
 
     def remove_player(self, slot):
         self.departed.add(slot)
@@ -201,6 +212,7 @@ class OnlineGame(Game):
         if slot == self._shop_opener:
             self._close_shared_shop()
         player = self.players_by_slot[slot]
+        self.combat_stats.leave(player)
         player.alive = player.shop_open = False
         if self._damage_target is player:
             self._damage_target = None
@@ -225,12 +237,13 @@ class OnlineGame(Game):
                 self._revive_player(self.players_by_slot[slot])
 
     def _revive_player(self, player):
+        fixed_world(self.orientation)
         self.continuing.pop(player.slot, None)
         player.alive = True
         player.hp = player.max_hp
         player.temp_hp_until = 0
-        self._place_revived_player(player)
-        player.invincible_until = round((self.tick + 1) * 1000 / 60) + core_game.REVIVE_INVINCIBILITY_MS
+        now = round((self.tick + 1) * 1000 / 60)
+        player.invincible_until = self._place_revived_player(player, now)
         self._legacy_sync()
 
     @property
@@ -281,11 +294,11 @@ class OnlineGame(Game):
         for player in self.all_players:
             player.shop_open = False
 
-    def step(self):
-        if self.phase == 'playing' and not any(p.shop_open for p in self.all_players):
+    def step(self, *, paused=False):
+        if self.phase == 'playing' and (self.infinite_mode or not any(p.shop_open for p in self.all_players)):
             self._advance_continues()
         finishing = self.phase == 'won' and round(self.tick * 1000 / 60) < self.victory_end
-        if not finishing and (self.phase != 'playing' or self.paused):
+        if paused or (not finishing and (self.phase != 'playing' or self.paused)):
             self.clear_inputs()
             return
         fixed_world(self.orientation)
@@ -371,14 +384,15 @@ class OnlineGame(Game):
         if self._suppress_damage:
             return True
         p = self._damage_target or self._focus or self.player
-        return not p.alive or now < p.invincible_until
+        return not p.alive or now < max(p.invincible_until, p.revive_protection_until)
 
     def _damage_player(self, now, amount, reason, *, hit_feedback=False, knockback=None):
         # The shared loop can request local-only sound and screen feedback.
-        if self._suppress_damage:
+        if self._player_is_invincible(now):
             return False
         p = self._damage_target or self._focus or self.player
-        if not p.alive or now < p.invincible_until or p.block_with_fire_shield(amount, now):
+        if p.block_with_fire_shield(amount, now):
+            self._fire_shield_impact(p, now, sound=hit_feedback)
             return False
         p.hp = max(0, p.hp - amount)
         if amount > 0:
@@ -386,6 +400,7 @@ class OnlineGame(Game):
         p.invincible_until = now + (650 if self.infinite_mode else (850, 650, 550)[self._campaign_tier()])
         if p.hp <= 0:
             p.alive = False
+            self.combat_stats.record_death(p)
             p.knockback = None
             self._inputs[p.slot] = (0., 0., False)
             self.game_over_reason = reason
@@ -413,8 +428,12 @@ class OnlineGame(Game):
     def _defeat_players_by_suction(self, now):
         origins = dict(self.boss.swallow_origins)
         for player in tuple(self.players):
+            if now < player.revive_protection_until:
+                player.x, player.y = origins.get(player, (player.x, player.y))
+                continue
             if player.block_with_fire_shield(player.hp, now):
                 player.x, player.y = origins.get(player, (player.x, player.y))
+                self._fire_shield_impact(player, now, sound=True)
                 continue
             with self._for_player(player):
                 player.invincible_until = min(player.invincible_until, now)
@@ -423,8 +442,7 @@ class OnlineGame(Game):
     def _resolve_leak(self, enemy, now):
         self.enemies.remove(enemy)
         self.leak_count += 1
-        # Every leak costs each living teammate exactly one HP on every difficulty.
-        # Beach damage is not dodged by a recent projectile/revival shield.
+        # Leaks bypass ordinary hit protection. _damage_player still checks revival protection.
         for player in tuple(self.players):
             self._damage_target = player
             shield_until = player.invincible_until
@@ -678,6 +696,10 @@ class OnlineGame(Game):
             return True
         return super().try_switch_character(key, p)
 
+    def _upgrade_weapon(self, key):
+        super()._upgrade_weapon(key)
+        self._sync_pistol_upgrade()
+
     def action(self, slot, action, key=None):
         with self._capture_sounds():
             return self._action(slot, action, key)
@@ -694,7 +716,7 @@ class OnlineGame(Game):
             if not self.infinite_mode:
                 return '当前玩家无需继续'
             if not p.alive:
-                self._revive_player(p)
+                self.continuing.setdefault(slot, core_game.INFINITE_REVIVE_MS * config.FPS // 1000)
             return None
         if self._whale_transition_active():
             return '等待鲸腹转场结束'
@@ -733,6 +755,8 @@ class OnlineGame(Game):
                     return self.shop_notice
             if not p.shop_open or key not in p.owned_weapons:
                 return '请在商店选择已拥有武器'
+            if key == 'pistol':
+                return None
             with self._for_player(p):
                 self._upgrade_weapon(key)
                 return self.shop_notice or None
@@ -773,6 +797,14 @@ class OnlineGame(Game):
         if action == 'add_gold':
             self._add_shortcut_gold()
             return None
+        if action in ('weapon_prev', 'weapon_next'):
+            available = [key for key in p.owned_weapons if not self._equipped_by_other(p, 'current_weapon', key)]
+            direction = -1 if action == 'weapon_prev' else 1
+            target = weapon_cycle_target(p.current_weapon, available, direction)
+            if target is not None:
+                # Relative key presses are applied in order even between simulation ticks.
+                p.current_weapon, p.last_switch_at = target, config.game_ticks()
+            return None
         if action in ('skill1', 'skill2', 'laser', 'dart'):
             with self._for_player(p):
                 if action == 'laser':
@@ -802,6 +834,7 @@ class OnlineGame(Game):
                             'cooldowns': dict(p.skill_cooldowns),
                             'active_until': dict(p.skill_active_until),
                             'continue_ms': (self.continuing.get(p.slot, 0) * 1000 + 59) // 60,
+                            'revive_protection_until': p.revive_protection_until,
                             'defeat_reason': self.defeat_reasons.get(p.slot, self.game_over_reason)})
         weapons = [{'key': k, 'name': d.name, 'price': self._weapon_cost(k), 'owned': k in self.player.owned_weapons} for k, d in config.WEAPON_DEFS.items()]
         characters = [{'key': 'fisher', 'name': '渔夫', 'price': 0, 'owned': True}]
@@ -822,11 +855,12 @@ class OnlineGame(Game):
                 'next_level_title': core_game.LEVEL_CONFIGS[self.current_level]['title'] if stage == 'transition' else None,
                 'transition_remaining_ms': max(0, self.level_transition_end - config.game_ticks()) if stage == 'transition' else 0,
                 'pause_reason': self.pause_reason, 'players': players, 'gold': self.gold,
+                'combat_stats': self.combat_stats.snapshot(),
                 'damage_bonus_percent': self.damage_bonus_percent,
                 'lives': self.lives, 'difficulty': self.difficulty_key,
                 'revive_cost': REVIVE_COSTS[self.difficulty_key], 'kills': self.level_kills,
                 'paid_revives_remaining': self._paid_revives_remaining(),
                 'boss_remaining_ms': (max(0, core_game.BACKGROUND_SCROLL_TICKS - self.background_scroll_ticks)
                                       * 1000 // config.FPS if self.state == GameState.PLAYING else 0),
-                'catalog': {'weapons': weapons, 'characters': characters},
+                'catalog': {'weapons': weapons, 'characters': characters}, 'weapon_cycle': True,
                 'events': [event for _, event in self._events], 'world': encode_world(self)}

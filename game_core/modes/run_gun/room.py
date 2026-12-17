@@ -2,8 +2,11 @@
 import math
 
 from ... import config
+from ...combat_stats import CombatStats
 from .controls import AIM_LOCK, INTERACT, JUMP, LOCK, SHOOT, USE
 from .game import RunGun
+from .pose import aim_vector
+from .mission import REVIVE_REACH
 
 
 class RunGunRoom:
@@ -17,17 +20,19 @@ class RunGunRoom:
         self.actors = []
         self._actors_by_slot = {}
         self.score = 0
+        self.combat_stats = CombatStats()
         self.cargo_secured = False
         self.start_stage(0)
 
     def start_stage(self, stage):
         self.stage = stage
         previous = self._actors_by_slot
-        self.actors = [RunGun(stage, player=previous[slot].player if slot in previous else None, auto_fire=False)
-                       for slot in self.player_slots]
+        self.actors = []
+        for slot in self.player_slots:
+            player = previous[slot].player if slot in previous else None
+            self.actors.append(RunGun(stage, player=player, auto_fire=False, slot=slot,
+                                      combat_stats=self.combat_stats, combat_id=getattr(player, 'combat_id', None)))
         self._actors_by_slot = dict(zip(self.player_slots, self.actors))
-        for slot, actor in self._actors_by_slot.items():
-            actor.slot = slot
         lead = self.actors[0]
         for actor in self.actors[1:]:
             self._share_stage(actor, lead)
@@ -57,6 +62,7 @@ class RunGunRoom:
         self.actors[0].encounter.hp_scale = config.coop_enemy_hp_multiplier(max(1, len(self.party)))
         for actor in self.party:
             actor.party = self.party
+            actor.consume_presses()
 
     def set_input(self, slot, dx, dy, shoot):
         self._actors_by_slot[slot].reset_input()
@@ -78,15 +84,25 @@ class RunGunRoom:
                     action = {'laser': 'skill1', 'dart': 'skill2'}.get(action, action)
                 actor.command(action, key)
             return
+        if self.phase != 'playing' or slot in self.departed:
+            return
         held = msg['held']
         bindings = actor.bindings
+        previous = actor.keys
+        actor.room_stride = abs(msg['x'])
         actor.keys = {key for active, key in (
             (msg['x'] < -.25, bindings['left']), (msg['x'] > .25, bindings['right']),
             (msg['y'] < -.25, bindings['up']), (msg['y'] > .25, bindings['down']),
             (held & SHOOT, bindings['shoot']), (held & LOCK, AIM_LOCK[0]),
             (held & USE, INTERACT), (held & JUMP, bindings['jump']),
         ) if active}
-        actor.manual_aim=tuple(msg['aim']) if msg.get('aim') else None
+        actor.manual_aim = aim_vector(*msg['aim']) if msg.get('aim') else None
+        # A release/heartbeat may arrive before the simulation consumes the press.
+        for bit, name, binding in ((USE, 'use', INTERACT), (SHOOT, 'shoot', bindings['shoot'])):
+            if held & bit and binding not in previous and actor.state == 'playing' and not self.choice:
+                actor.pending_presses[name] = name
+        if held & SHOOT and 'shoot' in actor.pending_presses:
+            actor.pending_shot_aim = actor.aim_direction()
 
     def action(self,slot,action,key=None):
         return 'unsupported_action'
@@ -96,8 +112,10 @@ class RunGunRoom:
         previous = self._actors_by_slot.get(slot)
         teammate = max((actor for actor in self.party if actor is not previous),
                        key=lambda actor: (actor.state == 'playing', actor.marker_index, actor.x), default=None)
-        actor = RunGun(self.stage, player=previous.player if previous is not None else None, auto_fire=False)
-        actor.slot = slot
+        if previous is not None:
+            self.combat_stats.leave(previous.player)
+        actor = RunGun(self.stage, player=previous.player if previous is not None else None, auto_fire=False,
+                       slot=slot, combat_stats=self.combat_stats)
         if previous is not None:
             actor.support_ammo = previous.support_ammo
         self._share_stage(actor, lead)
@@ -119,6 +137,8 @@ class RunGunRoom:
         self.epoch += 1
 
     def remove_player(self,slot):
+        self.combat_stats.leave(self._actors_by_slot[slot].player)
+        self._actors_by_slot[slot].reset_input()
         self.departed.add(slot)
         self._actors_by_slot[slot].clear_attacks()
         self._sync_party()
@@ -133,6 +153,11 @@ class RunGunRoom:
         if not actors:
             self.phase = 'lost'
             return
+        self._step_party(actors)
+        for actor in actors:
+            actor.consume_presses()
+
+    def _step_party(self, actors):
         world, mission = actors[0].encounter, actors[0].mission
         previous_episode = mission.sortie.episode
         if mission.sortie.tick(actors):
@@ -163,7 +188,7 @@ class RunGunRoom:
         for slot, a in self._actors_by_slot.items():
             if slot in self.departed or a.state!='down':
                 continue
-            near=any(other.pressed('use') and math.hypot(a.x-other.x,a.y-other.y)<75 for other in alive)
+            near=any(other.pressed('use') and math.hypot(a.x-other.x,a.y-other.y)<REVIVE_REACH for other in alive)
             self.rescue[slot] = self.rescue[slot] + 1 if near else 0
             if self.rescue[slot]>=72 or leader.marker_index>marker:
                 if self.rescue[slot] < 72:
@@ -208,7 +233,7 @@ class RunGunRoom:
             child = getattr(bullet, 'sniper_submissile', False)
             if child or getattr(bullet, 'sniper_missile', False):
                 missiles.append((index, child, getattr(bullet, 'sniper_trail', ())[-8:]))
-        return dict(tick=self.tick,phase=self.phase,players=players,world=dict(
+        return dict(tick=self.tick,phase=self.phase,players=players,combat_stats=self.combat_stats.snapshot(),world=dict(
             kind='run_gun',stage=self.stage,epoch=self.epoch,choice=self.choice,
             camera=self.camera,clock=a.encounter.clock,
             encounter=a.encounter.snapshot(self.camera),crabs=a.crabs,objectives=a.objectives,winch=a.mission.elapsed,

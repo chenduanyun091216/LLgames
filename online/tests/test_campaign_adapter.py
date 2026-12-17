@@ -102,7 +102,7 @@ class CampaignAdapterTests(unittest.TestCase):
     def test_infinite_whale_shares_belly_opponent_health_and_deadline(self):
         game = self.boss_game(24, mode='infinite')
         whale = game.boss
-        whale.hp = whale.max_hp * .76
+        whale.hp = whale.max_hp * .75 + 1
         whale.on_minion_defeated(config.game_ticks(), 5)
         with patch('game_core.bosses.leviathan.random') as draw:
             draw.choice.return_value = 6
@@ -116,7 +116,9 @@ class CampaignAdapterTests(unittest.TestCase):
         remote = view.view.finale_whale
         self.assertEqual((remote.phase, remote.deadline, remote.trial_hp), ('inside', whale.deadline, whale.trial_hp))
         self.assertEqual(view.view.boss.bdef['campaign_level'], 6)
-        self.assertAlmostEqual(view.view.boss.max_hp, remote.max_hp * .69)
+        expected_hp = config.round_boss_hp(remote.max_hp / 4 * .69)
+        self.assertEqual(view.view.boss.max_hp, expected_hp)
+        self.assertIs(type(view.view.boss.max_hp), int)
         self.assertEqual(len(view.view.enemies), 1)
         self.assertEqual(view.view.enemies[0].edef['key'], game.enemies[0].edef['key'])
         self.assertEqual((game.chapter, game.score), (24, 0))

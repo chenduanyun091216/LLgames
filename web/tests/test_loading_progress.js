@@ -8,7 +8,8 @@ const percent = {};
 const nativeProgress = {value: 0, max: 100, hasAttribute: () => true};
 const loading = {querySelector: selector => ({progress, '.loading-status': status, '.loading-percent': percent})[selector]};
 const box = {textContent: '', dataset: {}, addEventListener() {}, setAttribute() {}};
-const button = {addEventListener() {}, toggleAttribute() {}};
+const button = {addEventListener() {}, toggleAttribute(name, value) { this[name] = value; },
+    style: {setProperty(name, value) { this[name] = value; }}};
 const choices = [{value: '1.5', checked: true}, {value: '2'}];
 const qualityHandlers = {};
 const quality = {
@@ -18,10 +19,15 @@ const quality = {
 };
 const storage = new Map([['ttgames-render-density', '1']]);
 const cleared = [];
+const drawnText = [];
 const context2d = {
     setTransform() {},
     clearRect(...rect) { cleared.push(rect); },
-    fillText() {},
+    fillText(...args) { drawnText.push(args); },
+    measureText(value) {
+        const size = Number(this.font.match(/ ([\d.]+)px/)[1]);
+        return {width: value.length * size, actualBoundingBoxAscent: size * .8, actualBoundingBoxDescent: size * .2};
+    },
 };
 const canvas = {clientWidth: 480, clientHeight: 850, style: {}, getContext: () => context2d};
 const gameCanvas = {width: 971, height: 448, setAttribute(name, value) { this[name] = value; }};
@@ -42,6 +48,7 @@ const viewportEvents = {};
 const viewport = {offsetLeft: 0, offsetTop: 0, width: 390, height: 780,
     addEventListener: (event, handler) => { viewportEvents[event] = handler; }};
 const viewportStyle = {setProperty(name, value) { this[name] = value; }};
+const root = {style: viewportStyle, toggleAttribute(name, value) { this[name] = value; }};
 
 const context = {window: {visualViewport: viewport, isSecureContext: true, localStorage: {getItem: key => storage.get(key),
     setItem: (key, value) => storage.set(key, value)},
@@ -51,7 +58,7 @@ const context = {window: {visualViewport: viewport, isSecureContext: true, local
         return {installing: worker};
     }}}, console,
     requestAnimationFrame: fn => refreshCallbacks.push(fn),
-    document: {getElementById: id => elements[id], documentElement: {style: viewportStyle},
+    document: {getElementById: id => elements[id], documentElement: root,
         addEventListener: (event, handler) => { documentEvents[event] = handler; }},
     MutationObserver: class { constructor(fn) { this.callback = fn; observers.push(this); } observe() {} }};
 vm.runInNewContext(fs.readFileSync('web/shell.js', 'utf8'), context);
@@ -122,17 +129,35 @@ context.window.ttgamesDrawUI(label, 480, 850, true, false);
 assert.match(context2d.font, /^600 10px "TTgames Numbers"/);
 assert.strictEqual(version.hidden, true);
 assert.strictEqual(quality.hidden, true);
-context.window.ttgamesDrawUI(label, 480, 850, false, true, '', false, 89, 462, 361, 42);
+context.window.ttgamesDrawUI(label, 480, 850, true, false, '', false, 0, 0, 0, 0, 420, 68, 52);
+assert.strictEqual(button['data-evacuation'], true);
+assert.strictEqual(button.style['--evacuation-x'], 420 / 480);
+assert.strictEqual(button.style['--evacuation-y'], 68 / 850);
+assert.strictEqual(button.style['--evacuation-size'], 52 / 480);
+assert.strictEqual(root['data-evacuation-ui'], true);
+context.window.ttgamesDrawUI(label, 480, 850, false, true, '', false, 89, 462, 361, 42, 0, 0, 0, true);
+assert.strictEqual(button['data-evacuation'], false);
+assert.strictEqual(root['data-evacuation-ui'], true);
 assert.strictEqual(quality.hidden, false);
 assert.strictEqual(loading.hidden, true);
 viewport.offsetTop = 22;
 viewportEvents.scroll();
 assert.strictEqual(viewportStyle['--game-viewport-top'], '22px');
 context.window.ttgamesDrawUI('[]', 480, 850, false, false);
+assert.strictEqual(root['data-evacuation-ui'], false);
 assert.strictEqual(quality.hidden, true);
 assert.deepStrictEqual(cleared, [[0, 0, 480, 850], [13, 93, 73, 21]]);
 assert.strictEqual(quality.style['--quality-top'], '462px');
 assert.strictEqual(quality.style['--quality-width'], '361px');
+const longLabel = JSON.stringify([['暂停菜单', 20, 'bold', [255, 255, 255], 100, 100, 60, 25, 'center']]);
+context.window.ttgamesDrawUI(longLabel, 480, 850, false, false);
+assert.match(context2d.font, /^700 15px /);
+assert.strictEqual(drawnText.at(-1).length, 3);
+context.window.devicePixelRatio = 2;
+windowEvents.resize();
+assert.strictEqual(canvas.width, 960);
+assert.strictEqual(canvas.height, 1700);
+delete context.window.devicePixelRatio;
 canvas.clientWidth = 844;
 canvas.clientHeight = 390;
 context.window.ttgamesDrawUI('[]', 960, 444, false, true, '', false, 329, 255, 361, 42);

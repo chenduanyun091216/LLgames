@@ -4,6 +4,14 @@ from online.shared.protocol import UNIFIED_VERSION, ProtocolError, decode
 from online.server.app import allowed_host
 
 class ProtocolTests(unittest.TestCase):
+    def test_side_view_aim_accepts_fractional_angles_within_the_wire_bounds(self):
+        msg = dict(type='mode_input', seq=1, match_id='a', epoch=1, x=0, y=0, held=1)
+        for aim in ([1, -.2714], [-.42, 1], [1, -1]):
+            self.assertEqual(decode(json.dumps(dict(msg, aim=aim)), UNIFIED_VERSION)['aim'], aim)
+        for aim in ([0, 0], [True, .5], [2, .5], [1, float('inf')], [1], 'aim'):
+            with self.subTest(aim=aim), self.assertRaises(ProtocolError):
+                decode(json.dumps(dict(msg, aim=aim)), UNIFIED_VERSION)
+
     def test_valid(self):
         self.assertEqual(decode('{"type":"hello","version":1,"code":"0123"}')['version'], 1)
         decode(json.dumps(dict(type='input',seq=1,match_id='a',dx=0.3,dy=-1,shoot=False)))

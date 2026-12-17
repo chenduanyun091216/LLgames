@@ -13,8 +13,10 @@ from .. import animation, config
 from ..asset_loader import image_asset, scale_surface_cached
 from ..entities import Boss, BossProjectile
 from ..render import Draw, RenderSurface, blit_effect, effect_layer
+from ..skill_art import skill_ribbon, skill_sprite
 from ..visuals import draw_glow, draw_missile_trail
 from .skills import lash_knockback
+from .whale_scene import draw_suction_currents
 
 
 ABYSS_PROJECTILE_FIELDS = (
@@ -26,7 +28,6 @@ ABYSS_PROJECTILE_FIELDS = (
 EFFECT_ASSETS = {
     'plasma_rail': 'bosses/mecha_lizard/effects/mecha_plasma_rail.png',
     'guided_missile': 'bosses/mecha_lizard/effects/mecha_guided_missile.png',
-    'emp_ring': 'bosses/mecha_lizard/effects/mecha_emp_ring.png',
     'molten_burst': 'bosses/mecha_lizard/effects/mecha_molten_burst.png',
     'tidal_crescent': 'bosses/ancient_whale/effects/whale_reef_crescent.png',
     'rune_geyser': 'bosses/ancient_whale/effects/whale_breach_column.png',
@@ -50,6 +51,7 @@ RAIL_CYCLE_MS = RAIL_LASH_MS + RAIL_GAP_MS
 RAIL_ACTIVE_MS = RAIL_EXTEND_MS + 2 * RAIL_CYCLE_MS + RAIL_LASH_MS
 MISSILE_WINDUP_MS = 540
 MISSILE_LAUNCH_GAP_MS = 850
+MISSILE_TRAIL_POINTS = 23
 EMP_CHARGE_MS = 3000
 EMP_BURST_AT_MS = EMP_CHARGE_MS + 1500
 EMP_DASH_MS = 360
@@ -80,12 +82,11 @@ def _blit(surf, image, center, size=None):
 
 @lru_cache(maxsize=24)
 def _molten_frame(image, size, angle):
-    # The rotated canvas still fits the same square used by the original effect.
-    source_size = image.get_size()
-    shrink = min(1, max(size) / max(source_size))
-    image = scale_surface_cached(image, tuple(round(length * shrink) for length in source_size))
-    rotated = pygame.transform.rotate(image, angle)
-    return pygame.transform.smoothscale(rotated, size) if rotated.get_size() != size else rotated
+    # Rotating adds transparent corners. Crop the canvas to preserve the orb's diameter.
+    rotated = pygame.transform.rotate(scale_surface_cached(image, size), angle)
+    bounds = pygame.Rect((0, 0), size)
+    bounds.center = rotated.get_rect().center
+    return rotated.subsurface(bounds)
 
 
 @lru_cache(maxsize=8)
@@ -115,7 +116,7 @@ class AbyssProjectile(BossProjectile):
         self.knockback_distance = self.KNOCKBACK_DISTANCES.get(skill, 0)
         self.warning_ms = warning_ms
         self.active_ms = active_ms
-        self.max_lifetime = warning_ms + active_ms
+        self.max_lifetime = warning_ms + active_ms if active_ms is not None else None
         self.origin_x, self.origin_y = x, y
         self.last_update = self.spawn_time
         self.visual_scale = scale
@@ -139,13 +140,13 @@ class AbyssProjectile(BossProjectile):
 
     def is_active(self, now=None):
         age = (config.game_ticks() if now is None else now) - self.spawn_time
-        return self.alive and self.warning_ms <= age < self.max_lifetime
+        return self.alive and age >= self.warning_ms and not self._expired(age)
 
     def update(self, target_x=None, target_y=None, *, horizontal_bounds=None):
         now = config.game_ticks()
         age = now - self.spawn_time
         self.prev_x, self.prev_y = self.x, self.y
-        if age >= self.max_lifetime:
+        if self._expired(age):
             self.alive = False
             return
         dt = max(0, now - max(self.last_update, self.spawn_time + self.warning_ms)) / 1000
@@ -171,9 +172,13 @@ class AbyssProjectile(BossProjectile):
             rad = math.radians(self.angle)
             self.x += math.sin(rad) * self.speed * 60 * dt
             self.y += math.cos(rad) * self.speed * 60 * dt
-            left, right = horizontal_bounds or (config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT)
-            if (self.y > config.SCREEN_HEIGHT + 100 or self.y < -100
-                    or self.x < left - 100 or self.x > right + 100):
+            if self.max_lifetime is None:
+                outside = self._outside_screen(2 * self.r)
+            else:
+                left, right = horizontal_bounds or (config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT)
+                outside = (self.y > config.SCREEN_HEIGHT + 100 or self.y < -100
+                           or self.x < left - 100 or self.x > right + 100)
+            if outside:
                 self.alive = False
 
     def _update_pearl(self, dt, now):
@@ -213,7 +218,10 @@ class AbyssProjectile(BossProjectile):
                 for angle in range(0, 360, 60)]
 
     def _update_missile(self, dt, target_x, target_y):
-        bottom = config.SCREEN_HEIGHT + self.r
+        padding = self.r
+        if self.max_lifetime is None:
+            padding = 10 * self.r + MISSILE_TRAIL_POINTS * self.speed
+        bottom = config.SCREEN_HEIGHT + padding
         if self.missile_pass == 0 and self.y >= bottom:
             self.missile_pass = 1
         elif self.missile_pass == 1 and self.y <= self.origin_y:
@@ -241,7 +249,7 @@ class AbyssProjectile(BossProjectile):
             rear = self.r * 6
             self.missile_trail.append((round(self.x - math.sin(rad) * rear),
                                        round(self.y - math.cos(rad) * rear)))
-            if len(self.missile_trail) > 23:
+            if len(self.missile_trail) > MISSILE_TRAIL_POINTS:
                 del self.missile_trail[0]
 
     def _active_age(self):
@@ -436,9 +444,11 @@ class AbyssProjectile(BossProjectile):
                 striking = self._rail_lash(self._active_age()) is not None
                 width = self.width if striking else self.width * .64
                 core = (235, 255, 255) if striking else (136, 210, 242)
-                Draw.lines(surf, (35, 85, 150), False, points, max(1, round(width)))
-                Draw.lines(surf, (64, 182, 230), False, points, max(1, round(width * .6)))
-                Draw.lines(surf, core, False, points, max(1, round(width * .19)))
+                ribbon = [(x, y, width * .66) for x, y in points]
+                if not skill_ribbon(surf, 'plasma-whip', ribbon, opacity=255 if striking else 178):
+                    Draw.lines(surf, (35, 85, 150), False, points, max(1, round(width)))
+                    Draw.lines(surf, (64, 182, 230), False, points, max(1, round(width * .6)))
+                    Draw.lines(surf, core, False, points, max(1, round(width * .19)))
                 phase = self._active_age() / 260
                 for offset in (0, .33, .66):
                     position = ((phase + offset) % 1) * (len(points) - 1)
@@ -451,14 +461,19 @@ class AbyssProjectile(BossProjectile):
                 draw_glow(surf, tip, max(4, round(width * .8)), color, 130)
                 Draw.circle(surf, core, tip, max(2, round(width * .23)))
             return
-        if self.skill == 'emp_ring' and active:
+        if self.skill == 'emp_ring':
+            if not active:
+                return
             burst_age = self._active_age() - EMP_BURST_AT_MS
             points = self._emp_link_points()
             if points:
                 width = max(2, round(self.ring_thickness))
-                Draw.lines(surf, (36, 104, 185), False, points, width + 5)
-                Draw.lines(surf, color, False, points, width)
-                Draw.lines(surf, (230, 255, 255), False, points, max(1, width // 3))
+                path = points[::3] + (points[-1:] if (len(points) - 1) % 3 else [])
+                ribbon = [(x, y, (width + 5) / 2) for x, y in path]
+                if not skill_ribbon(surf, 'emp-link', ribbon, vertical=False):
+                    Draw.lines(surf, (36, 104, 185), False, points, width + 5)
+                    Draw.lines(surf, color, False, points, width)
+                    Draw.lines(surf, (230, 255, 255), False, points, max(1, width // 3))
                 Draw.circle(surf, color, points[-1], width + 2)
             iron_ball = image_asset(EMP_ORB_ASSET)
             radius = self._emp_orb_radius()
@@ -469,7 +484,11 @@ class AbyssProjectile(BossProjectile):
                 else:
                     _blit(surf, iron_ball, (x, y), (2.35 * radius, 2.35 * radius))
                 if 0 <= burst_age < 280:
-                    Draw.circle(surf, color, (x, y), round(self.r + burst_age * .07), 2)
+                    radius = self.r + burst_age * .07
+                    diameter = 2 * radius
+                    if not skill_sprite(surf, 'emp-burst-ring', (x, y), (diameter, diameter),
+                                        opacity=round(255 * (1 - burst_age / 280))):
+                        Draw.circle(surf, color, (x, y), round(radius), 2)
             return
         if self.skill == 'pearl_fragment':
             if not active:
@@ -902,6 +921,9 @@ class AncientWhaleBoss(AbyssBoss):
         mouth_y = self.y + self.h * .81
         width, height = config.SCREEN_WIDTH, config.SCREEN_HEIGHT
         strength = min(1, age / 1200)
+        if draw_suction_currents(surf, (self.x, mouth_y), strength):
+            draw_glow(surf, (round(self.x), round(mouth_y)), max(8, round(self.w * .24)), (104, 216, 237), 90)
+            return
         layer = effect_layer(surf, (width, height))
         for i in range(8):
             angle = i * math.tau / 8

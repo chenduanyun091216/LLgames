@@ -148,8 +148,7 @@ class Room:
                     for p in self.players:
                         if now - p.last_input > .4:
                             self.game.set_input(p.slot, 0, 0, False)
-                    if not self.pause_reason():
-                        self.advance()
+                    self.advance()
                 except Exception:
                     self.fail()
             count += 1
@@ -161,7 +160,8 @@ class Room:
             await asyncio.sleep(max(0, next_tick - time.monotonic()))
 
     def advance(self):
-        self.game.step()
+        if not self.pause_reason():
+            self.game.step()
 
     def handle(self, peer, msg):
         kind = msg['type']

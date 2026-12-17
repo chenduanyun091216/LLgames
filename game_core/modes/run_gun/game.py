@@ -1,18 +1,21 @@
 """Side-view harbor evacuation. Positions use feet-center world coordinates."""
 import math
+import sys
 
 import pygame
 
 from ... import config
+from ...combat_stats import CombatStats, attack_credit
 from ...entities import Bullet, Player
+from ...mobile_controls import touch_position
 from .art import draw_scene
 from .controls import (AIM_LOCK, INTERACT, JUMP, KEYPAD_AIM, LOCK, SHOOT, SKILLS, USE,
-                       bindings_for, command_for, control_point, portrait_controls, scene_bounds, sortie_actions)
+                       bindings_for, command_for, scene_projection, sortie_actions, touch_layout, web_stick_area)
 from .encounter import Encounter
 from .feedback import CombatFeedback
-from .menu import overlay_layout, picker_layout
+from .menu import handle_pause_controls, overlay_layout, picker_layout
 from .mission import CORE_DAMAGE, CORE_STAGES, Evacuation
-from .pose import GUN_ART, armed_pose, hand_position, muzzle_position
+from .pose import GUN_ART, aim_at_point, aim_facing, aim_vector, armed_pose, hand_position, muzzle_position
 from .radiation import RadiationSkills
 from .skills import (CAST_POSE_MS, WATER_JUMP_MULTIPLIER, WATER_MOVE_MULTIPLIER, advance_effects,
                      cast_skill, damage_area, shatter_ice)
@@ -26,14 +29,22 @@ class RunGun:
     WIDTH, HEIGHT = 960, 540
     SHOT_RANGE = {'pistol': WIDTH * 2, 'rifle': 1620, 'shotgun': 610, 'sniper': 2400}
     SHOT_SPEED_SCALE = 1.6
+    SHOT_BUFFER_TICKS = 5
     MISSILE_COLOR = (113, 197, 255)
     MISSILE_SPEED = 11.2
     SUBMISSILE_SPREAD = (-48, 0, 48)
     STAGES = STAGE_SPECS
 
-    def __init__(self, stage=0, *, practice=False, player=None, touch=False, controls=None, auto_fire=None):
-        self.player = Player()
-        self.slot = 1
+    def __init__(self, stage=0, *, practice=False, player=None, touch=False, controls=None, auto_fire=None,
+                 web_controls=None, slot=1, combat_stats=None, combat_id=None):
+        # The side-view painter owns the player's pose and weapon sprites.
+        self.player = Player(load_sprite=False)
+        self.slot = slot
+        self.combat_stats = CombatStats() if combat_stats is None else combat_stats
+        if combat_id is None:
+            self.combat_stats.join(self.player, slot)
+        else:
+            self.player.combat_id = combat_id
         if player is not None:
             self.player.current_weapon = player.current_weapon
             self.player.character = player.character
@@ -61,7 +72,10 @@ class RunGun:
         self.combat_feedback = CombatFeedback()
         self.radiation = RadiationSkills(self)
         self.manual_aim=None
+        self.aim_pitch = None
         self.touch_aim={}
+        self.web_controls = sys.platform == 'emscripten' if web_controls is None else web_controls
+        self.mouse_target = self.mouse_tap = None
         self.x, self.y = 85., 400.
         self.vx = self.vy = self.camera = self.accumulator = 0.
         self.tick = self.safe_until = 0
@@ -71,21 +85,34 @@ class RunGun:
         self.coyote = self.jump_buffer = 0
         self.floor_at = {}
         self.keys = set()
+        self.horizontal_key_order = {}
         self.touches = {}
+        self.pending_presses = {}
+        self.pending_shot_aim = None
+        self.buffered_shot = None
         self.move_pointer = None
+        self.move_origin = None
+        self.thumb_axis = (0., 0.)
         self.thumb_direction = (0, 0)
+        self.room_stride = 1.
         self.controls = controls if controls is not None else {}
         self.bindings = bindings_for(self.controls)
+        self.web_shortcuts = {action: key for action, key in (
+            ('jump', pygame.K_SPACE), ('skill1', pygame.K_r), ('skill2', pygame.K_v)
+        ) if (self.web_controls or action == 'jump') and key not in self.bindings.values()}
         self.held_keys = {
             'left': (self.bindings['left'], pygame.K_LEFT), 'right': (self.bindings['right'], pygame.K_RIGHT),
             'up': (self.bindings['up'], pygame.K_UP), 'down': (self.bindings['down'], pygame.K_DOWN),
             'shoot': (self.bindings['shoot'],), 'jump': (self.bindings['jump'],),
             'use': (INTERACT,), 'lock': AIM_LOCK,
         }
+        if 'jump' in self.web_shortcuts:
+            self.held_keys['jump'] += (self.web_shortcuts['jump'],)
         self.bullets = []
         self.support_ammo = 0
         self.crabs = [[x, 2] for x in CRABS[stage]]
         self.state = 'playing'
+        self.pause_controls_open = False
         self.checkpoint = (85., 400.)
         self.touch = touch
         self.auto_fire = True if auto_fire is None else auto_fire
@@ -108,41 +135,73 @@ class RunGun:
 
     def reset_input(self):
         self.keys.clear()
+        self.horizontal_key_order.clear()
         self.touches.clear()
+        self.consume_presses()
+        self.buffered_shot = None
         self.move_pointer = None
+        self.move_origin = None
+        self.thumb_axis = (0., 0.)
         self.thumb_direction = (0, 0)
+        self.room_stride = 1.
         self.jump_buffer = 0
         self.manual_aim=None
+        self.aim_pitch = None
         self.touch_aim.clear()
+        self.mouse_target = None
 
-    def buttons(self, portrait=False):
-        bounds = scene_bounds(config.SCR)
-        gutter = int(min(140, bounds.left * 960 / bounds.w))
-        landscape = {
-            'move': pygame.Rect(12 - gutter, 379, 150, 150),
-            'skill1': pygame.Rect(308, 469, 84, 58), 'skill2': pygame.Rect(401, 469, 84, 58),
-            'weapon': pygame.Rect(500, 476, 75, 49), 'hero': pygame.Rect(585, 476, 75, 49),
-            'use': pygame.Rect(824 + gutter, 401, 112, 55), 'jump': pygame.Rect(709 + gutter, 468, 102, 60),
-            'shoot': pygame.Rect(824 + gutter, 466, 112, 62), 'pause': pygame.Rect(253, 14, 46, 36),
-            'auto_fire': pygame.Rect(687 + gutter, 403, 122, 49),
-        }
-        buttons = landscape
-        if portrait:
-            space = (config.SCR.get_height() - bounds.bottom) * 540 / bounds.h
-            gap = max(8, min(172, round((space - 280) * .4)))
-            row = min(120, int((space - gap - 8) / 3))
-            top, h = 540 + gap, row - 8
-            buttons = {
-                'move': pygame.Rect(18, top, row + h, row + h),
-                'jump': pygame.Rect(578, top + row, 158, h), 'shoot': pygame.Rect(755, top + row, 185, h),
-                'use': pygame.Rect(755, top, 185, h), 'auto_fire': pygame.Rect(578, top, 158, h),
-                'skill1': pygame.Rect(18, top + 2 * row, 153, h), 'skill2': pygame.Rect(185, top + 2 * row, 153, h),
-                'weapon': pygame.Rect(621, top + 2 * row, 151, h), 'hero': pygame.Rect(787, top + 2 * row, 153, h),
-                'pause': pygame.Rect(785, -219, 139, 64),
-            }
+    def consume_presses(self):
+        self.pending_presses.clear()
+        self.pending_shot_aim = self.mouse_tap = None
+
+    def web_shortcut(self, action):
+        return self.web_shortcuts.get(action)
+
+    def key_command(self, key):
+        for action, shortcut in self.web_shortcuts.items():
+            if key == shortcut:
+                return action, None
+        return command_for(self.bindings, key)
+
+    def record_key_press(self, key):
+        direction = int(key in self.held_keys['right']) - int(key in self.held_keys['left'])
+        if direction:
+            self.horizontal_key_order.pop(key, None)
+            self.horizontal_key_order[key] = direction
+        for action in ('shoot', 'use'):
+            if key in self.held_keys[action]:
+                self.pending_presses['key', action] = action
+
+    def play_pointer_down(self, pointer, pos):
+        if self.touch:
+            action = self.touch_down(pointer, pos)
+            if action is not None or self.move_pointer == pointer:
+                return action
+        if pointer == 'mouse' and config.SCR.get_rect().collidepoint(pos):
+            # Keep a quick down/up until the next simulation step or outgoing room input.
+            self.mouse_target = self.mouse_tap = pos
+        return None
+
+    def mouse_motion(self, pos):
+        if self.move_pointer == 'mouse':
+            self.touch_motion('mouse', pos)
+        elif self.mouse_target is not None:
+            self.mouse_target = pos
+            if self.mouse_tap is not None:
+                self.mouse_tap = pos
+
+    def mouse_up(self):
+        self.mouse_target = None
+        self.touch_up('mouse')
+
+    def wheel_command(self, event):
+        if event.y and len(self.player.owned_weapons) > 1 and self.mission.sortie.episode is None:
+            return 'weapon_prev' if event.y > 0 else 'weapon_next'
+        return None
+
+    def buttons(self):
+        buttons = touch_layout(config.SCR, web=self.web_controls)
         if self.mission.sortie.episode is not None:
-            if not portrait:
-                buttons['pause'] = pygame.Rect(884, 10, 58, 40)
             actions = sortie_actions(self.mission.sortie.episode)
             return {key: rect for key, rect in buttons.items()
                     if key in ('move', 'pause') or key in actions}
@@ -154,42 +213,69 @@ class RunGun:
             del buttons['weapon']
         return buttons
 
-    def touch_down(self, pointer, pos, bounds, origin):
-        portrait = portrait_controls(config.SCR.get_height(), bounds.h)
-        point = control_point(pos, bounds)
-        for name, rect in self.buttons(portrait).items():
-            if rect.collidepoint(point):
-                if name == 'move':
-                    if self.move_pointer is None:
-                        self.move_pointer = pointer
-                        self.steer_thumb(point, rect)
+    def touch_down(self, pointer, pos):
+        buttons = self.buttons()
+        for name, rect in buttons.items():
+            if name != 'move' and rect.collidepoint(pos):
+                if name == 'shoot' and self.touch_aim:
                     return None
                 self.touches[pointer] = name
-                if name == 'shoot' and origin is not None:
-                    self.touch_aim[pointer] = origin
+                if pointer != 'mouse' and name in ('shoot', 'use'):
+                    self.pending_presses[pointer] = name
+                if name == 'shoot' and pointer != 'mouse':
+                    self.touch_aim[pointer] = pos
                 return name
+        move = buttons['move']
+        if self.web_controls:
+            area = web_stick_area(config.SCR, move)
+            if self.move_pointer is None and area.collidepoint(pos):
+                self.move_pointer, self.move_origin = pointer, pos
+        elif self.move_pointer is None and move.inflate(move.w // 2, move.h // 2).collidepoint(pos):
+            self.move_pointer, self.move_origin = pointer, pos
         return None
 
-    def steer_thumb(self, point, rect):
-        dx, dy = point[0] - rect.centerx, point[1] - rect.centery
-        self.thumb_direction = self.octant(dx, dy) if math.hypot(dx, dy) > rect.w * .14 else (0, 0)
-
-    def touch_motion(self, pointer, pos, bounds):
+    def touch_motion(self, pointer, pos):
         if self.move_pointer == pointer:
-            portrait = portrait_controls(config.SCR.get_height(), bounds.h)
-            self.steer_thumb(control_point(pos, bounds), self.buttons(portrait)['move'])
+            x, y = self.move_origin
+            dx, dy = pos[0] - x, pos[1] - y
+            distance = math.hypot(dx, dy)
+            self.thumb_direction = self.octant(dx, dy) if distance > 6 else (0, 0)
+            travel = max(34, distance)
+            self.thumb_axis = (dx / travel, dy / travel) if distance > 6 else (0., 0.)
+        elif pointer in self.touch_aim:
+            x, y = self.touch_aim[pointer]
+            dx, dy = pos[0] - x, pos[1] - y
+            self.manual_aim = aim_vector(dx, dy) if math.hypot(dx, dy) > 8 else None
+        elif (self.mission.sortie.episode is None and not self.touch_aim
+              and self.touches.get(pointer) in ('jump', *SKILLS)
+              and self.buttons()['shoot'].collidepoint(pos)):
+            self.touches[pointer] = 'shoot'
+            self.touch_aim[pointer] = pos
+            self.pending_presses[pointer] = 'shoot'
 
     def touch_up(self, pointer):
         if self.move_pointer == pointer:
             self.move_pointer = None
+            self.move_origin = None
+            self.thumb_axis = (0., 0.)
             self.thumb_direction = (0, 0)
         if self.touch_aim.pop(pointer, None) is not None:
+            if pointer in self.pending_presses:
+                self.pending_shot_aim = self.manual_aim
             self.manual_aim = None
         self.touches.pop(pointer, None)
 
+    def release_inactive_touches(self, touch_active):
+        for pointer in (*self.touches, self.move_pointer):
+            if pointer not in (None, 'mouse') and not touch_active(pointer):
+                self.pending_presses.pop(pointer, None)
+                self.touch_up(pointer)
+
     def start_stage(self, stage, *, practice=False, carry_loadout=False):
         self.__init__(stage, practice=practice, player=self.player if carry_loadout else None, touch=self.touch,
-                      controls=self.controls, auto_fire=self.auto_fire)
+                      controls=self.controls, auto_fire=self.auto_fire, web_controls=self.web_controls,
+                      slot=self.slot, combat_stats=self.combat_stats if carry_loadout else None,
+                      combat_id=self.player.combat_id if carry_loadout else None)
 
     def practice_midsection(self):
         self.start_stage(self.selection, practice=True)
@@ -199,10 +285,18 @@ class RunGun:
         self.camera = self.x - 345
         self.mission.sortie.board((self,), self)
 
+    def sync_combat_feedback(self, events, *, audible):
+        camera, width = self.camera, self.WIDTH
+        if self.web_controls:
+            projection = scene_projection(config.SCR, self)
+            camera, width = projection.camera, projection.width
+        self.combat_feedback.sync(events, self.encounter.clock, camera, width, audible=audible, touch=self.touch)
+
     def frame(self, events, elapsed, suspended, font, target=None, *, menu_game=None, touch_active=None):
         canvas = config.SCR
-        bounds = scene_bounds(canvas)
         paused = self.state == 'paused'
+        if not paused:
+            self.pause_controls_open = False
         if paused and menu_game is not None:
             leave = menu_game._choice_rects()[1]
             if menu_game.handle_exit_holds(events, (leave, (pygame.K_n,)), touch_active=touch_active,
@@ -225,7 +319,7 @@ class RunGun:
                         self.state = 'playing' if self.state == 'paused' else 'paused'
                         self.reset_input()
                     continue
-                action, key = command_for(self.bindings, event.key)
+                action, key = self.key_command(event.key)
                 fresh = not getattr(event, 'repeat', False) and event.key not in self.keys
                 if self.state == 'select':
                     if event.key == pygame.K_p and fresh:
@@ -247,9 +341,9 @@ class RunGun:
                             columns = picker_layout().columns
                             row, column = divmod(self.selection, columns)
                             dy, dx = directions[event.key]
-                            target = (row + dy) * columns + column + dx
-                            if 0 <= column + dx < columns and 0 <= target < len(self.STAGES):
-                                self.selection = target
+                            selection = (row + dy) * columns + column + dx
+                            if 0 <= column + dx < columns and 0 <= selection < len(self.STAGES):
+                                self.selection = selection
                     continue
                 if fresh and (action == 'pause' or event.key in (pygame.K_RETURN, pygame.K_KP_ENTER)):
                     if self.state in ('lost', 'won'):
@@ -258,6 +352,7 @@ class RunGun:
                     self.state = 'playing' if self.state == 'paused' else 'paused'
                     self.reset_input()
                 elif self.state == 'playing' and fresh and not suspended:
+                    self.record_key_press(event.key)
                     self.command(action, key)
                 self.keys.add(event.key)
             elif event.type == pygame.KEYUP:
@@ -266,8 +361,7 @@ class RunGun:
                 if event.type == pygame.MOUSEBUTTONDOWN and (event.button != 1 or getattr(event, 'touch', False)):
                     continue
                 if event.type == pygame.FINGERDOWN:
-                    size = pygame.display.get_surface().get_size()
-                    pos = config.window_to_game((event.x * size[0], event.y * size[1]))
+                    pos = touch_position(event)
                     pointer = event.finger_id
                     self.touch = True
                 else:
@@ -303,42 +397,46 @@ class RunGun:
                     resume, leave = menu_game._choice_rects()
                     if resume.collidepoint(pos):
                         self.state = 'playing'
-                    elif not leave.collidepoint(pos):
+                    elif not leave.collidepoint(pos) and not handle_pause_controls(menu_game, self, pos):
                         menu_game._handle_pause_settings(pos, visual_only=True)
                     continue
-                if not self.touch:
+                if suspended:
                     continue
-                action = self.touch_down(pointer, pos, bounds, (event.x, event.y) if event.type == pygame.FINGERDOWN else None)
+                action = self.play_pointer_down(pointer, pos)
                 if action:
                     self.command(action)
                     if action == 'pause':
                         self.state = 'paused'
                         self.reset_input()
             elif event.type == pygame.FINGERMOTION:
-                if event.finger_id in self.touch_aim:
-                    self.drag_aim(event)
-                elif event.finger_id == self.move_pointer:
-                    w, h = pygame.display.get_surface().get_size()
-                    self.touch_motion(event.finger_id, config.window_to_game((event.x*w, event.y*h)), bounds)
-            elif event.type == pygame.MOUSEMOTION and self.move_pointer == 'mouse' and not getattr(event, 'touch', False):
-                self.touch_motion('mouse', config.window_to_game(event.pos), bounds)
+                if event.finger_id == self.move_pointer or event.finger_id in self.touches:
+                    self.touch_motion(event.finger_id, touch_position(event))
+            elif event.type == pygame.MOUSEMOTION and not getattr(event, 'touch', False):
+                self.mouse_motion(config.window_to_game(event.pos))
             elif event.type == pygame.FINGERUP:
                 self.touch_up(event.finger_id)
-            elif event.type == pygame.MOUSEBUTTONUP:
-                self.touch_up('mouse')
+            elif event.type == pygame.MOUSEBUTTONUP and event.button == 1 and not getattr(event, 'touch', False):
+                self.mouse_up()
+            elif event.type == pygame.MOUSEWHEEL and self.state == 'playing' and not suspended:
+                self.command(self.wheel_command(event))
+            elif event.type == pygame.WINDOWLEAVE:
+                self.mouse_up()
+                self.mouse_tap = None
         if paused and self.state != 'paused' and menu_game is not None:
             menu_game.check_exit_hold(interrupted=True)
         if suspended:
             self.reset_input()
+        elif touch_active is not None:
+            self.release_inactive_touches(touch_active)
         if self.state == 'playing' and not suspended:
             self.accumulator += min(elapsed, 4/60)
             while self.accumulator + 1e-10 >= 1/60 and self.state == 'playing':
                 self.accumulator -= 1/60
                 self.step()
+                self.consume_presses()
         else:
             self.accumulator = 0
-        self.combat_feedback.sync(self.encounter.events, self.encounter.clock, self.camera, self.WIDTH,
-                                  audible=not suspended and self.state != 'paused', touch=self.touch)
+        self.sync_combat_feedback(self.encounter.events, audible=not suspended and self.state != 'paused')
         self.combat_feedback.sortie_audio(self.mission.sortie.episode, not suspended and self.state == 'playing')
         if self.state != 'select':
             actor_scale = 1 if menu_game is None else menu_game.actor_scale_percent / 100
@@ -351,23 +449,44 @@ class RunGun:
         self.reset_input()
 
     def pressed(self, action):
+        if action == 'shoot' and (self.mouse_target is not None or self.mouse_tap is not None):
+            return True
         if self.move_pointer is not None:
             dx, dy = self.thumb_direction
             if ((action == 'left' and dx < 0) or (action == 'right' and dx > 0) or
                     (action == 'up' and dy < 0) or (action == 'down' and dy > 0)):
                 return True
-        return action in self.touches.values() or not self.keys.isdisjoint(self.held_keys[action])
+        return (action in self.touches.values() or action in self.pending_presses.values()
+                or not self.keys.isdisjoint(self.held_keys[action]))
 
     def movement(self):
-        return (int(self.pressed('right')) - int(self.pressed('left')),
-                int(self.pressed('down')) - int(self.pressed('up')))
+        left, right = self.pressed('left'), self.pressed('right')
+        dx = int(right) - int(left)
+        if left and right:
+            # A new direction takes over even if the other key is still coming up.
+            dx = next((direction for key, direction in reversed(self.horizontal_key_order.items())
+                       if key in self.keys), 0)
+        return dx, int(self.pressed('down')) - int(self.pressed('up'))
+
+    def walking_axis(self, dx):
+        if not dx:
+            return 0
+        if (self.move_pointer is not None and self.keys.isdisjoint(self.held_keys['left'])
+                and self.keys.isdisjoint(self.held_keys['right'])):
+            # A small nudge walks up to a ledge. A deliberate drag reaches a full run.
+            return dx * min(1, max(.26, round(abs(self.thumb_axis[0]) * 1.5, 3)))
+        return dx * self.room_stride
 
     def shooting(self):
         return self.auto_fire or self.pressed('shoot')
 
     def room_input(self):
         dx, dy = self.movement()
-        shoot = self.pressed('shoot') if self.mission.sortie.episode is not None else self.shooting()
+        if self.mission.sortie.episode is None:
+            dx = self.walking_axis(dx)
+            shoot = self.shooting()
+        else:
+            shoot = self.pressed('shoot')
         held = (SHOOT * shoot + LOCK * self.pressed('lock') + USE * self.pressed('use') +
                 JUMP * self.pressed('jump'))
         return dx, dy, held, self.aim_override()
@@ -384,16 +503,28 @@ class RunGun:
         a=round(math.atan2(y,x)/(math.pi/4))*(math.pi/4)
         return (round(math.cos(a)),round(math.sin(a)))
 
-    def drag_aim(self, event):
-        # SDL normalizes finger coordinates against the entire window, including the control area.
-        ox, oy = self.touch_aim[event.finger_id]
-        width, height = pygame.display.get_window_size()
-        dx, dy = (event.x - ox) * width, (event.y - oy) * height
-        self.manual_aim = self.octant(dx, dy) if math.hypot(dx, dy) > 8 * config.VIEW_SCALE else None
-
     def aim_override(self):
+        if self.pending_shot_aim is not None and self.bindings['shoot'] not in self.keys:
+            return self.pending_shot_aim
         if self.manual_aim:
             return self.manual_aim
+        target = self.mouse_target or self.mouse_tap
+        if target is not None:
+            projection = scene_projection(config.SCR, self)
+            tx, ty = projection.scene_point(target)
+            episode = self.mission.sortie.episode
+            if episode is None:
+                tx += projection.camera
+                gun = GUN_ART[self.player.current_weapon]
+                for facing in (self.facing, -self.facing):
+                    aim = aim_at_point(self.gun_hand(facing), gun, facing, (tx, ty))
+                    if aim and aim_facing(aim, self.facing) == facing:
+                        return aim
+                # Within the character's silhouette neither shoulder has a clear line.
+                return (0, -1 if ty < self.gun_hand(self.facing)[1] else 1)
+            origin = getattr(episode, 'gun_origin', None)
+            if origin and math.dist(origin, (tx, ty)) > 6:
+                return aim_vector(tx - origin[0], ty - origin[1])
         left, right, up, down = KEYPAD_AIM
         pad = (int(right in self.keys) - int(left in self.keys), int(down in self.keys) - int(up in self.keys))
         return pad if any(pad) else None
@@ -402,10 +533,33 @@ class RunGun:
         override = self.aim_override()
         if override is not None:
             return override
+        if self.aim_pitch is not None and self.pressed('lock'):
+            return aim_vector(self.facing * math.cos(self.aim_pitch), math.sin(self.aim_pitch))
         x, y = self.movement()
         if y > 0 and not x and self.grounded:
             return self.facing, 0
         return x or (0 if y else self.facing), y
+
+    def gun_hand(self, facing):
+        pose = armed_pose(self.tick, getattr(self, 'crouching', False), abs(self.vx) > 5, self.grounded,
+                          climb_y=self.y if self.climbing else None)
+        return hand_position(self.x, self.y - (pose == 'run'), self.player.character, pose, facing)
+
+    def _shot_aim(self, aim, now, *, casting, laser_mode):
+        if casting or laser_mode or (self.buffered_shot is not None and self.tick > self.buffered_shot[0]):
+            self.buffered_shot = None
+        manual = self.pressed('shoot')
+        if casting or not (manual or self.auto_fire or self.buffered_shot is not None):
+            return None
+        if laser_mode or self.player.can_shoot(now):
+            # A held trigger tracks live aim. A released tap keeps its original aim.
+            if self.buffered_shot is not None and not manual:
+                aim = self.buffered_shot[1]
+            self.buffered_shot = None
+            return aim
+        if self.mouse_tap is not None or 'shoot' in self.pending_presses.values():
+            self.buffered_shot = (self.tick + self.SHOT_BUFFER_TICKS, aim)
+        return None
 
     def step(self, *, cooperative=False):
         self.total_ticks += 1
@@ -435,13 +589,17 @@ class RunGun:
             self.x += movers[i].x - previous_movers[i].x
             self.y += movers[i].y - previous_movers[i].y
         dx, dy = self.movement()
-        down, up = dy > 0, dy < 0
+        locked = self.pressed('lock')
+        down, up = dy > 0 and not locked, dy < 0 and not locked
         duck = down and not dx
         if dx:
             self.facing = dx
         speed = 245 * WATER_MOVE_MULTIPLIER if boosted else 245
-        target = dx * (0 if self.pressed('lock') else speed)
-        self.vx += max(-30, min(30, target-self.vx))
+        target = self.walking_axis(dx) * (0 if locked else speed)
+        # Brake and reverse more firmly than starting, with less grip in the air.
+        acceleration, braking = (64, 96) if self.grounded else (52, 68)
+        change = braking if self.vx and target * self.vx <= 0 else acceleration
+        self.vx += max(-change, min(change, target - self.vx))
         old_x=self.x
         self.x = max(14, min(self.length-14, self.x+self.vx/60))
         height = 26 if duck and self.grounded else 54
@@ -457,7 +615,7 @@ class RunGun:
         if sortie.finished_at is None and self.x > sortie.station.x + 36:
             self.x, self.vx = sortie.station.x + 36, min(0., self.vx)
         if self.grounded:
-            self.coyote = 6
+            self.coyote = 8
         started_jump = self.jump_buffer and (self.grounded or self.coyote or self.climbing)
         if started_jump:
             if down and self.support is not None and self.terrain.floor_y(self.x) > self.y + 12 and not any(
@@ -471,12 +629,12 @@ class RunGun:
             self.grounded = False
         old_y = self.y
         if not self.pressed('jump'):
-            self.vy = max(-310 * jump_multiplier, self.vy)
+            self.vy = max(-375 * jump_multiplier, self.vy)
         self.vy += 1550/60
         self.y += self.vy/60
         stay_on_ladder = self.climbing and (not dx or self.pressed('lock'))
         self.climbing = False
-        if not started_jump and self.vy >= 0 and (dy or stay_on_ladder):
+        if not started_jump and self.vy >= 0 and ((dy and not locked) or stay_on_ladder):
             ladders = [(y - h, y) for kind, x, y, w, h in self.props if kind == 'ladder'
                        and x - 12 <= self.x <= x + w + 12 and y - h - 4 <= old_y <= y + 7]
             if ladders:
@@ -524,23 +682,29 @@ class RunGun:
                 self.y,self.vy=height,0
                 self.grounded=self.on_ramp=True
                 break
-        self.jump_buffer = max(0, self.jump_buffer-1)
+        # A landing on the final buffered tick still makes the jump available next tick.
+        if not (self.grounded or self.climbing):
+            self.jump_buffer = max(0, self.jump_buffer - 1)
         self.coyote = max(0, self.coyote-1)
         self.crouching = duck and self.grounded
-        self.aim = aim_x, aim_y = self.aim_direction()
-        if aim_x:
-            self.facing = aim_x
+        if locked:
+            if self.aim_pitch is None:
+                ax, ay = getattr(self, 'aim', (self.facing, 0))
+                self.aim_pitch = math.atan2(ay, abs(ax))
+            self.aim_pitch = max(-math.pi / 2, min(math.pi / 2, self.aim_pitch + dy * math.radians(2)))
+        else:
+            self.aim_pitch = None
+        aim = self.aim_direction()
         cast = self.player.animation_skill_at
         casting = cast is not None and now - cast < CAST_POSE_MS
         laser_mode = now < self.radiation.laser_until
+        shot_aim = self._shot_aim(aim, now, casting=casting, laser_mode=laser_mode)
+        self.aim = aim_x, aim_y = shot_aim or aim
+        self.facing = aim_facing(self.aim, self.facing)
         laser_muzzle = None
-        if self.shooting() and not casting and (laser_mode or self.player.can_shoot(now)):
-            pose = armed_pose(self.tick, self.crouching, abs(self.vx) > 5, self.grounded,
-                              climb_y=self.y if self.climbing else None)
-            feet = self.y - (1 if pose == 'run' else 0)
-            hand = hand_position(self.x, feet, self.player.character, pose, self.facing)
+        if shot_aim is not None:
             gun = GUN_ART[self.player.current_weapon]
-            muzzle = muzzle_position(hand, gun, self.aim, self.facing)
+            muzzle = muzzle_position(self.gun_hand(self.facing), gun, self.aim, self.facing)
             if laser_mode:
                 laser_muzzle = muzzle
             else:
@@ -597,10 +761,9 @@ class RunGun:
         self.encounter.effect('player_hit', point, (255, 100, 55))
         self.safe_until = self.tick + 72
         if fallen:
-            self.x, self.y = self.checkpoint
-            self.vx = self.vy = 0
-            self.ignore_platform = None
+            self._return_to_checkpoint()
         if self.hp <= 0:
+            self.combat_stats.record_death(self.player)
             if cooperative:
                 self.state = 'down'
                 self.clear_attacks()
@@ -625,6 +788,7 @@ class RunGun:
         self.total_ticks, self.score, self.cargo_secured = total, score, secured
 
     def clear_attacks(self):
+        self.buffered_shot = None
         self.bullets.clear()
         self.effects.clear()
         self.tactical_rounds.clear()
@@ -632,14 +796,18 @@ class RunGun:
         self.player.fire_shield_until = self.player.fire_shield_hits = 0
         self.radiation.clear()
 
-    def restore_checkpoint(self):
+    def _return_to_checkpoint(self):
         self.x, self.y = self.checkpoint
-        self.hp, self.state = 3, 'playing'
-        self.vx = self.vy = 0
-        self.safe_until = self.tick + 72
+        self.vx = self.vy = 0.
+        self.coyote = self.jump_buffer = 0
+        self.buffered_shot = None
         self.support = self.ignore_platform = None
-        self.on_ramp = False
-        self.climbing = False
+        self.grounded = self.on_ramp = self.climbing = False
+
+    def restore_checkpoint(self):
+        self._return_to_checkpoint()
+        self.hp, self.state = 3, 'playing'
+        self.safe_until = self.tick + 72
         self.clear_attacks()
 
     def advance_bullets(self, now):
@@ -679,7 +847,8 @@ class RunGun:
             self.bullets.append(child)
 
     def visible_effects(self):
-        yield from self.effects
+        for effect in self.effects:
+            yield effect[:6] if len(effect) > 6 else effect
         for shot in self.tactical_rounds:
             if not shot.spent:
                 yield shot.visual()
@@ -720,34 +889,31 @@ class RunGun:
         contacts = ((segment[0], kind, target, box) for kind, target, box in self.bullet_targets(end[0])
                     if id(target) not in bullet.hit_targets and
                     (segment := box.inflate(diameter, diameter).clipline(start, end)))
+        credit = getattr(bullet, 'combat_credit', None) or attack_credit(self.player, bullet.character)
         for point, kind, target, box in sorted(contacts, key=lambda contact: math.dist(start, contact[0])):
             if kind in ('unit', 'crab') and getattr(bullet, 'shatters_ice', False):
-                shatter_ice(self, kind, target, point)
+                shatter_ice(self, kind, target, point, credit=credit)
             rifle_target_hp = target['hp'] if kind == 'unit' and bullet.weapon_name == 'rifle' else None
-            self.apply_shot_hit(kind, target, box, point, bullet.damage, bullet.color, bullet.character)
+            self.apply_shot_hit(kind, target, box, point, bullet.damage, bullet.color, bullet.character, credit=credit)
             if rifle_target_hp is not None and target['hp'] < rifle_target_hp:
                 tactical.suppress(self.encounter, target, point)
-            if (bullet.weapon_name == 'sniper' and not bullet.hit_targets and
-                    not (getattr(bullet, 'sniper_missile', False) or getattr(bullet, 'sniper_submissile', False)) and
-                    (kind == 'crab' or kind == 'unit' and target['kind'] != 'boss')):
-                bullet.hit_targets.add(id(target))
-                continue
             return point
         if ground is not None:
             self.encounter.effect('cover', ground, (204, 156, 116))
         return ground
 
-    def apply_shot_hit(self, kind, target, box, point, damage, color, element):
+    def apply_shot_hit(self, kind, target, box, point, damage, color, element, *, credit=None):
         x, y = point
         point = (max(box.left, min(box.right - 1, x)), max(box.top, min(box.bottom - 1, y)))
+        credit = credit or attack_credit(self.player, element)
         if kind == 'charge':
             tactical.trigger_charge(self, target)
         elif kind == 'unit':
-            self.encounter.damage(target, damage, point, color, element)
+            self.encounter.damage(target, damage, point, color, element, credit=credit)
         elif kind == 'crab':
-            self.damage_crab(target, damage, point, color, element)
+            self.damage_crab(target, damage, point, color, element, credit=credit)
         elif kind == 'canister':
-            self.encounter.damage_canister(target, damage)
+            self.encounter.damage_canister(target, damage, credit=credit)
         elif kind == 'ordnance':
             self.encounter.disarm(target, point)
         elif kind == 'relay':
@@ -761,10 +927,12 @@ class RunGun:
         else:
             self.encounter.effect('cover', point, (204, 156, 116))
 
-    def damage_crab(self, crab, amount, point, color, element=None):
+    def damage_crab(self, crab, amount, point, color, element=None, *, credit=None):
         if crab[1] <= 0:
             return
+        before = crab[1]
         crab[1] = max(0, crab[1] - amount)
+        self.combat_stats.record(credit, before - crab[1], defeated=not crab[1])
         self.encounter.effect('hit', point, color, element=element)
         if not crab[1]:
             self.encounter.effect('kill', self.crab_rect(crab[0]).center,
@@ -791,10 +959,11 @@ class RunGun:
             if key is None:
                 offset = -1 if action == 'weapon_prev' else 1
                 key = weapons[(weapons.index(self.player.current_weapon) + offset) % len(weapons)]
-            if key in weapons:
+            if key in weapons and key != self.player.current_weapon:
                 self.player.current_weapon = key
+                self.buffered_shot = None
         elif action == 'jump':
-            self.jump_buffer = 6
+            self.jump_buffer = 8
         elif action == 'auto_fire':
             self.auto_fire = not self.auto_fire
         elif action in SKILLS:

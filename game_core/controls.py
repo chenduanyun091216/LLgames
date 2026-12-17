@@ -31,6 +31,16 @@ DESKTOP_BATTLE_KEYS = {'shop': pygame.K_b, 'pause': pygame.K_h, 'auto_fire': pyg
 DESKTOP_RADIATION_SHORTCUTS = {pygame.K_u: 'p1_laser', pygame.K_i: 'p1_dart'}
 
 
+def weapon_cycle_target(current, available, direction):
+    index = _WEAPON_KEYS_ORDERED.index(current)
+    count = len(_WEAPON_KEYS_ORDERED)
+    for offset in range(1, count):
+        key = _WEAPON_KEYS_ORDERED[(index + direction * offset) % count]
+        if key in available:
+            return key
+    return None
+
+
 def key_name(key):
     if key in KEY_LABELS:
         return KEY_LABELS[key]

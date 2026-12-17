@@ -41,7 +41,7 @@ class RenderTests(unittest.TestCase):
                     preload.advance(7, reduced, browser_ready=False, busy_band_interval=8)
                 self.assertEqual([Path(c.args[0]).name for c in decode.call_args_list], ['0.jpg', '64.jpg', '128.jpg'])
                 self.assertEqual(background.scrolling_background_art(7, reduced, 0).get_size(), reduced)
-                # A missing band manifest and the whale's custom assets wait for an idle frame.
+                # Missing band files and unprepared full images wait for an idle frame.
                 with patch('game_core.bosses.whale_scene.background', side_effect=AssertionError('whale decode')):
                     for level in (8, 12):
                         for _ in range(16):
@@ -118,6 +118,42 @@ class RenderTests(unittest.TestCase):
                 self.assertEqual(prepared.get_size(), reference.get_size())
                 for y in range(reference.get_height()):
                     for actual, expected in zip(prepared.get_at((48, y)), reference.get_at((48, y))):
+                        self.assertAlmostEqual(actual, expected, delta=3)
+
+    def test_whale_intro_uses_the_prepared_water_bands_after_render_size_reduction(self):
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from PIL import Image
+        from game_core import asset_loader, background
+        from game_core.bosses import whale_scene
+        from game_core.main import _CampaignPreload
+        from web.build import prepare_image
+
+        pygame.display.set_mode((64, 64))
+        background.clear_background_cache()
+        self.addCleanup(background.clear_background_cache)
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            source = root / 'whale-water.png'
+            image = Image.new('RGB', (96, 155))
+            for y in range(155):
+                image.paste((y, 80, 200), (0, y, 96, y + 1))
+            image.save(source)
+            assets = root / 'images'
+            prepare_image(source, assets / 'backgrounds', root / 'images-hd/backgrounds')
+            size, smaller = (64, 36), (32, 18)
+            preload = _CampaignPreload(None)
+            with patch.object(asset_loader, 'ASSET_DIR', str(assets)), \
+                 patch.object(asset_loader, 'image_variant', return_value=''), \
+                 patch.object(pygame.image, 'load', wraps=pygame.image.load) as decode:
+                preload.advance(12, size, browser_ready=False, busy_band_interval=1)
+                background.set_web_panorama_reduction(size, smaller)
+                preload.advance(12, smaller, browser_ready=False, busy_band_interval=1)
+                water = whale_scene.background('intro', smaller)
+                self.assertEqual([Path(call.args[0]).name for call in decode.call_args_list], ['0.jpg', '64.jpg'])
+                self.assertEqual(water.get_size(), smaller)
+                for point, red in (((0, 0), 51), ((31, 17), 102)):
+                    for actual, expected in zip(water.get_at(point), (red, 80, 200)):
                         self.assertAlmostEqual(actual, expected, delta=3)
 
     def test_scroll_reuses_filtered_rows_across_nearby_frames(self):

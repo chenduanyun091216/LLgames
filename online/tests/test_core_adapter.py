@@ -53,6 +53,25 @@ class CoOpRulesTests(unittest.TestCase):
         self.assertIs(self.p1.owned_weapons, self.p2.owned_weapons)
         self.assertIs(self.p1.owned_characters, self.p2.owned_characters)
 
+    def test_infinite_rage_is_triggered_by_players_with_a_shared_cooldown(self):
+        game = OnlineGame(mode='infinite')
+        game.action(2, 'rage')
+        self.assertEqual([p.rage_until for p in game.all_players], [20000, 20000])
+
+        game.tick = 3598
+        game.step()
+        game.action(1, 'rage')
+        self.assertEqual([p.rage_until for p in game.all_players], [20000, 20000])
+
+        game.step(paused=True)
+        self.assertEqual(game.tick, 3599)
+        game.step()
+        self.assertEqual([p.rage_until for p in game.all_players], [20000, 20000])
+        game.action(1, 'rage')
+        world = game.snapshot()['world']
+        self.assertEqual([p['rage_until'] for p in world['players']], [80000, 80000])
+        self.assertEqual(world['game']['rage_banner_until'], 63000)
+
     def test_weapon_upgrade_is_shared_and_used_by_teammate(self):
         for mode in ('campaign', 'infinite'):
             with self.subTest(mode=mode):
@@ -77,6 +96,68 @@ class CoOpRulesTests(unittest.TestCase):
                     self.assertTrue(game._shoot(config.game_ticks(), teammate))
                 base = config.CAMPAIGN_BULLET_DAMAGE['rifle']
                 self.assertAlmostEqual(game.bullets[-1].damage, base * 1.1)
+
+    def test_four_player_pistol_follows_the_highest_upgrade_and_fires_at_each_level(self):
+        upgrades = ((None, 0, 0), ('rifle', 1, 1), ('shotgun', 1, 1), ('shotgun', 2, 2),
+                    ('sniper', 1, 2), ('sniper', 2, 2), ('sniper', 3, 3), ('rifle', 2, 3))
+        for mode in ('campaign', 'infinite'):
+            game = OnlineGame(mode=mode, player_slots=(1, 2, 3, 4))
+            buyer, _, _, shooter = game.all_players
+            buyer.gold = 1000
+            game.action(1, 'shop_open')
+            for weapon in ('rifle', 'shotgun', 'sniper'):
+                self.assertIsNone(game.action(1, 'weapon', weapon))
+            game.action(1, 'shop_close')
+            for key, bought, inherited in upgrades:
+                with self.subTest(mode=mode, weapon=key, bought=bought):
+                    if key:
+                        game.action(1, 'shop_open')
+                        self.assertEqual(game.action(1, 'upgrade', key), f'已加强至 Lv.{bought}')
+                        gold = game.gold
+                        self.assertIsNone(game.action(4, 'upgrade', 'pistol'))
+                        self.assertEqual(game.gold, gold)
+                        game.action(1, 'shop_close')
+
+                    world = game.snapshot()['world']
+                    self.assertEqual([p['weapon_upgrades']['pistol'] for p in world['players']], [inherited] * 4)
+                    self.assertIsNone(game._weapon_upgrade_cost('pistol'))
+                    previous = shooter.last_shot_time
+                    gap = 334 if inherited else 400
+                    self.assertFalse(shooter.can_shoot(previous + gap - 1))
+                    self.assertTrue(shooter.can_shoot(previous + gap))
+
+                    game.bullets.clear()
+                    game.set_input(4, 0, 0, True)
+                    for _ in range(25):
+                        game.step()
+                        if game.bullets:
+                            break
+                    self.assertGreaterEqual(shooter.last_shot_time - previous, gap)
+                    self.assertLess(shooter.last_shot_time - previous, gap + 17)
+                    self.assertEqual(len(game.bullets), 2 if inherited == 3 else 1)
+                    self.assertEqual(len({bullet.x for bullet in game.bullets}), len(game.bullets))
+                    for bullet in game.bullets:
+                        self.assertIs(bullet.source_player, shooter)
+                        self.assertEqual((bullet.weapon_name, bullet.angle), ('pistol', 0))
+                        self.assertAlmostEqual(bullet.damage, (1, 1, 1.2, .84)[inherited])
+
+    def test_four_player_pistol_counts_downed_teammates_and_updates_when_a_seat_changes(self):
+        game = OnlineGame(mode='infinite', player_slots=(1, 2, 3))
+        game.player.gold = 1000
+        game.action(1, 'shop_open')
+        for level in range(1, 4):
+            self.assertEqual(game.action(1, 'upgrade', 'rifle'), f'已加强至 Lv.{level}')
+        game.action(1, 'shop_close')
+        self.assertNotIn('pistol', game.player.weapon_upgrades)
+        game.add_player(4)
+        guest = game.players_by_slot[4]
+        self.assertEqual(guest.weapon_upgrades['pistol'], 3)
+        guest.alive = False
+        self.assertEqual(game.player.weapon_upgrades['pistol'], 3)
+        game.remove_player(4)
+        self.assertNotIn('pistol', game.player.weapon_upgrades)
+        game.add_player(4)
+        self.assertEqual(game.players_by_slot[4].weapon_upgrades['pistol'], 3)
 
     def test_infinite_departure_releases_radiation_equipment_for_teammate(self):
         for leaving in (1, 2):
@@ -282,6 +363,23 @@ class CoOpRulesTests(unittest.TestCase):
             self.assertEqual((p1.hp,p2.hp), (a-1,b-1))
             self.assertEqual((p1.invincible_until,p2.invincible_until),(2000,2000))
             self.assertEqual(game.lives, 5)
+
+    def test_infinite_revive_protection_blocks_leak_damage_until_it_expires(self):
+        game = OnlineGame(mode='infinite')
+        player = game.all_players[0]
+        with game._for_player(player):
+            game._damage_player(config.game_ticks(), player.max_hp, 'test')
+        game.action(player.slot, 'continue')
+        for _ in range(60):
+            game.step()
+        self.assertTrue(player.alive)
+        deadline = player.revive_protection_until
+        self.assertEqual(deadline, config.game_ticks() + 1000)
+        for now, hp in ((deadline - 1, player.max_hp), (deadline, player.max_hp - 1)):
+            enemy = self.enemy()
+            game.enemies = [enemy]
+            game._resolve_leak(enemy, now)
+            self.assertEqual(player.hp, hp)
 
     def test_leak_does_not_resurrect_or_charge_dead_player(self):
         self.kill(self.p2)
