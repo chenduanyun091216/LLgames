@@ -218,7 +218,7 @@ class CampaignParityTests(unittest.TestCase):
                             for game in (single, online):
                                 random.seed(334)
                                 game._spawn_campaign_enemy()
-                            self.assertEqual(online.enemies[-1].max_hp, single.enemies[-1].max_hp * 1.5)
+                            self.assertEqual(online.enemies[-1].max_hp, single.enemies[-1].max_hp * 1.3)
                             for attr in ('w', 'h', 'speed', 'attack_interval', 'x', 'y'):
                                 self.assertEqual(getattr(single.enemies[-1], attr),
                                                  getattr(online.enemies[-1], attr))
@@ -227,10 +227,10 @@ class CampaignParityTests(unittest.TestCase):
                             if not game.boss:
                                 game._trigger_boss()
                         self.assertIs(type(single.boss), type(online.boss))
-                        expected_hp = config.round_boss_hp(single._campaign_boss_hp(level) * 1.5)
+                        expected_hp = config.round_boss_hp(single._campaign_boss_hp(level) * 1.3)
                         expected_def = {**single.boss.bdef, 'fixed_hp': expected_hp}
                         if single.finale_whale:
-                            expected_def['health_mult'] = 1.5
+                            expected_def['health_mult'] = 1.3
                         self.assertEqual(online.boss.bdef, expected_def)
                         self.assertEqual((online.boss.hp, online.boss.max_hp), (expected_hp,) * 2)
                         for attr in ('speed', 'attack_interval', 'projectile_count', 'w', 'h', 'size_scale'):
@@ -247,7 +247,7 @@ class CampaignParityTests(unittest.TestCase):
     def test_enemy_and_boss_health_scales_with_starting_slots(self):
         self.addCleanup(random.setstate, random.getstate())
         for mode in ('campaign', 'infinite'):
-            for slots, factor in (((1,), 1), ((1, 4), 1.5), ((1, 2, 4), 2), ((1, 2, 3, 4), 2.5)):
+            for slots, factor in (((1,), 1), ((1, 4), 1.3), ((1, 2, 4), 1.6), ((1, 2, 3, 4), 1.9)):
                 with self.subTest(mode=mode, slots=slots):
                     room = OnlineGame('medium', mode=mode, player_slots=slots)
                     solo = Game()
@@ -268,7 +268,8 @@ class CampaignParityTests(unittest.TestCase):
                     expected = solo.enemies[0].max_hp * factor
                     self.assertEqual(enemy.edef['key'], solo.enemies[0].edef['key'])
                     self.assertEqual(enemy.max_hp, expected)
-                    self.assertEqual((room.boss.hp, room.boss.max_hp), (solo.boss.hp * factor,) * 2)
+                    boss_hp = config.round_boss_hp(room._infinite_boss_hp() if mode == 'infinite' else room._campaign_boss_hp(room.current_level))
+                    self.assertEqual((room.boss.hp, room.boss.max_hp), (boss_hp,) * 2)
                     enemy.y = enemy.ENTRY_END_Y
                     enemy.hit_by('pistol', expected - 1)
                     self.assertFalse(enemy.is_killed('pistol'))
@@ -276,7 +277,7 @@ class CampaignParityTests(unittest.TestCase):
                     self.assertTrue(enemy.is_killed('pistol'))
 
     def test_endless_boss_health_rounds_after_party_scaling(self):
-        for chapter, players, expected in ((12, 2, 730), (13, 1, 550), (34, 1, 1100)):
+        for chapter, players, expected in ((12, 2, 640), (13, 1, 550), (34, 1, 1100)):
             with self.subTest(chapter=chapter, players=players):
                 game = OnlineGame('medium', mode='infinite', player_slots=tuple(range(1, players + 1)))
                 game._begin_infinite_run(chapter)

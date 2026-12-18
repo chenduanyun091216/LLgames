@@ -53,7 +53,7 @@ class CampaignAdapterTests(unittest.TestCase):
         boss = game.boss
         boss.hit_by('sniper', boss.max_hp * 2)
         self.assertEqual((boss.hp, boss.skill), (boss.max_hp * .5, 'storm'))
-        cap = config.INFINITE_PROGRESSION['orochi_head_health_cap'] * 1.5
+        cap = config.INFINITE_PROGRESSION['orochi_head_health_cap'] * 1.3
         bubble_hp = cap * boss.STORM_HEAD_HP_RATIO
         self.assertEqual(boss.head_hp, [bubble_hp] * 8)
 

@@ -215,7 +215,7 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((welcome['slot'], welcome['match_id']), (slot, match))
         await self.join(info, error='room_full')
         await self.join(info, token=p2[1]['token'], error='already_connected')
-        self.assertEqual(game.enemy_hp_mult, 2.5)
+        self.assertEqual(game.enemy_hp_mult, 1.9)
         self.assertIs(game.players_by_slot[2], player)
 
         await p2[0].close()
@@ -416,7 +416,7 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ray[4], unit['fire'])
 
     async def test_all_seats_receive_the_party_enemy_and_boss_health(self):
-        for count, enemy_hp, boss_hp in ((2, 4.5, 36), (3, 6, 48), (4, 7.5, 60)):
+        for count, enemy_hp, boss_hp in ((2, 3.9, 31), (3, 4.8, 38), (4, 5.7, 46)):
             with self.subTest(count=count):
                 info = await self.prepare()
                 room = self.host.room
@@ -436,8 +436,8 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
                         objects = {obj['id']: obj['fields'] for obj in world['objects']}
                         enemy = objects[world['collections']['enemies'][0]]
                         boss = objects[world['boss']]
-                        self.assertEqual((enemy['max_hp'], boss['hp'], boss['max_hp']),
-                                         (enemy_hp, boss_hp, boss_hp))
+                        self.assertAlmostEqual(enemy['max_hp'], enemy_hp)
+                        self.assertEqual((boss['hp'], boss['max_hp']), (boss_hp, boss_hp))
                 finally:
                     await self.host.dispose(room)
 

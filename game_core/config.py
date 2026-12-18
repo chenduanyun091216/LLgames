@@ -430,7 +430,7 @@ LEVEL_CONFIGS = [
 
 
 def coop_enemy_hp_multiplier(player_count):
-    return 1 + (player_count - 1) * 0.5
+    return 1 + (player_count - 1) * 0.3
 
 
 def round_boss_hp(amount):
