@@ -107,7 +107,7 @@ class WeaponUpgradeEffectsTests(unittest.TestCase):
 
     def test_sniper_damage_balance(self):
         self.assertEqual(config.CAMPAIGN_BULLET_DAMAGE['sniper'], 3.0)
-        self.assertEqual(config.SNIPER_MISSILE_DAMAGE, (2.0, 2.4, 2.775))
+        self.assertEqual(config.SNIPER_MISSILE_DAMAGE, (3.2, 4.1, 5.0))
 
     def test_sniper_normal_round_stops_at_first_enemy(self):
         for endless in (False, True):
