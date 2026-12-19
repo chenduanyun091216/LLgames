@@ -55,10 +55,10 @@ def fire_support(actor, muzzle, bearing, now):
     if actor.stage == 0:
         weapon, offsets, damage, speed, lifetime = 'shotgun', (-13, 13), 1, 14, 800
     else:
-        # Use the scoped rifle's existing two-target penetration and cover rules.
         weapon, offsets, damage, speed, lifetime = 'sniper', (0,), 2, 21, 1250
     for offset in offsets:
         shot = Bullet(*muzzle, config.WEAPON_DEFS[weapon], weapon, angle=bearing + offset)
+        shot.pierces_one_enemy = actor.stage == 1
         shot.combat_credit = credit
         shot.damage, shot.speed = damage, speed
         shot.color, shot.radius = CREW_SUPPLIES[actor.stage].color, 6

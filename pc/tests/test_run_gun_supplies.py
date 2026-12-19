@@ -2,6 +2,8 @@
 import json
 import unittest
 
+import pygame
+
 from game_core.modes.run_gun.controls import INTERACT, SHOOT, USE
 from game_core.modes.run_gun.game import RunGun
 from game_core.modes.run_gun.room import RunGunRoom
@@ -90,10 +92,11 @@ class CrewRescueTests(unittest.TestCase):
         self.assertEqual(game.player.current_weapon, 'shotgun')
 
     def test_piercing_and_blast_support_hit_additional_targets(self):
-        for stage, positions in ((1, [(270, 362), (336, 362), (395, 362)]),
-                                 (2, [(270, 362), (277, 328)])):
-            with self.subTest(stage=stage):
-                game = RunGun(stage)
+        piercing_lane = [(270, 362), (336, 362), (395, 362)]
+        for stage, positions, cover in ((1, piercing_lane, False), (1, piercing_lane, True),
+                                        (2, [(270, 362), (277, 328)], False)):
+            with self.subTest(stage=stage, cover=cover):
+                game = RunGun(stage, auto_fire=False)
                 game.x, game.y = CREW_SUPPLIES[stage].sites[0]
                 game.keys = {INTERACT}
                 game.step()
@@ -101,6 +104,9 @@ class CrewRescueTests(unittest.TestCase):
                 game.crabs.clear()
                 world = game.encounter
                 world.units.clear()
+                world.cover.clear()
+                if cover:
+                    world.cover.append(pygame.Rect(304, 338, 8, 48))
                 targets = [world.spawn('sentry', x, reinforcement=False) for x, _ in positions]
                 for target, (_, y) in zip(targets, positions):
                     target.update(y=y, frozen_until=1000)
@@ -110,9 +116,11 @@ class CrewRescueTests(unittest.TestCase):
                 game.bullets[:] = [b for b in game.bullets if b.weapon_name != 'pistol']
                 for _ in range(35):
                     game.step()
-                self.assertTrue(all(enemy['hp'] < enemy['max_hp'] for enemy in targets[:2]))
                 if stage == 1:
-                    self.assertEqual(targets[2]['hp'], targets[2]['max_hp'])
+                    self.assertEqual([enemy['max_hp'] - enemy['hp'] for enemy in targets],
+                                     [2, 0 if cover else 2, 0])
+                else:
+                    self.assertTrue(all(enemy['hp'] < enemy['max_hp'] for enemy in targets))
 
     def test_room_grants_per_player_ammo_once_and_serializes_support_shots(self):
         room = RunGunRoom()

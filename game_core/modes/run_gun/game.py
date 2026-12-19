@@ -902,6 +902,9 @@ class RunGun:
                 tactical.suppress(self.encounter, target, point)
             if getattr(bullet, 'rifle_explosive', False):
                 self.rifle_blast(point, bullet.damage, credit)
+            if kind in ('unit', 'crab') and getattr(bullet, 'pierces_one_enemy', False) and not bullet.hit_targets:
+                bullet.hit_targets.add(id(target))
+                continue
             return point
         if ground is not None:
             if getattr(bullet, 'rifle_explosive', False):

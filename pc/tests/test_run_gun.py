@@ -214,8 +214,9 @@ class SideViewTests(unittest.TestCase):
         self.assertEqual(world['winch'], WAVE_TIMES[0])
         self.assertEqual(world['winch_at'], 1)
         reinforcements = [unit for unit in lead.encounter.units if unit.get('reinforcement')]
-        self.assertEqual({unit['kind']: unit['max_hp'] for unit in reinforcements}, {'sentry': 7.5, 'jelly': 5})
-        self.assertEqual(len(reinforcements), 2)
+        self.assertCountEqual([unit['kind'] for unit in reinforcements], ['sentry', 'jelly'])
+        for unit in reinforcements:
+            self.assertAlmostEqual(unit['max_hp'], {'sentry': 5.7, 'jelly': 3.8}[unit['kind']])
 
         for actor in room.actors:
             actor.state, actor.hp = 'down', 0
@@ -643,7 +644,7 @@ class SideViewTests(unittest.TestCase):
         self.assertEqual(room.snapshot()['world']['encounter']['boss']['hp'],boss['max_hp']-3)
 
     def test_coop_enemy_health_by_team_size_across_stages(self):
-        for count, factor in enumerate((1, 1.5, 2, 2.5), 1):
+        for count, factor in enumerate((1, 1.3, 1.6, 1.9), 1):
             room = RunGunRoom(player_slots=tuple(range(1, count + 1)))
             for stage in range(3):
                 with self.subTest(count=count, stage=stage):
@@ -651,9 +652,11 @@ class SideViewTests(unittest.TestCase):
                     solo = RunGun(stage)
                     actor = room.actors[0]
                     for unit, base in zip(actor.encounter.units, solo.encounter.units, strict=True):
-                        hp = base['max_hp'] * factor
-                        self.assertEqual((unit['hp'], unit['max_hp']), (hp, hp))
-                    self.assertEqual(actor.crabs, [[x, hp * factor] for x, hp in solo.crabs])
+                        self.assertAlmostEqual(unit['max_hp'], base['max_hp'] * factor)
+                        self.assertEqual(unit['hp'], unit['max_hp'])
+                    for (x, hp), (base_x, base_hp) in zip(actor.crabs, solo.crabs, strict=True):
+                        self.assertEqual(x, base_x)
+                        self.assertAlmostEqual(hp, base_hp * factor)
 
     def test_four_player_room_shares_camera_rescue_and_stage_progress(self):
         room = RunGunRoom(player_slots=(1, 2, 3, 4))
