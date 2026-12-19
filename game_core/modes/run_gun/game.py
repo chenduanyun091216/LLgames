@@ -55,7 +55,6 @@ class RunGun:
         self.cast_ready = {}
         self.effects = []
         self.tactical_rounds = []
-        self.ice_wall_hits = set()
         self.party=(self,)
         self.stage = stage
         self.practice = practice
@@ -792,7 +791,6 @@ class RunGun:
         self.bullets.clear()
         self.effects.clear()
         self.tactical_rounds.clear()
-        self.ice_wall_hits.clear()
         self.player.fire_shield_until = self.player.fire_shield_hits = 0
         self.radiation.clear()
 
@@ -847,7 +845,12 @@ class RunGun:
             self.bullets.append(child)
 
     def visible_effects(self):
+        previous_ice_ball = None
         for effect in self.effects:
+            if effect[0] == 'ice_ball':
+                if previous_ice_ball is not None and previous_ice_ball[5] == effect[5]:
+                    yield ['ice_link', *previous_ice_ball[1:3], *effect[1:3], effect[5]]
+                previous_ice_ball = effect
             yield effect[:6] if len(effect) > 6 else effect
         for shot in self.tactical_rounds:
             if not shot.spent:

@@ -61,14 +61,19 @@ class Evacuation:
         inventory = living[0].player
         supply = CREW_SUPPLIES[self.stage]
         for i, (x, floor) in enumerate(supply.sites):
-            if self.crew_released[i] is None and self.operated(operators, x, floor, SUPPLY_REACH):
-                self.crew_released[i] = encounter.clock
-                recruit = self.crew_recruits[i]
-                if recruit is not None:
-                    inventory.owned_characters.append(recruit)
-                for ally in living:
-                    ally.support_ammo += supply.charges
-                encounter.effect('evac_cargo', (x, floor - 32), supply.color)
+            if self.crew_released[i] is not None:
+                continue
+            operator = next((actor for actor in operators if self.operated((actor,), x, floor, SUPPLY_REACH)), None)
+            if operator is None:
+                continue
+            self.crew_released[i] = encounter.clock
+            recruit = self.crew_recruits[i]
+            if recruit is not None:
+                inventory.owned_characters.append(recruit)
+            for ally in living:
+                ally.support_ammo += supply.charges
+            encounter.effect('evac_cargo', (x, floor - 32), supply.color)
+            encounter.call_airstrike(operator)
         for i, (weapon, x, floor) in enumerate(self.weapon_pickups):
             if weapon not in inventory.owned_weapons and self.operated(grounded, x, floor, 28):
                 inventory.owned_weapons.append(weapon)

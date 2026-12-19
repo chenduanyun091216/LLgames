@@ -4,7 +4,6 @@ import math
 from ...entities import Explosion, add_defeat_effect, add_hit_effect
 from ...sounds import play_sound
 from .effect_art import effect_beam, effect_sprite, effect_trail
-from .skills import ICE_WALL_RADIUS, ICE_WALL_TICKS, ice_wall_blades
 from .tactical import ARC
 
 
@@ -167,7 +166,7 @@ FLIGHT_ART = {
     'grenade': ('effects/fisher_grenade.png', 27, 27),
     'fireball': ('blast', 35, 35),
     'fire_rocket': ('effects/sniper_upgrade_missile.png', 47, 16),
-    'ice_ball': ('ice_blades', 34, 26),
+    'ice_ball': ('effects/skills/ice-orb.png', 33, 33),
 }
 
 
@@ -215,13 +214,13 @@ def draw_skill(target, effect, camera, tick):
     kind, x, y, dx, dy, start = effect
     x -= camera
     age = max(0, tick - start)
-    if kind == 'ice_floor':
-        draw_ice_wall(target, effect, camera, age)
+    if kind == 'ice_link':
+        effect_beam(target, 'effects/skills/ice-link.png', (x, y), (dx - camera, dy), 13, opacity=220)
         return
     if kind == 'arc_link':
         effect_beam(target, 'beam', (x, y), (dx - camera, dy), 16, tint=ARC, opacity=235 - age * 20)
         return
-    if not -155 < x < 1115:
+    if not -155 < x < target.get_size()[0] + 155:
         return
     if kind in ('return_saw', 'magnet_shell', 'magnet_charge', 'arc_bolt', 'swarm_pod', 'interceptor',
                 'ice_shatter', 'scatter_clear'):
@@ -230,21 +229,15 @@ def draw_skill(target, effect, camera, tick):
         art, width, height = FLIGHT_ART[kind]
         angle = age // 2 * 15 if kind == 'grenade' else 5 * round(math.degrees(math.atan2(-dy, dx)) / 5)
         effect_sprite(target, art, x, y, width, height, angle=angle)
+    elif kind == 'ice_freeze':
+        size = 54 + 7 * age
+        effect_sprite(target, 'effects/skills/emp-burst-ring.png', x, y, size, size * .67,
+                      tint=(158, 222, 255), opacity=max(0, 230 - age * 10))
     elif kind in ('water_heal', 'water_boost'):
         width = 38 + age * 2
         tint = (147, 255, 206) if kind == 'water_heal' else (169, 224, 255)
         effect_sprite(target, 'water_aura', x, y - age * .32, width, width * .8,
                       tint=tint, opacity=max(0, 250 - age * 6))
-
-
-def draw_ice_wall(target, effect, camera, age):
-    radius = ICE_WALL_RADIUS * max(.25, min(1, (ICE_WALL_TICKS - age) / 7))
-    for world_x, y, dx, dy in ice_wall_blades(effect, age):
-        x = world_x - camera
-        if not -55 < x < 1015:
-            continue
-        effect_sprite(target, 'ice_blades', x, y, 2.15 * radius, 1.8 * radius,
-                      angle=5 * round(math.degrees(math.atan2(-dy, dx)) / 5))
 
 
 def draw_fire_shield(target, x, y, tick, low):

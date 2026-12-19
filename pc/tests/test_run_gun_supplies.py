@@ -132,6 +132,35 @@ class CrewRescueTests(unittest.TestCase):
         room.add_player(2)
         self.assertEqual(room.actors[1].support_ammo, 11)
 
+    def test_rescue_airstrike_harms_enemies_even_with_the_party_in_the_blast(self):
+        room = RunGunRoom()
+        rescuer, teammate = room.actors
+        world = rescuer.encounter
+        world.units.clear()
+        rescuer.crabs.clear()
+        rescuer.x, rescuer.y = CREW_SUPPLIES[0].sites[0]
+        teammate.x, teammate.y = rescuer.x, rescuer.y
+        target = world.add('sentry', rescuer.x + 72, rescuer.y - 26, 6)
+        distant = world.add('sentry', rescuer.x + 260, rescuer.y - 26, 6)
+        for enemy in (target, distant):
+            enemy['frozen_until'] = 100
+        room.mode_input(1, dict(type='mode_input', x=0, y=0, held=USE))
+        room.step()
+
+        (x, _, impact, direction), = json.loads(json.dumps(room.snapshot()))['world']['encounter']['airstrikes']
+        self.assertEqual((x, direction), (target['x'], 1))
+        self.assertEqual(target['hp'], target['max_hp'])
+        teammate.x = x
+        for _ in range(impact - world.clock):
+            room.step()
+        self.assertAlmostEqual(target['hp'], target['max_hp'] - 4)
+        self.assertEqual(distant['hp'], distant['max_hp'])
+        self.assertEqual([actor.hp for actor in room.actors], [3, 3])
+        self.assertEqual(room.snapshot()['combat_stats']['players'], [(1, 0, 4), (2, 0, 0)])
+        room.step()
+        self.assertAlmostEqual(target['hp'], target['max_hp'] - 4)
+        self.assertEqual(sum(event[2] == 'evac_blast' for event in world.events), 1)
+
     def test_leaving_the_party_cancels_unsampled_presses_from_the_previous_epoch(self):
         room = RunGunRoom()
         for actor in room.party:

@@ -63,6 +63,10 @@ class EvacuationPngTests(unittest.TestCase):
             # The capsule tail used to delegate to the shared procedural lightning renderer.
             actor = RunGun(3)
             actor.encounter.shots.append([320, 300, -3, 1, 100, Round.CAPSULE])
+            actor.encounter.add('sentry', actor.x + 160, actor.y - 26, 6)
+            actor.encounter.call_airstrike(actor)
+            draw_scene(actor, screen)
+            actor.encounter.clock = actor.encounter.airstrikes[0][2]
             draw_scene(actor, screen)
             actor.mission.sortie.board((actor,), actor)
             draw_scene(actor, screen)

@@ -12,7 +12,8 @@ from ...render import RenderSurface, scaled_surface, trim_transparent
 from . import BACKDROPS
 from .controls import portrait_controls, scene_bounds, scene_projection, web_toolbar
 from .effect_art import draw_steam, effect_beam, effect_sprite, effect_trail
-from .encounter import BOSSES, MORTAR_FLIGHT, WARNINGS, shield_raised, zone_bounds
+from .encounter import (AIRSTRIKE_AFTERGLOW, AIRSTRIKE_FLIGHT, BOSSES, MORTAR_FLIGHT, WARNINGS,
+                        shield_raised, zone_bounds)
 from .feedback import draw_fire_shield, draw_round, draw_skill
 from .hostile_fire import SHOT_TINT, draw_rays, draw_round as draw_hostile_round
 from .hud import AMBER, DANGER, MINT, bar, draw_hud, draw_sortie_hud, draw_touch, label_image, nearby_interaction, panel
@@ -377,6 +378,50 @@ def draw_mortar_round(surface, zone, clock, camera):
                  floor - origin_y - 510 * (1 - 2 * progress), 30, 20)
 
 
+def draw_bombing_run(surface, strike, clock, camera):
+    wx, floor, impact, direction = strike[:4]
+    x = wx - camera
+    age = clock - impact
+    flight = AIRSTRIKE_FLIGHT + age
+    release = 25
+    run_y = min(floor - 40, max(131, floor - 265))
+    plane_x = x + direction * (flight - release) * 14
+    plane_y = run_y - .031 * (flight - release) ** 2
+    effect_trail(surface, 'amber_bolt', plane_x - 87 * direction, plane_y + 10,
+                 direction, 0, 52 + 6 * math.sin(clock * .53), 18)
+    sprite(surface, image_asset('modes/run_gun/sortie_bomber.png'),
+           plane_x, plane_y + 39, 188, 78, direction < 0)
+
+    if age < 0:
+        if -55 <= x <= surface.get_size()[0] + 55:
+            world_label(surface, x, floor - 82, '友方空袭', MINT, 85)
+        effect_sprite(surface, 'effects/skills/emp-burst-ring.png', x, floor - 4, 96, 20,
+                      tint=MINT, opacity=180 + 55 * math.sin(flight * .36))
+        if flight >= release:
+            drop = (flight - release) / (AIRSTRIKE_FLIGHT - release)
+            y = run_y + 31 + (floor - run_y - 31) * drop ** 1.63
+            effect_trail(surface, 'amber_bolt', x, y - 4, 0, 1, 53, 19)
+            effect_sprite(surface, 'effects/fisher_grenade.png', x, y, 24, 25, angle=270)
+        return
+
+    fade = 1 - age / AIRSTRIKE_AFTERGLOW
+    effect_sprite(surface, 'effects/skills/fire-armor-ring.png', x, floor - 11,
+                  62 + 13 * age, 14 + 2 * age, opacity=250 * fade)
+    for side in (-1, 1):
+        effect_sprite(surface, 'dust', x + side * (28 + 4 * age), floor - 16 - age,
+                      66 + 3 * age, 34 + 2 * age, tint=(180, 136, 113), opacity=230 * fade)
+    effect_sprite(surface, 'blast', x, floor - 49 - 4 * age, 96 + 6 * age, 101 + 8 * age,
+                  opacity=255 * fade ** .65)
+    effect_sprite(surface, 'effects/skills/fire-impact.png', x, floor - 43, 85 + 9 * age, 91 + 6 * age,
+                  opacity=max(0, 255 - 24 * age))
+    for spark in range(6):
+        heading = -2.94 + spark * .55
+        dx, dy = math.cos(heading), math.sin(heading)
+        distance = 13 + age * (5 + spark % 3)
+        effect_sprite(surface, 'amber_bolt', x + dx * distance, floor - 25 + dy * distance,
+                      18 + age, 7, angle=-math.degrees(heading), opacity=255 * fade)
+
+
 HAZARD_ART = {
     'shockwave': 'bosses/ancient_whale/effects/whale_reef_crescent.png',
     'geyser': 'bosses/ancient_whale/effects/whale_breach_column.png',
@@ -388,6 +433,8 @@ HAZARD_ART = {
 
 def draw_hazards(surface, encounter, camera):
     draw_rays(surface, encounter.rays, camera, encounter.clock)
+    for strike in encounter.airstrikes:
+        draw_bombing_run(surface, strike, encounter.clock, camera)
     for zone in encounter.zones:
         kind, _, _, start = zone[:4]
         if kind == 'mortar':

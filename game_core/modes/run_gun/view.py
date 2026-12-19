@@ -149,6 +149,7 @@ class SideView:
                 setattr(a.encounter, key, encounter[key])
             a.encounter.rays = encounter.get('rays', ())
             a.encounter.zones = list(encounter['zones'])
+            a.encounter.airstrikes = encounter.get('airstrikes', ())
             for index, origin_x, origin_y in encounter.get('mortar_origins', ()):
                 a.encounter.zones[index] = ['mortar', *encounter['zones'][index][1:], origin_x, origin_y]
             a.encounter.canisters = encounter.get('canisters', [])

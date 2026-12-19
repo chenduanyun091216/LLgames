@@ -13,7 +13,7 @@ from game_core.modes.run_gun.feedback import CombatFeedback
 from game_core.modes.run_gun.game import RunGun
 from game_core.modes.run_gun.mission import WAVE_TIMES, WINCH_TICKS
 from game_core.modes.run_gun.room import RunGunRoom
-from game_core.modes.run_gun.skills import ice_wall_blades
+from game_core.modes.run_gun.skills import shatter_ice
 from game_core.modes.run_gun.stage import CARGO_FLOOR, CARGO_X
 from game_core.modes.run_gun.view import SideView
 
@@ -221,32 +221,36 @@ class SideViewTests(unittest.TestCase):
         self.assertFalse(any(unit.get('reinforcement') for unit in lead.encounter.units))
         self.assertTrue(all(actor.state == 'playing' for actor in room.actors))
 
-    def test_ice_wall_freezes_and_blocks_and_water_support_is_visible_in_room(self):
+    def test_field_freeze_and_linked_ice_fan_are_visible_in_room(self):
         room = RunGunRoom()
         ice, water = room.actors
         world = ice.encounter
         ice.player.character, water.player.character = 'ice', 'water'
         ice.x, ice.y, ice.hp = 371, 400, 2
-        ice.command('skill1')
-        wall = ice.effects[0]
-        blades = list(ice_wall_blades(wall, 12))
-        self.assertTrue(all(blade[0] > ice.x for blade in blades))
-        self.assertLess(blades[0][1], wall[2])
-        self.assertGreater(blades[-1][1], wall[2])
-        shot = [441, 370, -2, 0, 80, 0]
-        world.shots.append(shot)
-        for _ in range(15):
-            room.step()
         turret = world.units[0]
-        self.assertGreater(turret['frozen_until'], world.clock)
-        self.assertAlmostEqual(turret['hp'], turret['max_hp'] - .8)
-        self.assertNotIn(shot, world.shots)
+        distant = world.add('sentry', 1400, 390, 3)
+        incoming = world.spawn('sentry', 1450)
+        world.boss['engaged'] = True
+        ice.command('skill1')
+        self.assertEqual((turret['frozen_until'], distant['frozen_until']), (120, 120))
+        self.assertEqual(world.boss['frozen_until'], 60)
+        self.assertEqual(incoming['frozen_until'], 0)
+        self.assertEqual(turret['hp'], turret['max_hp'])
+        shatter_ice(ice, 'unit', turret, world.box(turret).center)
+        self.assertEqual(turret['frozen_until'], 120)
+        self.assertTrue(all(until == 120 for _, until in world.frozen_crabs.values()))
+        units = room.snapshot()['world']['encounter']['units']
+        self.assertEqual(next(unit for unit in units if unit['id'] == turret['id'])['frozen_until'], 120)
         self.assertIn('ice_cast', [row[2] for row in world.events])
 
         ice.manual_aim = (1, -1)
         ice.command('skill2')
         ice_rounds = [effect for effect in ice.effects if effect[0] == 'ice_ball']
         self.assertEqual(len(ice_rounds), 8)
+        links = [row for row in room.snapshot()['world']['effects'] if row[0] == 'ice_link']
+        self.assertEqual(len(links), 7)
+        for link, left, right in zip(links, ice_rounds, ice_rounds[1:]):
+            self.assertEqual(link[1:5], left[1:3] + right[1:3])
         self.assertTrue(all(dx - dy > 0 for _, _, _, dx, dy, _ in ice_rounds))
         self.assertLess(ice_rounds[0][3] + ice_rounds[0][4], 0)
         self.assertGreater(ice_rounds[-1][3] + ice_rounds[-1][4], 0)
@@ -280,13 +284,17 @@ class SideViewTests(unittest.TestCase):
         self.assertTrue(feedback.rings and feedback.explosions and feedback.particles)
 
     def test_fire_shield_blocks_two_hits_and_fireball_keeps_its_fan(self):
-        room = RunGunRoom()
-        fire = room.actors[0]
+        room = RunGunRoom(player_slots=(1, 2, 3))
+        fire, ally, down = room.actors
         world = fire.encounter
         world.units.clear()
         fire.player.character = 'fire'
+        down.state, down.hp = 'down', 0
         fire.command('skill1')
-        self.assertEqual(room.snapshot()['players'][0]['shield'], (3000, 2))
+        self.assertEqual([player['shield'] for player in room.snapshot()['players']],
+                         [(3000, 2), (3000, 2), (0, 0)])
+        ally.take_hit((ally.x, ally.y - 25), 0, fallen=False, cooperative=True)
+        self.assertEqual((ally.hp, ally.player.fire_shield_hits, fire.player.fire_shield_hits), (3, 1, 2))
         for hp, shields in ((3, 1), (3, 0), (2, 0)):
             world.shots.append([fire.x, fire.y - 26, 0, 0, world.clock + 10, 0])
             room.step()
@@ -648,17 +656,17 @@ class SideViewTests(unittest.TestCase):
             game.frame([pygame.event.Event(pygame.KEYUP, key=pygame.K_k)], 0, False, None)
             press(pygame.K_u)
             press(pygame.K_i)
-            self.assertEqual(set(game.cast_ready), {'ice_floor', 'ice_balls'})
+            self.assertEqual(set(game.cast_ready), {'ice_freeze', 'ice_balls'})
             self.assertEqual(game.jump_buffer, 0)
             self.assertFalse(game.pressed('lock'))
             press(pygame.K_4)
             self.assertEqual(game.player.character, 'radiation')
             press(pygame.K_r)
             press(pygame.K_SPACE, pygame.KMOD_LSHIFT)
-            self.assertEqual(set(game.cast_ready), {'ice_floor', 'ice_balls'})
+            self.assertEqual(set(game.cast_ready), {'ice_freeze', 'ice_balls'})
             press(pygame.K_u)
             press(pygame.K_i)
-            self.assertEqual(set(game.cast_ready) - {'ice_floor', 'ice_balls'}, {'radiation_laser', 'dart_shield'})
+            self.assertEqual(set(game.cast_ready) - {'ice_freeze', 'ice_balls'}, {'radiation_laser', 'dart_shield'})
             self.assertIsNotNone(game.radiation.darts)
             self.assertGreater(game.radiation.laser_until, 0)
             self.assertGreater(game.jump_buffer, 0)

@@ -4,10 +4,12 @@ import math
 
 import pygame
 
+from ...combat_stats import attack_credit
 from .boss_patterns import BOSSES, fire_boss, move_boss, prepare_boss
 from .feedback import FEEDBACK_TICKS
 from .hostile_fire import BREAKABLE, SHOT_TINT, Round, advance_special, mine, ray_hits, spread
 from .rail_cart import RailCart
+from .skills import near_point
 from .specialists import SPECIALISTS, dig, fire_specialist, move_specialist, prepare_specialist
 from .stage import CANISTERS, ENEMIES, HAZARDS, PATROLS
 from .terrain import moving_decks
@@ -19,6 +21,8 @@ V1_UNIT_KINDS = {'bulwark': 'sentry', 'mortar': 'turret', 'burrower': 'sentry',
                  'skimmer': 'jelly', 'sapper': 'sentry', 'prism': 'turret',
                  'rusher': 'sentry', 'stinger': 'jelly', 'spitter': 'sentry'}
 MORTAR_FLIGHT = 54
+AIRSTRIKE_FLIGHT, AIRSTRIKE_AFTERGLOW = 54, 16
+AIRSTRIKE_REACH, AIRSTRIKE_RADIUS, AIRSTRIKE_DAMAGE = 520, 82, 4
 TURRET_LOADS = (Round.PULSE, Round.CINDER, Round.PULSE, Round.MINE,
                 Round.FROST, Round.MINE, Round.CAPSULE, Round.CINDER, Round.CAPSULE, Round.HEAVY)
 WARNINGS = {'shockwave': '跃过冲击波', 'drill': '避开钻击', 'geyser': '离开水柱',
@@ -49,6 +53,7 @@ class Encounter:
         self.shots = []
         self.rays = []
         self.zones = []
+        self.airstrikes = []
         self.platforms = game.platforms
         self.terrain = game.terrain
         self.cover = [pygame.Rect(x, y - h, w, h) for kind, x, y, w, h in game.props if kind == 'crate']
@@ -58,6 +63,7 @@ class Encounter:
         self.stage, self.exit = game.stage, game.EXIT
         self.hp_scale = 1
         self.frozen_crabs = {}
+        self.freeze_locks = {}
         self.hazards = [(kind, x, 0) for kind, x in HAZARDS[self.stage]]
         self.canisters = [[x, self.terrain.floor_y(x) if floor is None else floor, 2]
                           for x, floor in CANISTERS[self.stage]]
@@ -152,11 +158,40 @@ class Encounter:
             if unit['hp'] > 0 and math.dist(point, (unit['x'], unit['y'])) <= 85:
                 self.damage(unit, 4, self.box(unit).center, (255, 176, 80), 'fire', credit=credit)
 
+    def call_airstrike(self, operator):
+        candidates = (box for kind, enemy, box in operator.enemy_targets(operator.x, AIRSTRIKE_REACH)
+                      if kind == 'crab' or enemy['arrives'] <= self.clock)
+        target = min(candidates, key=lambda box: math.dist(box.center, (operator.x, operator.y - 27)),
+                     default=None)
+        if target is None:
+            return
+        x, y = target.midbottom
+        direction = 1 if x >= operator.x else -1
+        credit = attack_credit(operator.player, operator.player.character)
+        self.airstrikes.append((x, y, self.clock + AIRSTRIKE_FLIGHT, direction, credit))
+
+    def advance_airstrikes(self, actor):
+        self.airstrikes[:] = [strike for strike in self.airstrikes
+                              if self.clock < strike[2] + AIRSTRIKE_AFTERGLOW]
+        for x, y, impact, _, credit in self.airstrikes:
+            if self.clock != impact:
+                continue
+            point = x, y - 20
+            color = (255, 174, 74)
+            self.effect('evac_blast', point, color, heavy=True, element='fire')
+            for kind, enemy, box in actor.enemy_targets(x, AIRSTRIKE_RADIUS + 88):
+                if kind == 'unit' and enemy['arrives'] > self.clock:
+                    continue
+                contact = near_point(box, point)
+                if math.dist(point, contact) <= AIRSTRIKE_RADIUS:
+                    actor.apply_shot_hit(kind, enemy, box, contact, AIRSTRIKE_DAMAGE, color, 'fire', credit=credit)
+
     def advance(self, actors):
         self.clock += 1
         while self.events and self.clock - self.events[0][1] >= FEEDBACK_TICKS:
             self.events.popleft()
         self.frozen_crabs = {x: status for x, status in self.frozen_crabs.items() if status[1] > self.clock}
+        self.freeze_locks = {key: until for key, until in self.freeze_locks.items() if until > self.clock}
         alive = [actor for actor in actors if actor.state == 'playing']
         if not alive:
             return
@@ -186,6 +221,7 @@ class Encounter:
                 zone[1] -= 5.6
             elif zone[0] == 'mortar' and self.clock == zone[3]:
                 self.effect('evac_mortar_impact', (zone[1], zone[2] - 10), (255, 174, 74), heavy=True)
+        self.advance_airstrikes(alive[0])
         self.advance_shots(alive)
 
     def advance_unit(self, unit, target):
@@ -351,11 +387,15 @@ class Encounter:
         self.event_count += 1
         self.events.append((self.event_count, self.clock, kind, *point, color, heavy, element))
 
-    def freeze(self, unit, duration):
-        if unit['kind'] != 'boss' and not unit.get('command_shield'):
-            unit['frozen_until'] = max(unit['frozen_until'], self.clock + duration)
-            if unit['kind'] == 'prism':
-                self.interrupt_prism(unit)
+    def freeze(self, unit, duration, *, field=False):
+        if not field and (unit['kind'] == 'boss' or unit.get('command_shield')):
+            return
+        until = self.clock + duration
+        unit['frozen_until'] = max(unit['frozen_until'], until)
+        if field:
+            self.freeze_locks['unit', unit['id']] = until
+        if unit['kind'] == 'prism':
+            self.interrupt_prism(unit)
 
     def damage(self, unit, amount, point, color, element=None, *, credit=None):
         if unit['hp'] <= 0:
@@ -432,6 +472,7 @@ class Encounter:
                 zone = ['steam', *zone[1:5]]
             zones.append(zone)
         return {'units': units, 'boss': self.boss, 'zones': zones, 'mortar_origins': mortar_origins,
+                'airstrikes': [strike[:4] for strike in self.airstrikes],
                 'shots': self.shots, 'rays': self.rays, 'clock': self.clock,
                 'canisters': self.canisters,
                 'rail_cart': (self.rail_cart.x, self.rail_cart.speed) if self.rail_cart else None,
