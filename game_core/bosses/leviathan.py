@@ -12,7 +12,7 @@ class LeviathanBoss(AncientWhaleBoss):
 
     THRESHOLDS = (.75, .50, .25, .01)
     TRIAL_HP_PERCENT = (60, 70, 80, 90)
-    TRIAL_HP_MULTIPLIER = 1.15
+    TRIAL_HP_MULTIPLIER = 1.40
     TRIAL_MS = 30000
     HEAL_FRACTION = .08
     COMBAT_PHASES = ('outside', 'inside')
@@ -37,6 +37,7 @@ class LeviathanBoss(AncientWhaleBoss):
         self.trial_levels = []
         self.deadline = 0
         self.overdue = False
+        self.swallow_hp_to_restore = 0
         self.origins = {}
         self.update()
 
@@ -156,7 +157,7 @@ class LeviathanBoss(AncientWhaleBoss):
         definition = game._campaign_boss_definition(
             level, tier=self.bdef['campaign_tier'], fixed_hp=self.trial_hp[self.gate - 1])
         if definition['key'] == 'boss_orochi':
-            definition.update(whale_trial=True, head_health_cap=32)
+            definition.update(whale_trial=True, head_health_cap=39)
         echo = game._make_boss(definition)
         if level == 6:
             # Its double rush takes it offscreen during the same 30-second trial.
@@ -172,6 +173,14 @@ class LeviathanBoss(AncientWhaleBoss):
         game.last_spawn_time = now
         game._reset_trench_cannons(now)
         self.place_players(game)
+        damage = 2 if game.infinite_mode else (0, 1, 2)[game._campaign_tier()]
+        self.swallow_hp_to_restore = 0
+        if damage:
+            game.player_hp = max(0, game.player_hp - damage)
+            if game.player_hp == 0:
+                game._player_defeated('被吞天之鲸吞入！')
+            else:
+                self.swallow_hp_to_restore = damage
 
     def finish_trial(self, now, opponent):
         # Orochi plays a death animation after the lethal hit.
@@ -182,6 +191,9 @@ class LeviathanBoss(AncientWhaleBoss):
 
     def emerge(self, game, now):
         self.clear_arena(game, now)
+        if self.swallow_hp_to_restore:
+            game.player_hp = min(game.max_player_hp, game.player_hp + self.swallow_hp_to_restore)
+            self.swallow_hp_to_restore = 0
         if self.overdue:
             self.hp = min(self.max_hp, self.hp + self.max_hp * self.HEAL_FRACTION)
         self.place_players(game)

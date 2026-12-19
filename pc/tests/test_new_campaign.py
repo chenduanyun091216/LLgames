@@ -750,7 +750,7 @@ class NewCampaignTests(unittest.TestCase):
                 self.assertIsInstance(whale, LeviathanBoss)
                 chapter_hp = config.round_boss_hp(game._infinite_boss_hp())
                 self.assertEqual(whale.max_hp, chapter_hp)
-                self.assertAlmostEqual(sum(whale.trial_hp), chapter_hp * .75 * 1.15)
+                self.assertAlmostEqual(sum(whale.trial_hp), chapter_hp * .75 * 1.40)
                 whale.gate = len(whale.THRESHOLDS)
                 whale.hp = 1
                 whale.on_minion_defeated(config.game_ticks(), 3)
@@ -1057,7 +1057,7 @@ class NewCampaignTests(unittest.TestCase):
                     game.update()
                 echo = game.boss
                 self.assertEqual(echo.bdef['campaign_level'], level)
-                expected_hp = config.round_boss_hp(trial_base_hp * (.60, .70, .80, .90)[gate] * 1.15)
+                expected_hp = config.round_boss_hp(trial_base_hp * (.60, .70, .80, .90)[gate] * 1.40)
                 self.assertEqual(echo.max_hp, expected_hp)
                 self.assertIs(type(echo.max_hp), int)
                 self.assertEqual(echo.hp, echo.max_hp)
@@ -1157,6 +1157,33 @@ class NewCampaignTests(unittest.TestCase):
         game._activate_dart_shield(player)  # First input after the transition.
         self.assertFalse(game.dart_shields)
         self.assertEqual(player.skill_cooldowns['dart_shield'], expires + cooldown)
+
+    def test_whale_swallow_damage_and_escape_refund(self):
+        for difficulty, chapter, damage in (('easy', 0, 0), ('medium', 0, 1),
+                                            ('hard', 0, 2), ('hard', 12, 2)):
+            for lethal in ((False, True) if damage else (False,)):
+                with self.subTest(difficulty=difficulty, chapter=chapter, lethal=lethal):
+                    game = self.game(difficulty=difficulty)
+                    if chapter:
+                        game._begin_infinite_run(chapter)
+                    else:
+                        game._start_level(12)
+                        game._trigger_boss()
+                    whale = game.boss
+                    hp = damage if lethal else game.max_player_hp
+                    game.player_hp, game.lives = hp, 1
+                    self.trigger_whale_trial(whale)
+                    with patch('game_core.bosses.leviathan.random.choice', return_value=1):
+                        whale.advance_inhale(game, whale.phase_at + 1550)
+                    self.assertEqual(game.player_hp, hp - damage)
+                    if lethal:
+                        self.assertIn(game.state, (GameState.GAME_OVER, GameState.INFINITE_CONTINUE))
+                        self.assertEqual(whale.swallow_hp_to_restore, 0)
+                    else:
+                        game.player_hp -= 1  # Damage taken inside the whale stays deducted.
+                        whale.finish_trial(whale.deadline, game.boss)
+                        whale.emerge(game, whale.deadline + 550)
+                        self.assertEqual(game.player_hp, hp - 1)
 
     def test_dart_expiring_during_escape_keeps_its_original_cooldown(self):
         game = self.game()

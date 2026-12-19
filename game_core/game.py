@@ -1411,8 +1411,9 @@ class Game:
                    progression['enemy_move_start'] + self.infinite_boss_index * progression['enemy_move_per_chapter'])
 
     def _boss_skill_damage(self, skill):
-        if self.infinite_mode and (skill == 'abyss_rush'
-                or skill == 'niu_slam' and self.infinite_boss_index >= 2 * len(BOSS_DEFS)):
+        if self.infinite_mode and skill == 'abyss_rush':
+            return self.player_hp
+        if self.infinite_mode and skill == 'niu_slam' and self.infinite_boss_index >= 2 * len(BOSS_DEFS):
             return 2
         tier = 1 if self.infinite_mode else self._campaign_tier()
         return config.CAMPAIGN_BOSS_SKILL_DAMAGE[skill][tier]
@@ -4813,6 +4814,8 @@ class Game:
         self.enemy_projectiles.extend(cannon_shots(self.trench_cannon_side, whale=whale is not None))
         self.trench_cannon_side ^= 1
         timing = 'whale_outside_interval' if whale and whale.phase == 'outside' else 'interval'
+        if not whale and not self.infinite_mode:
+            timing = 'campaign_trench_interval'
         interval = config.TRENCH_CANNON[timing]
         if self.infinite_mode:
             interval = max(3100, interval - 12 * self.infinite_boss_index)

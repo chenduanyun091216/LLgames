@@ -217,6 +217,7 @@ TRENCH_WAVES = (
     ('trench_clam', 'trench_brittle', 'trench_jelly', 'trench_ammonite'),
 )
 TRENCH_CANNON = {'opening': 2700, 'interval': 3250, 'warning': 550, 'freeze': 2000,
+                 'campaign_trench_interval': 3500,
                  'whale_outside_opening': 4800, 'whale_outside_interval': 4800,
                  'angles': {'portrait': (2, 9, 16, 23, 30, 37),
                             'wide': (14, 24, 34, 44, 54, 64)},
@@ -615,7 +616,7 @@ CAMPAIGN_TEMPLE_FAN_ANGLES = ((0,), (-9, 9), (-16, 0, 16))
 TEMPLE_RIFT_HP_RATIO = 2
 TEMPLE_WORM_HP_RATIO = .30
 TRENCH_FAN_ANGLES = ((-24, 0, 24), (-24, -8, 8, 24), (-28, -14, 0, 14, 28))
-CAMPAIGN_BOSS_SKILL_DAMAGE = {'abyss_rush': (2, 3, 3), 'niu_slam': (1, 1, 2),
+CAMPAIGN_BOSS_SKILL_DAMAGE = {'abyss_rush': (2, 3, 4), 'niu_slam': (1, 1, 2),
                               'orochi_hazard': (1, 2, 2)}
 CAMPAIGN_OROCHI_SIDE_INTERVAL_MS = (22000, 15000, 9500)
 CAMPAIGN_BOSS_HP = ((16, 24, 32), (26, 38, 50), (38, 54, 72), (52, 72, 96),

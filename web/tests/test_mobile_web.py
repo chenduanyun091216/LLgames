@@ -1103,7 +1103,7 @@ class MobileWebTests(unittest.TestCase):
                 chapter_hp = config.round_boss_hp(game._infinite_boss_hp())
                 self.assertEqual(boss.max_hp, chapter_hp)
                 if game.finale_whale:
-                    self.assertAlmostEqual(sum(boss.trial_hp), chapter_hp * .75 * 1.15)
+                    self.assertAlmostEqual(sum(boss.trial_hp), chapter_hp * .75 * 1.40)
                 self.assertGreater(boss.max_hp, previous_hp)
                 self.assertLessEqual(boss.attack_interval, previous_interval)
                 self.assertGreaterEqual(boss.attack_interval, config.INFINITE_PROGRESSION['boss_attack_min_ms'])
@@ -2998,6 +2998,26 @@ class MobileWebTests(unittest.TestCase):
         self.assertGreater(boss.y, origin[1])
         attack.move(boss, 1000 + CHASE_MS, game.player)
         self.assertAlmostEqual(boss.x, attack.target_x)
+
+    def test_abyss_bite_damage_for_campaign_and_infinite(self):
+        from game_core.bosses.skills import BossSignature
+
+        game = self.game
+        for difficulty, infinite, hp, expected in (
+                ('easy', False, 6, 2), ('medium', False, 5, 3),
+                ('hard', False, 4, 4), ('hard', True, 12, 12)):
+            with self.subTest(difficulty=difficulty, infinite=infinite):
+                game._start_game(difficulty)
+                game.infinite_mode = infinite
+                game.player_hp = hp
+                boss = game.boss = game._make_boss(config.BOSS_DEFS[5])
+                boss.signature = signature = BossSignature(boss, game.player, 1000, 0)
+                with patch.object(signature, 'move'), \
+                        patch.object(signature, 'hit', return_value=(0, 1, 104)), \
+                        patch.object(game, '_player_is_invincible', return_value=False), \
+                        patch.object(game, '_damage_player', return_value=True) as damage:
+                    game._update_boss_signature(signature.impact_at)
+                self.assertEqual(damage.call_args.args[1], expected)
 
     def test_abyss_bite_waits_below_even_when_it_misses(self):
         from game_core.bosses.skills import BossSignature, CHASE_MS

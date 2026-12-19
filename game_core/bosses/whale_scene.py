@@ -201,7 +201,7 @@ def _inward_currents(image):
     return pygame.transform.flip(image, False, True)
 
 
-def draw_suction_currents(surface, mouth, strength):
+def draw_suction_currents(surface, mouth, strength, *, travel=0.):
     image = skill_image('whale-suction-flow')
     if image is None:
         return False
@@ -209,7 +209,7 @@ def draw_suction_currents(surface, mouth, strength):
     span, reach = round(width * 1.12), round(height * .83)
     # The art converges at its lower edge. Turn the flow so the mouth is at its upper end.
     x, y = mouth
-    draw_sprite(surface, _inward_currents(image), (x, y + reach * .43), (span, reach),
+    draw_sprite(surface, _inward_currents(image), (x, y + reach * (.43 - .32 * travel)), (span, reach),
                 opacity=round(228 * strength))
     return True
 
@@ -229,7 +229,8 @@ def draw_water(surface, whale, now):
         if not strength:
             return
         x, y = arena_point(MOUTH)
-        textured = draw_suction_currents(surface, (x, y), strength)
+        travel = whale_motion.suction(progress)
+        textured = draw_suction_currents(surface, (x, y), strength, travel=travel)
         def point(angle, distance):
             a = angle + distance * .58
             return x + math.cos(a) * w * distance, y + math.sin(a) * h * distance
