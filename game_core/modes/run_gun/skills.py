@@ -34,7 +34,7 @@ CAST_SOUNDS = {'fisher_grenade': 'grenade', 'fire_shield': 'fire_cast', 'firebal
                'water_boost': 'water_cast', 'radiation_laser': 'laser', 'dart_shield': 'dart_cast',
                'airstrike': 'evac_airstrike_arrival'}
 ELEMENT = {'grenade': None, 'fireball': 'fire', 'fire_rocket': 'fire', 'ice_ball': 'ice'}
-FLIGHT = {'grenade': 7.4, 'fireball': 8.5, 'fire_rocket': 8, 'ice_ball': 7.2}
+FLIGHT = {'grenade': 9.2, 'fireball': 12.75, 'fire_rocket': 12, 'ice_ball': 10.8}
 FANS = {
     'fireball': (('fireball', -31), ('fire_rocket', -15), ('fireball', 0),
                  ('fire_rocket', 15), ('fireball', 31)),

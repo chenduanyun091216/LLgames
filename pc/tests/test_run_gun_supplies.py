@@ -81,12 +81,12 @@ class CrewRescueTests(unittest.TestCase):
         game.support_ammo = 1
         game.keys = {game.bindings['shoot']}
         game.step()
-        self.assertEqual(sorted(round(b.angle) for b in game.bullets), [72, 77, 90, 103, 108])
+        self.assertEqual(sorted(round(b.angle) for b in game.bullets), [72, 77, 81, 90, 99, 103, 108])
         self.assertEqual(game.support_ammo, 0)
         game.bullets.clear()
         game.player.last_shot_time = -1000
         game.step()
-        self.assertEqual(len(game.bullets), 3)
+        self.assertEqual(len(game.bullets), 5)
         self.assertEqual(game.player.current_weapon, 'shotgun')
 
     def test_piercing_and_blast_support_hit_additional_targets(self):

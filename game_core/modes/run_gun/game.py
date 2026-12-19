@@ -1,5 +1,6 @@
 """Side-view harbor evacuation. Positions use feet-center world coordinates."""
 import math
+import random
 import sys
 
 import pygame
@@ -12,13 +13,13 @@ from .art import draw_scene
 from .controls import (AIM_LOCK, INTERACT, JUMP, KEYPAD_AIM, LOCK, SHOOT, SKILLS, USE,
                        bindings_for, command_for, scene_projection, sortie_actions, touch_layout, web_stick_area)
 from .encounter import Encounter
-from .feedback import CombatFeedback
+from .feedback import CombatFeedback, RIFLE_FIREBALL_COLOR
 from .menu import handle_pause_controls, overlay_layout, picker_layout
 from .mission import CORE_DAMAGE, CORE_STAGES, Evacuation
 from .pose import GUN_ART, aim_at_point, aim_facing, aim_vector, armed_pose, hand_position, muzzle_position
 from .radiation import RadiationSkills
 from .skills import (CAST_POSE_MS, WATER_JUMP_MULTIPLIER, WATER_MOVE_MULTIPLIER, advance_effects,
-                     cast_skill, damage_area, shatter_ice, skills_for)
+                     cast_skill, damage_area, near_point, shatter_ice, skills_for)
 from .stage import CRABS, STAGES as STAGE_SPECS
 from .terrain import build_terrain, moving_decks
 from .supplies import fire_support
@@ -30,9 +31,10 @@ class RunGun:
     SHOT_RANGE = {'pistol': WIDTH * 2, 'rifle': 1620, 'shotgun': 610, 'sniper': 2400}
     SHOT_SPEED_SCALE = 1.6
     SHOT_BUFFER_TICKS = 5
+    SHOTGUN_SPREAD = (-18, -9, 0, 9, 18)
+    RIFLE_FIREBALL_CHANCE = .20
     MISSILE_COLOR = (113, 197, 255)
     MISSILE_SPEED = 11.2
-    SUBMISSILE_SPREAD = (-48, 0, 48)
     STAGES = STAGE_SPECS
 
     def __init__(self, stage=0, *, practice=False, player=None, touch=False, controls=None, auto_fire=None,
@@ -711,18 +713,27 @@ class RunGun:
                 self.encounter.effect(f'shoot_{self.player.current_weapon}', muzzle)
                 if self.player.current_weapon == 'shotgun':
                     tactical.clear_scatter_cone(self, muzzle, bearing)
-                if self.player.current_weapon == 'sniper':
-                    self.player.sniper_shots = (self.player.sniper_shots + 1) % config.SNIPER_MISSILE_INTERVAL
-                for shot in self.player.shoot(now):
+                    self.player.last_shot_time = now
+                    shots = [Bullet(*muzzle, config.WEAPON_DEFS['shotgun'], 'shotgun',
+                                    self.player.character, angle=offset) for offset in self.SHOTGUN_SPREAD]
+                else:
+                    shots = self.player.shoot(now)
+                for shot in shots:
                     shot.angle += bearing
                     shot.x, shot.y = muzzle
                     shot.speed *= self.SHOT_SPEED_SCALE
                     shot.damage = config.CAMPAIGN_BULLET_DAMAGE[shot.weapon_name]
                     shot.shatters_ice = shot.weapon_name in ('shotgun', 'sniper')
-                    if shot.weapon_name == 'sniper' and self.player.sniper_shots == 0:
-                        shot.sniper_missile = True
-                        shot.speed, shot.radius, shot.color = self.MISSILE_SPEED, 12, self.MISSILE_COLOR
-                        shot.damage = config.SNIPER_MISSILE_DAMAGE[0]
+                    if shot.weapon_name == 'sniper':
+                        self.player.sniper_shots = (self.player.sniper_shots + 1) % config.SNIPER_MISSILE_INTERVAL
+                        if self.player.sniper_shots == 0:
+                            shot.sniper_missile = True
+                            shot.speed, shot.radius, shot.color = self.MISSILE_SPEED, 12, self.MISSILE_COLOR
+                            shot.damage = config.SNIPER_MISSILE_DAMAGE[0]
+                    elif shot.weapon_name == 'rifle' and random.random() < self.RIFLE_FIREBALL_CHANCE:
+                        shot.rifle_explosive = True
+                        shot.radius, shot.color = 30, RIFLE_FIREBALL_COLOR
+                        shot.damage *= 1.5
                     shot.spawn_time = now
                     shot.max_lifetime = math.ceil(self.SHOT_RANGE[shot.weapon_name] * 1000 / (60 * shot.speed))
                     self.bullets.append(shot)
@@ -811,7 +822,7 @@ class RunGun:
     def advance_bullets(self, now):
         for bullet in self.bullets[:]:
             missile = getattr(bullet, 'sniper_missile', False)
-            if missile or (getattr(bullet, 'sniper_submissile', False) and now >= bullet.guide_at):
+            if missile:
                 self.guide_missile(bullet)
             start = bullet.x, bullet.y
             bullet.update()
@@ -822,7 +833,8 @@ class RunGun:
             if impact is not None or now - bullet.spawn_time >= bullet.max_lifetime or outside:
                 self.bullets.remove(bullet)
                 if missile:
-                    self.split_missile(bullet, now, impact if impact is not None else start if outside else end)
+                    point = impact if impact is not None else start if outside else end
+                    self.encounter.effect('evac_blast', point, self.MISSILE_COLOR, heavy=True, element='sniper_plasma')
 
     def guide_missile(self, bullet):
         targets = (box for _, _, box in self.enemy_targets(bullet.x, 520))
@@ -831,18 +843,6 @@ class RunGun:
             desired = math.degrees(math.atan2(target.centerx - bullet.x, bullet.y - target.centery))
             turn = (desired - bullet.angle + 180) % 360 - 180
             bullet.angle += max(-7, min(7, turn))
-
-    def split_missile(self, missile, now, point):
-        self.encounter.effect('evac_blast', point, self.MISSILE_COLOR, heavy=True, element='sniper_plasma')
-        # Fan away from the impact first so the children can clear the target or wall.
-        for offset in self.SUBMISSILE_SPREAD:
-            child = Bullet(*point, config.WEAPON_DEFS['sniper'], 'sniper', missile.character,
-                           angle=missile.angle + 180 + offset)
-            child.sniper_submissile = True
-            child.color, child.radius, child.speed = self.MISSILE_COLOR, 6, self.MISSILE_SPEED
-            child.damage = missile.damage * .5
-            child.spawn_time, child.max_lifetime, child.guide_at = now, 1300, now + 100
-            self.bullets.append(child)
 
     def visible_effects(self):
         previous_ice_ball = None
@@ -900,10 +900,24 @@ class RunGun:
             self.apply_shot_hit(kind, target, box, point, bullet.damage, bullet.color, bullet.character, credit=credit)
             if rifle_target_hp is not None and target['hp'] < rifle_target_hp:
                 tactical.suppress(self.encounter, target, point)
+            if getattr(bullet, 'rifle_explosive', False):
+                self.rifle_blast(point, bullet.damage, credit)
             return point
         if ground is not None:
-            self.encounter.effect('cover', ground, (204, 156, 116))
+            if getattr(bullet, 'rifle_explosive', False):
+                self.rifle_blast(ground, bullet.damage, credit)
+            else:
+                self.encounter.effect('cover', ground, (204, 156, 116))
         return ground
+
+    def rifle_blast(self, point, damage, credit):
+        radius = config.RIFLE_BLAST_RADIUS
+        self.encounter.effect('evac_rifle_blast', point, RIFLE_FIREBALL_COLOR, heavy=True, element='fire')
+        for kind, target, box in self.enemy_targets(point[0], radius + 88):
+            contact = near_point(box, point)
+            if math.dist(point, contact) <= radius:
+                self.apply_shot_hit(kind, target, box, contact, damage / 1.5 * 2,
+                                    RIFLE_FIREBALL_COLOR, 'fire', credit=credit)
 
     def apply_shot_hit(self, kind, target, box, point, damage, color, element, *, credit=None):
         x, y = point

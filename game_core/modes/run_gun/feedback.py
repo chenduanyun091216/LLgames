@@ -1,6 +1,7 @@
 """Render authoritative combat events once on each side-scrolling client."""
 import math
 
+from ...config import RIFLE_BLAST_RADIUS
 from ...entities import Explosion, add_defeat_effect, add_hit_effect
 from ...sounds import play_sound
 from .effect_art import effect_beam, effect_sprite, effect_trail
@@ -8,11 +9,12 @@ from .tactical import ARC
 
 
 FEEDBACK_TICKS = 26
+RIFLE_FIREBALL_COLOR = (255, 55, 45)
 # Keep the first impacts at full detail. A dense blast still marks each subsequent contact.
 TOUCH_FULL_EXPLOSIONS = 4
 RING_EVENTS = {'evac_blast': (85, 27), 'evac_grenade_blast': (85, 29), 'evac_fire_block': (72, 18),
                'evac_mortar_impact': (54, 16),
-               'evac_rocket': (46, 17),
+               'evac_rocket': (46, 17), 'evac_rifle_blast': (RIFLE_BLAST_RADIUS, 24),
                'evac_boss_phase': (95, 32), 'evac_cargo': (46, 26), 'evac_wave': (48, 24),
                'evac_objective': (58, 28), 'evac_alarm': (44, 27), 'evac_boss_down': (137, 48)}
 CAMERA_IMPULSES = {'kill': 2, 'evac_shield_break': 3, 'evac_rocket': 3, 'evac_mortar_impact': 4,
@@ -81,7 +83,7 @@ class CombatFeedback:
             if kind == 'kill' and heavy:
                 sound = 'evac_boss_down'
                 color = (255, 183, 107)
-            elif kind == 'evac_grenade_blast':
+            elif kind in ('evac_grenade_blast', 'evac_rifle_blast'):
                 sound = 'evac_blast'
             elif kind in ('cover', 'evac_fire_block'):
                 sound = 'evac_ricochet'
@@ -228,6 +230,9 @@ def draw_round(target, bullet):
         width, height = (38, 13) if child else (76, 25)
         effect_sprite(target, 'effects/sniper_upgrade_missile.png', x, y, width, height,
                       angle=5 * round((90 - bullet.angle) / 5))
+    elif bullet.weapon_name == 'rifle' and bullet.color == RIFLE_FIREBALL_COLOR:
+        effect_trail(target, 'blast', x, y, math.sin(direction), -math.cos(direction),
+                     48, 39, tint=bullet.color)
     else:
         art, width, height = PLAYER_ROUNDS[bullet.weapon_name]
         effect_trail(target, art, x, y, math.sin(direction), -math.cos(direction),

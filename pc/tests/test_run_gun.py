@@ -268,7 +268,7 @@ class SideViewTests(unittest.TestCase):
         world = game.encounter
         world.units.clear()
         game.crabs.clear()
-        target = world.add('turret', 569, 450, 2)
+        target = world.add('turret', 730, 450, 2)
         game.command('skill1')
         start_y = game.effects[0][2]
         trajectory = []
@@ -515,14 +515,13 @@ class SideViewTests(unittest.TestCase):
         self.assertAlmostEqual(shot.x - muzzle, 2 * game.WIDTH, delta=2 * shot.speed)
 
     def test_original_projectile_appearance_survives_the_coop_snapshot(self):
-        for weapon in ('pistol', 'rifle', 'shotgun', 'sniper'):
-            with self.subTest(weapon=weapon), patch('game_core.entities.random.random', return_value=0):
+        for weapon in ('pistol', 'rifle', 'sniper'):
+            with self.subTest(weapon=weapon), patch('game_core.modes.run_gun.game.random.random', return_value=.20):
                 player = Player()
                 room = RunGunRoom()
                 actor = room.actors[0]
                 for equipped in (player, actor.player):
                     equipped.current_weapon = weapon
-                    equipped.weapon_upgrades['shotgun'] = 1
                 actor.keys = {pygame.K_j}
                 room.step()
                 expected = [(shot.radius, shot.color) for shot in player.shoot(0)]
@@ -530,6 +529,42 @@ class SideViewTests(unittest.TestCase):
                 world = room.snapshot()['world']
                 self.assertTrue(all(len(row) == 6 for row in world['bullets']))
                 self.assertEqual([(shot.radius, shot.color) for shot in SideView.snapshot_bullets(world)], expected)
+
+    def test_shotgun_fires_five_evenly_spaced_pellets_in_coop(self):
+        room = RunGunRoom()
+        actor = room.actors[0]
+        actor.player.current_weapon = 'shotgun'
+        actor.keys = {pygame.K_j}
+        room.step()
+        shots = list(SideView.snapshot_bullets(room.snapshot()['world']))
+        self.assertEqual([round(shot.angle) for shot in shots], [72, 81, 90, 99, 108])
+        self.assertTrue(all(shot.weapon_name == 'shotgun' for shot in shots))
+
+    def test_base_rifle_can_fire_a_red_round_that_blasts_nearby_enemies(self):
+        room = RunGunRoom()
+        actor = room.actors[0]
+        world = actor.encounter
+        world.units.clear()
+        world.cover.clear()
+        actor.crabs.clear()
+        actor.player.current_weapon = 'rifle'
+        actor.keys = {pygame.K_j}
+        with patch('game_core.modes.run_gun.game.random.random', return_value=.199):
+            room.step()
+        shot, = actor.bullets
+        rendered, = SideView.snapshot_bullets(room.snapshot()['world'])
+        self.assertTrue(shot.rifle_explosive)
+        self.assertEqual(rendered.color, (255, 55, 45))
+        target = world.add('turret', shot.x + 135, shot.y, 20)
+        nearby = world.add('turret', shot.x + 135, shot.y - 75, 20)
+        actor.keys.clear()
+        for _ in range(30):
+            room.step()
+            if not actor.bullets:
+                break
+        self.assertLess(target['hp'], target['max_hp'])
+        self.assertLess(nearby['hp'], nearby['max_hp'])
+        self.assertTrue(any(event[2] == 'evac_rifle_blast' for event in world.events))
 
     def test_sniper_round_stops_at_first_side_view_target(self):
         actor = RunGun(auto_fire=False)
@@ -546,7 +581,7 @@ class SideViewTests(unittest.TestCase):
         self.assertEqual(hit.call_count, 1)
         self.assertIs(hit.call_args.args[1], first)
 
-    def test_fourth_sniper_shot_guides_and_splits_in_coop(self):
+    def test_every_fourth_sniper_shot_guides_without_splitting_in_coop(self):
         room = RunGunRoom()
         actor = room.actors[0]
         encounter = actor.encounter
@@ -559,14 +594,14 @@ class SideViewTests(unittest.TestCase):
         room.mode_input(1, dict(type='mode_input', x=0, y=0, held=SHOOT))
 
         fired = []
-        for _ in range(360):
+        for _ in range(720):
             previous = actor.player.last_shot_time
             room.step()
             if actor.player.last_shot_time != previous:
                 fired.append(getattr(actor.bullets[-1], 'sniper_missile', False))
-                if len(fired) == 4:
+                if len(fired) == 8:
                     break
-        self.assertEqual(fired, [False, False, False, True])
+        self.assertEqual(fired, [False, False, False, True] * 2)
         missile = actor.bullets[-1]
         actor.bullets[:] = [missile]
         room.mode_input(1, dict(type='mode_input', x=0, y=0, held=0))
@@ -582,10 +617,8 @@ class SideViewTests(unittest.TestCase):
                 break
         self.assertLess(target['hp'], target['max_hp'])
         self.assertTrue(any(event[2] == 'evac_blast' for event in encounter.events))
-        self.assertEqual(len(actor.bullets), 3)
-        children = list(SideView.snapshot_bullets(room.snapshot()['world']))
-        self.assertTrue(all(child.sniper_submissile for child in children))
-        self.assertEqual(len({child.angle for child in children}), 3)
+        self.assertFalse(actor.bullets)
+        self.assertFalse(list(SideView.snapshot_bullets(room.snapshot()['world'])))
 
     def test_lower_core_accepts_standing_horizontal_fire(self):
         game=RunGun(2)

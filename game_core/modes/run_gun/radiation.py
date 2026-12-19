@@ -10,7 +10,7 @@ from .supplies import fire_support
 
 
 LASER_DURATION = 4000
-LASER_REACH = 480
+LASER_REACH = 720
 LASER_TINT = (180, 137, 249)
 
 
