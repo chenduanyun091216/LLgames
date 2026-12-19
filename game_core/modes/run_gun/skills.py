@@ -1,11 +1,13 @@
 """Skill slots, projectile physics and hit rules for the evacuation mode."""
 import math
+import random
 
 import pygame
 
 from ... import config
 from ...combat_stats import attack_credit
 from . import FISHER_NAME
+from .controls import SKILLS
 from .tactical import landing_point
 
 
@@ -15,6 +17,7 @@ ICE_FREEZE_TICKS, BOSS_FREEZE_TICKS = 120, 60
 FIRE_SHIELD_DURATION, FIRE_SHIELD_HITS = 3000, 2
 WATER_BOOST_DURATION, WATER_MOVE_MULTIPLIER = 6000, 1.25
 WATER_JUMP_MULTIPLIER = math.sqrt(1.20)
+BOMB_RADIUS, BOMB_DAMAGE = 85, 3.5
 
 SKILL_VARIANTS = {
     None: (config.SkillDef(f'{FISHER_NAME}手雷', 4000, 'U', 'fisher_grenade'),),
@@ -23,11 +26,13 @@ SKILL_VARIANTS = {
     'ice': (config.SkillDef('全场冰冻', config.CHARACTER_DEFS['ice'].skills[0].cooldown_ms, 'U', 'ice_freeze'),
             config.CHARACTER_DEFS['ice'].skills[1]),
     'radiation': (config.SkillDef('激光模式', 18000, 'U', 'radiation_laser'),
-                  config.SkillDef('飞镖护盾', 14000, 'I', 'dart_shield')),
+                  config.SkillDef('飞镖护盾', 14000, 'I', 'dart_shield'),
+                  config.SkillDef('轰炸支援', 24000, 'O', 'airstrike')),
 }
 CAST_SOUNDS = {'fisher_grenade': 'grenade', 'fire_shield': 'fire_cast', 'fireball': 'fire_cast',
                'ice_freeze': 'ice_cast', 'ice_balls': 'ice_cast', 'water_heal': 'water_cast',
-               'water_boost': 'water_cast', 'radiation_laser': 'laser', 'dart_shield': 'dart_cast'}
+               'water_boost': 'water_cast', 'radiation_laser': 'laser', 'dart_shield': 'dart_cast',
+               'airstrike': 'evac_airstrike_arrival'}
 ELEMENT = {'grenade': None, 'fireball': 'fire', 'fire_rocket': 'fire', 'ice_ball': 'ice'}
 FLIGHT = {'grenade': 7.4, 'fireball': 8.5, 'fire_rocket': 8, 'ice_ball': 7.2}
 FANS = {
@@ -45,7 +50,7 @@ def skills_for(character):
 
 def cast_skill(actor, action):
     skills = skills_for(actor.player.character)
-    slot = 0 if action == 'skill1' else 1
+    slot = SKILLS.index(action)
     if slot >= len(skills):
         return
     skill = skills[slot]
@@ -64,6 +69,9 @@ def cast_skill(actor, action):
     actor.player.animation_skill_at = now
     x, y = actor.x, actor.y - 29
     actor.encounter.effect(CAST_SOUNDS[kind], (x, y))
+    if kind == 'airstrike':
+        actor.encounter.skill_airstrikes.append(Airstrike(actor))
+        return
     if kind in ('radiation_laser', 'dart_shield'):
         actor.radiation.cast(kind, now)
         return
@@ -146,6 +154,65 @@ def apply_hit(actor, kind, enemy, point, skill, *, credit=None):
 
 def near_point(box, point):
     return (max(box.left, min(point[0], box.right)), max(box.top, min(point[1], box.bottom)))
+
+
+class Airstrike:
+    DROP_TIMES = (22, 60, 98)
+    FALL_TICKS = 32
+    FLIGHT_TICKS = 120
+    ALTITUDE = 128
+
+    def __init__(self, actor):
+        self.actor = actor
+        self.credit = attack_credit(actor.player, 'radiation')
+        self.start = actor.encounter.clock
+        self.width = actor.WIDTH
+        self.left = max(0, min(actor.length - self.width, actor.x - self.width / 2))
+        self.bomb = None
+
+    def position(self, age):
+        x = self.left - 100 + (self.width + 200) * age / self.FLIGHT_TICKS
+        return x, self.ALTITUDE + 3 * math.sin(age * .12)
+
+    def advance(self, clock):
+        actor, world = self.actor, self.actor.encounter
+        age = clock - self.start
+        if age in self.DROP_TIMES:
+            plane_x, plane_y = self.position(age)
+            origin = plane_x + 44, plane_y + 30
+            candidates = [box.center for kind, enemy, box in
+                          actor.enemy_targets(self.left + self.width / 2, self.width / 2)
+                          if kind == 'crab' or enemy['arrives'] <= clock]
+            x = min(actor.length, max(0, origin[0]))
+            point = random.choice(candidates) if candidates else (x, world.landing_floor(x, origin[1]))
+            self.bomb = clock, origin, point
+        if self.bomb is not None and clock - self.bomb[0] == self.FALL_TICKS:
+            point = self.bomb[2]
+            color = (255, 158, 68)
+            world.effect('evac_airstrike_impact', point, color, heavy=True)
+            for kind, enemy, box in actor.enemy_targets(point[0], BOMB_RADIUS + 88):
+                contact = near_point(box, point)
+                if math.dist(point, contact) <= BOMB_RADIUS:
+                    strike = world.damage if kind == 'unit' else actor.damage_crab
+                    strike(enemy, BOMB_DAMAGE, contact, color, 'radiation', credit=self.credit)
+            self.bomb = None
+        return age < self.DROP_TIMES[-1] + self.FALL_TICKS
+
+    def visuals(self, clock):
+        age = clock - self.start
+        if age < self.FLIGHT_TICKS:
+            yield ('airstrike_plane', *self.position(age), 0, 0, self.start)
+        if self.bomb is not None:
+            start, (x, y), (end_x, end_y) = self.bomb
+            progress = (clock - start) / self.FALL_TICKS
+            # Carry forward out of the bay, then steer toward the chosen impact point.
+            remaining = 1 - progress
+            steer = progress ** 2 * (3 - 2 * progress)
+            drift = 88 * progress * remaining
+            dx, dy = end_x - x, end_y - y
+            velocity_x = 6 * dx * progress * remaining + 88 * (1 - 2 * progress)
+            yield ('airstrike_bomb', x + dx * steer + drift, y + dy * progress ** 2,
+                   velocity_x, 2 * dy * progress, start)
 
 
 def shatter_ice(actor, kind, enemy, point, *, credit=None):

@@ -12,10 +12,10 @@ INTERACT = pygame.K_f
 AIM_LOCK = (pygame.K_LCTRL, pygame.K_RCTRL)
 KEYPAD_AIM = (pygame.K_KP4, pygame.K_KP6, pygame.K_KP8, pygame.K_KP2)
 SHOOT, LOCK, USE, JUMP = (1, 2, 4, 8)
-SKILLS = ('skill1', 'skill2')
+SKILLS = ('skill1', 'skill2', 'skill3')
 SHARED_KEYS = {name: key for name, key in DEFAULT_CONTROLS.items() if name not in ('p1_laser', 'p1_dart')}
 DEFAULT_BINDINGS = {name.removeprefix('p1_'): default for name, default in SHARED_KEYS.items()}
-DEFAULT_BINDINGS.update(jump=pygame.K_k, skill1=pygame.K_u, skill2=pygame.K_i)
+DEFAULT_BINDINGS.update(jump=pygame.K_k, skill1=pygame.K_u, skill2=pygame.K_i, skill3=pygame.K_o)
 
 # Each scene keeps the same thumb positions as the foot controls.
 SORTIE_ACTIONS = {
@@ -151,6 +151,7 @@ def touch_layout(canvas, *, web=False):
             'jump': button(fire_x - 95 * scale, y + 4 * scale, 39),
             'skill1': button(fire_x - 122 * scale, y - 84 * scale, 35),
             'skill2': button(fire_x - 42 * scale, y - 89 * scale, 34),
+            'skill3': button(fire_x - 196 * scale, y - 82 * scale, 33),
             'use': button(fire_x - 178 * scale, y + 3 * scale, 33),
             'auto_fire': button(safe.left + 40 * scale, gear_y, 29),
             'weapon': button(safe.left + 108 * scale, gear_y, 29),
@@ -161,6 +162,7 @@ def touch_layout(canvas, *, web=False):
         'jump': button(right_x - 91 * scale, y + 4 * scale, 35),
         'skill1': button(right_x - 146 * scale, y - 76 * scale, 33),
         'skill2': button(right_x - 73 * scale, y - 91 * scale, 33),
+        'skill3': button(right_x - 219 * scale, y - 78 * scale, 33),
         'use': button(right_x, y - 102 * scale, 34),
         'auto_fire': button(right_x - 165 * scale, y + 11 * scale, 28),
         'weapon': button(equipment_x - 34 * scale, y - 106 * scale, 28),

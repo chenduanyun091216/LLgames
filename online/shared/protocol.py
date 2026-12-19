@@ -100,7 +100,7 @@ def decode(raw, version=VERSION):
             raise ProtocolError('invalid_aim')
         if kind == 'mode_action':
             action = msg['action']
-            if action not in ('jump', 'continue_solo', 'end_run', 'skill1', 'skill2', 'laser', 'dart',
+            if action not in ('jump', 'continue_solo', 'end_run', 'skill1', 'skill2', 'skill3', 'laser', 'dart',
                               'weapon', 'weapon_prev', 'weapon_next', 'hero'):
                 raise ProtocolError('invalid_mode_action')
             if 'key' in msg and (action not in ('weapon', 'hero') or not isinstance(msg['key'], str)

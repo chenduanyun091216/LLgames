@@ -74,7 +74,7 @@ def action_icon(actor, action, *, interaction=None):
     if action in SKILLS:
         skill = skills_for(player.character)[SKILLS.index(action)]
         ink = config.CHARACTER_DEFS[player.character].color if player.character else (255, 207, 128)
-        return _glyph(skill.skill_type, ink)
+        return _glyph('burst' if skill.skill_type == 'airstrike' else skill.skill_type, ink)
     kind = action
     episode = actor.mission.sortie.episode
     if episode is not None and action in ('shoot', 'jump', 'use'):

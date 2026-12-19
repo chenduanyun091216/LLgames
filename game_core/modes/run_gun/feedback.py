@@ -16,8 +16,9 @@ RING_EVENTS = {'evac_blast': (85, 27), 'evac_grenade_blast': (85, 29), 'evac_fir
                'evac_boss_phase': (95, 32), 'evac_cargo': (46, 26), 'evac_wave': (48, 24),
                'evac_objective': (58, 28), 'evac_alarm': (44, 27), 'evac_boss_down': (137, 48)}
 CAMERA_IMPULSES = {'kill': 2, 'evac_shield_break': 3, 'evac_rocket': 3, 'evac_mortar_impact': 4,
-                   'evac_blast': 5, 'evac_boss_down': 7}
+                   'evac_blast': 5, 'evac_airstrike_impact': 6, 'evac_boss_down': 7}
 KICK_TICKS = 10
+AIRSTRIKE_IMPACT_TICKS = 39
 
 
 class CombatFeedback:
@@ -26,6 +27,7 @@ class CombatFeedback:
         self.particles = []
         self.rings = []
         self.fragments = []
+        self.airstrike_impacts = []
         self.kick_at, self.kick_strength = -KICK_TICKS, 0
         self.clock = 0
         self.last_event = 0
@@ -64,6 +66,8 @@ class CombatFeedback:
             self.clock = clock
         self.rings[:] = [ring for ring in self.rings if clock - ring[0] < ring[-1]]
         self.fragments[:] = [fragment for fragment in self.fragments if clock - fragment[0] < FEEDBACK_TICKS]
+        self.airstrike_impacts[:] = [impact for impact in self.airstrike_impacts
+                                     if clock - impact[0] < AIRSTRIKE_IMPACT_TICKS]
         sounds = set()
         for number, at, kind, x, y, color, heavy, element in events:
             if number <= self.last_event:
@@ -84,7 +88,9 @@ class CombatFeedback:
             elif kind == 'evac_warning':
                 color = None
 
-            if touch and len(self.explosions) >= TOUCH_FULL_EXPLOSIONS:
+            if kind == 'evac_airstrike_impact':
+                self.airstrike_impacts.append((at, x, y, number))
+            elif touch and len(self.explosions) >= TOUCH_FULL_EXPLOSIONS:
                 if color is not None or kind == 'kill':
                     tint = color or ((137, 220, 255) if element == 'ice' else (255, 185, 70))
                     explosions.append(Explosion(x, y, tint, 5 if heavy or kind == 'kill' else 2,
@@ -120,6 +126,8 @@ class CombatFeedback:
             play_sound(sound)
 
     def draw(self, target):
+        for start, x, y, seed in self.airstrike_impacts:
+            draw_airstrike_impact(target, x, y, self.clock - start, seed)
         for effect in self.explosions:
             t = effect.age / effect.life
             if effect.element == 'sniper_plasma':
@@ -145,6 +153,45 @@ class CombatFeedback:
                           tint=color)
         for start, x, y, seed, frozen in self.fragments:
             draw_fragments(target, x, y, self.clock - start, seed, frozen)
+
+
+def draw_airstrike_impact(target, x, y, age, seed):
+    # Scale in two-tick steps so the existing sprite cache can reuse textures.
+    frame = age // 2
+    smoke = max(0, age - 3)
+    if age >= 3:
+        effect_sprite(target, 'steam', x + smoke * .66, y - 28 - smoke * .94,
+                      62 + frame * 3, 63 + frame * 4, tint=(157, 168, 178),
+                      opacity=205 * (1 - smoke / (AIRSTRIKE_IMPACT_TICKS - 3)))
+    if age < 25:
+        effect_sprite(target, 'dust', x, y + 12, 104 + frame * 10, 33 + frame * 2,
+                      opacity=196 * (1 - age / 25))
+        effect_sprite(target, 'water_aura', x, y + 8, 75 + frame * 14, 34 + frame * 4,
+                      opacity=225 * (1 - age / 25), tint=(116, 230, 255))
+    if age < 20:
+        flame = 86 + frame * 9
+        effect_sprite(target, 'blast', x, y - 18 - age * .75, flame, flame * .84,
+                      opacity=255 * min(1, (22 - age) / 12))
+    if 3 <= age < 17:
+        size = 40 + frame * 5
+        offset = 20 + age * 2.2
+        for side in (-1, 1):
+            effect_sprite(target, 'blast', x + side * offset, y - 6 - age * .45,
+                          size, size * .8, opacity=205 * (17 - age) / 14)
+    if age < 6:
+        opacity = 245 * (1 - age / 6)
+        effect_sprite(target, 'muzzle', x - 24, y - 15, 118, 64, angle=180, opacity=opacity)
+        effect_sprite(target, 'muzzle', x + 24, y - 15, 118, 64, opacity=opacity)
+    if age < 19:
+        for i in range(6):
+            heading = -2.95 + i * .56 + (seed % 5) * .07
+            vx, vy = math.cos(heading), math.sin(heading)
+            speed = 4.8 + (seed + i * 3) % 4
+            spark_x = x + vx * (14 + age * speed)
+            spark_y = y + vy * (12 + age * speed) + age * age * .12
+            effect_sprite(target, 'amber_bolt', spark_x, spark_y, 27, 8,
+                          angle=5 * round(math.degrees(-heading) / 5),
+                          opacity=255 * (1 - age / 19))
 
 
 def draw_fragments(target, x, y, age, seed, frozen):
@@ -222,7 +269,13 @@ def draw_skill(target, effect, camera, tick):
         return
     if not -155 < x < target.get_size()[0] + 155:
         return
-    if kind in ('return_saw', 'magnet_shell', 'magnet_charge', 'arc_bolt', 'swarm_pod', 'interceptor',
+    if kind == 'airstrike_plane':
+        draw_bomber(target, x, y, age)
+    elif kind == 'airstrike_bomb':
+        effect_trail(target, 'cyan_bolt', x, y, dx, dy, min(65, 24 + age * 2), 12)
+        angle = 5 * round(math.degrees(math.atan2(-dy, dx)) / 5)
+        effect_sprite(target, 'capsule', x, y, 29, 19, angle=angle)
+    elif kind in ('return_saw', 'magnet_shell', 'magnet_charge', 'arc_bolt', 'swarm_pod', 'interceptor',
                 'ice_shatter', 'scatter_clear'):
         draw_tactical(target, kind, x, y, dx, dy, age)
     elif kind in FLIGHT_ART:
@@ -238,6 +291,12 @@ def draw_skill(target, effect, camera, tick):
         tint = (147, 255, 206) if kind == 'water_heal' else (169, 224, 255)
         effect_sprite(target, 'water_aura', x, y - age * .32, width, width * .8,
                       tint=tint, opacity=max(0, 250 - age * 6))
+
+
+def draw_bomber(target, x, y, age):
+    exhaust = (42, 49, 45)[age // 2 % 3]
+    effect_sprite(target, 'cyan_bolt', x - 59, y + 25, exhaust, 13, opacity=225)
+    effect_sprite(target, 'modes/run_gun/airstrike_bomber.png', x, y, 192, 74)
 
 
 def draw_fire_shield(target, x, y, tick, low):

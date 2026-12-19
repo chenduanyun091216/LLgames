@@ -68,7 +68,7 @@ class Evacuation:
                 continue
             self.crew_released[i] = encounter.clock
             recruit = self.crew_recruits[i]
-            if recruit is not None:
+            if recruit is not None and recruit not in inventory.owned_characters:
                 inventory.owned_characters.append(recruit)
             for ally in living:
                 ally.support_ammo += supply.charges

@@ -2,11 +2,25 @@ import json
 import unittest
 from unittest.mock import patch
 
-from game_core.modes.run_gun.feedback import CombatFeedback, FEEDBACK_TICKS, KICK_TICKS
+from game_core.modes.run_gun.feedback import AIRSTRIKE_IMPACT_TICKS, CombatFeedback, FEEDBACK_TICKS, KICK_TICKS
 from game_core.modes.run_gun.room import RunGunRoom
 
 
 class ImpactFeedbackTests(unittest.TestCase):
+    def test_airstrike_impact_keeps_one_plume_and_sound_across_repeated_snapshots(self):
+        feedback = CombatFeedback()
+        events = [(1, 10, 'evac_airstrike_impact', 240, 340, (255, 158, 68), True, None)]
+        with patch('game_core.modes.run_gun.feedback.play_sound') as sound:
+            for _ in range(2):
+                feedback.sync(events, 10, 0, 960, touch=True)
+            sound.assert_called_once_with('evac_airstrike_impact')
+        self.assertEqual(feedback.camera_kick(), -6)
+        self.assertEqual(feedback.airstrike_impacts, [(10, 240, 340, 1)])
+        feedback.sync((), 10 + FEEDBACK_TICKS, 0, 960)
+        self.assertEqual(len(feedback.airstrike_impacts), 1)
+        feedback.sync((), 10 + AIRSTRIKE_IMPACT_TICKS, 0, 960)
+        self.assertFalse(feedback.airstrike_impacts)
+
     def test_touch_blast_keeps_each_contact_and_cue_with_fewer_sparks(self):
         events = [(1, 0, 'evac_grenade_blast', 200, 340, (255, 158, 68), True, None)]
         for i in range(8):

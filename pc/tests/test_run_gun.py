@@ -1,4 +1,5 @@
 """Regression checks for the PC, browser and room's shared side-view rules."""
+import json
 import math
 import unittest
 from unittest.mock import patch
@@ -9,13 +10,15 @@ from game_core.entities import Player, Bullet
 from game_core import config
 from game_core.controls import DEFAULT_CONTROLS
 from game_core.modes.run_gun.controls import SHOOT, scene_projection
-from game_core.modes.run_gun.feedback import CombatFeedback
+from game_core.modes.run_gun.feedback import CombatFeedback, draw_skill
 from game_core.modes.run_gun.game import RunGun
 from game_core.modes.run_gun.mission import WAVE_TIMES, WINCH_TICKS
 from game_core.modes.run_gun.room import RunGunRoom
 from game_core.modes.run_gun.skills import shatter_ice
 from game_core.modes.run_gun.stage import CARGO_FLOOR, CARGO_X
 from game_core.modes.run_gun.view import SideView
+from game_core.render import RenderSurface
+from online.shared.protocol import UNIFIED_VERSION, decode
 
 
 class SideViewTests(unittest.TestCase):
@@ -327,6 +330,64 @@ class SideViewTests(unittest.TestCase):
         self.assertAlmostEqual(travel[1][1] / travel[0][1], 1.20, delta=.02)
         self.assertFalse(normal.player.can_shoot(350))
         self.assertTrue(boosted.player.can_shoot(350))
+
+    def test_radiation_airstrike_syncs_three_bombs_and_credits_the_caster(self):
+        if not pygame.display.get_surface():
+            pygame.display.set_mode((640, 360), pygame.HIDDEN)
+            self.addCleanup(pygame.display.quit)
+        room = RunGunRoom()
+        engineer, ally = room.party
+        world = engineer.encounter
+        engineer.player.owned_characters.extend(('radiation', 'ice'))
+        engineer.command('hero', 'radiation')
+        engineer.crabs.clear()
+        world.units.clear()
+        targets = [world.add('turret', x, 300, 8) for x in (145, 370, 680)]
+        for target in targets:
+            target['frozen_until'] = 300
+        message = dict(type='mode_action', epoch=room.epoch, seq=1, match_id='test', action='skill3')
+        room.mode_input(ally.slot, decode(json.dumps(message), UNIFIED_VERSION))
+        self.assertFalse(world.skill_airstrikes)
+        room.mode_input(engineer.slot, decode(json.dumps(message), UNIFIED_VERSION))
+        engineer.command('skill3')
+        self.assertEqual(len(world.skill_airstrikes), 1)
+        engineer.command('hero', 'ice')
+        impacts = set()
+
+        with patch('game_core.modes.run_gun.skills.random.choice',
+                   side_effect=[world.box(target).center for target in targets]) as pick:
+            for _ in range(26):
+                room.step()
+            state = json.loads(json.dumps(room.snapshot()))
+            effects = state['world']['effects']
+            self.assertEqual([row[0] for row in effects], ['airstrike_plane', 'airstrike_bomb'])
+            canvas = pygame.Surface((960, 540))
+            surface = RenderSurface(canvas, canvas.get_size(), canvas.get_size(), (0, 0))
+            for effect in effects:
+                draw_skill(surface, effect, state['world']['camera'], state['world']['clock'])
+            self.assertNotEqual(canvas.get_at((round(effects[0][1]), round(effects[0][2])))[:3], (0, 0, 0))
+            for _ in range(114):
+                room.step()
+                impacts.update(event[0] for event in world.events if event[2] == 'evac_airstrike_impact')
+
+        self.assertEqual(pick.call_count, 3)
+        self.assertEqual(len(impacts), 3)
+        for target in targets:
+            self.assertAlmostEqual(target['max_hp'] - target['hp'], 3.5)
+        self.assertEqual(room.combat_stats.snapshot()['characters'], [('radiation', 0, 10.5)])
+        self.assertFalse(world.skill_airstrikes)
+
+    def test_radiation_airstrike_has_keyboard_and_touch_controls(self):
+        for web, size in ((False, (960, 540)), (True, (960, 540)), (True, (480, 1039))):
+            with self.subTest(web=web, size=size), patch.object(config, 'SCR', pygame.Surface(size)):
+                actor = RunGun(touch=True, web_controls=web)
+                self.assertNotIn('skill3', actor.buttons())
+                actor.player.character = 'radiation'
+                self.assertEqual(actor.key_command(pygame.K_o), ('skill3', None))
+                button = actor.buttons()['skill3']
+                self.assertEqual(actor.touch_down(1, button.center), 'skill3')
+                actor.command('skill3')
+                self.assertEqual(len(actor.encounter.skill_airstrikes), 1)
 
     def test_radiation_slot_arms_directional_laser_until_bullets_return(self):
         room = RunGunRoom()

@@ -18,7 +18,7 @@ from .mission import CORE_DAMAGE, CORE_STAGES, Evacuation
 from .pose import GUN_ART, aim_at_point, aim_facing, aim_vector, armed_pose, hand_position, muzzle_position
 from .radiation import RadiationSkills
 from .skills import (CAST_POSE_MS, WATER_JUMP_MULTIPLIER, WATER_MOVE_MULTIPLIER, advance_effects,
-                     cast_skill, damage_area, shatter_ice)
+                     cast_skill, damage_area, shatter_ice, skills_for)
 from .stage import CRABS, STAGES as STAGE_SPECS
 from .terrain import build_terrain, moving_decks
 from .supplies import fire_support
@@ -204,8 +204,8 @@ class RunGun:
             actions = sortie_actions(self.mission.sortie.episode)
             return {key: rect for key, rect in buttons.items()
                     if key in ('move', 'pause') or key in actions}
-        if self.player.character is None:
-            del buttons['skill2']
+        for action in SKILLS[len(skills_for(self.player.character)):]:
+            del buttons[action]
         if not self.player.owned_characters:
             del buttons['hero']
         if len(self.player.owned_weapons) == 1:
@@ -953,17 +953,13 @@ class RunGun:
             return
         if action == 'hero':
             characters = [None, *(role for role in config._CHAR_KEYS_ORDERED if role in self.player.owned_characters)]
-            if key is None:
-                key = characters[(characters.index(self.player.character) + 1) % len(characters)]
-            if key in characters:
-                self.player.character = key
+            self.player.character = self.select_equipment('character', characters, key)
         elif action in ('weapon', 'weapon_prev', 'weapon_next'):
             weapons = [weapon for weapon in config._WEAPON_KEYS_ORDERED if weapon in self.player.owned_weapons]
-            if key is None:
-                offset = -1 if action == 'weapon_prev' else 1
-                key = weapons[(weapons.index(self.player.current_weapon) + offset) % len(weapons)]
-            if key in weapons and key != self.player.current_weapon:
-                self.player.current_weapon = key
+            direction = -1 if action == 'weapon_prev' else 1
+            weapon = self.select_equipment('current_weapon', weapons, key, direction)
+            if weapon != self.player.current_weapon:
+                self.player.current_weapon = weapon
                 self.buffered_shot = None
         elif action == 'jump':
             self.jump_buffer = 8
@@ -971,3 +967,15 @@ class RunGun:
             self.auto_fire = not self.auto_fire
         elif action in SKILLS:
             cast_skill(self, action)
+
+    def select_equipment(self, attribute, options, key, direction=1):
+        current = getattr(self.player, attribute)
+        occupied = {getattr(ally.player, attribute) for ally in self.party if ally is not self}
+        if key is not None:
+            return key if key in options and key not in occupied else current
+        index = options.index(current)
+        for offset in range(1, len(options)):
+            candidate = options[(index + direction * offset) % len(options)]
+            if candidate not in occupied:
+                return candidate
+        return current

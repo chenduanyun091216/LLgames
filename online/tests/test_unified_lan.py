@@ -336,7 +336,9 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
         await self.start('run_gun', players=(owner, guest))
         room, socket = self.host.room, owner[0]
         actor = room.game.actors[0]
-        actor.x, actor.y = CREW_SUPPLIES[0].sites[0]
+        for teammate in room.game.party:
+            teammate.x, teammate.y = CREW_SUPPLIES[0].sites[1]
+        owned = actor.player.owned_characters.copy()
         advance = room.advance
         sample = dict(type='mode_input', epoch=room.game.epoch, match_id=room.match_id, x=0, y=0)
         action = dict(type='action', match_id=room.match_id)
@@ -352,7 +354,8 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_for(lambda: not room.players[0].manual_pause)
             self.assertEqual(room.game.tick, tick)
             advance()
-            self.assertFalse(actor.player.owned_characters)
+            self.assertEqual(actor.player.owned_characters, owned)
+            self.assertIsNone(actor.mission.crew_released[1])
             self.assertFalse(actor.bullets)
             await socket.send_json(dict(sample, seq=5, held=USE | SHOOT, aim=[-1, -.36]))
             await socket.send_json(dict(sample, seq=6, held=0))
@@ -360,7 +363,7 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
             await self.wait_for(lambda: room.players[0].input_seq == 7)
             self.assertEqual(room.game.tick, tick + 1)
             advance()
-            self.assertEqual(room.snapshot()['world']['owned_characters'], ['water'])
+            self.assertEqual(room.snapshot()['world']['owned_characters'], owned + ['ice'])
             self.assertEqual(len(actor.bullets), 1)
             self.assertEqual(actor.aim, (-1, -.36))
             _, _, vx, vy, *_ = room.snapshot()['world']['bullets'][0]
@@ -480,7 +483,10 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
         await self.wait_for(lambda: room.snapshot()['can_start'])
         await owner.send_json(start)
         await self.wait_for(lambda: room.game is not None and room.game.tick > 0)
-        self.assertEqual([p['slot'] for p in room.game.snapshot()['players']], [1, 2, 3, 4])
+        players = room.game.snapshot()['players']
+        self.assertEqual([p['slot'] for p in players], [1, 2, 3, 4])
+        self.assertEqual(len({p['character'] for p in players}), 4)
+        self.assertEqual(len({p['weapon'] for p in players}), 4)
 
         await last_ws.close()
         await self.wait_for(lambda: room.pause_reason() == 'disconnected')

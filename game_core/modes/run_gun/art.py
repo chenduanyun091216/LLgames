@@ -748,6 +748,8 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
             draw_round(world_layer, bullet)
     for effect in actor.visible_effects():
         draw_skill(surface, effect, camera, actor.encounter.clock)
+    for effect in actor.encounter.skill_airstrike_effects():
+        draw_skill(surface, effect, camera, actor.encounter.clock)
     radiation = getattr(actor, 'radiation_view', None)
     if radiation is None:
         radiation = actor.radiation.snapshot()

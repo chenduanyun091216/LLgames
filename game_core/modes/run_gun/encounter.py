@@ -54,6 +54,7 @@ class Encounter:
         self.rays = []
         self.zones = []
         self.airstrikes = []
+        self.skill_airstrikes = []
         self.platforms = game.platforms
         self.terrain = game.terrain
         self.cover = [pygame.Rect(x, y - h, w, h) for kind, x, y, w, h in game.props if kind == 'crate']
@@ -192,6 +193,7 @@ class Encounter:
             self.events.popleft()
         self.frozen_crabs = {x: status for x, status in self.frozen_crabs.items() if status[1] > self.clock}
         self.freeze_locks = {key: until for key, until in self.freeze_locks.items() if until > self.clock}
+        self.skill_airstrikes[:] = [strike for strike in self.skill_airstrikes if strike.advance(self.clock)]
         alive = [actor for actor in actors if actor.state == 'playing']
         if not alive:
             return
@@ -223,6 +225,10 @@ class Encounter:
                 self.effect('evac_mortar_impact', (zone[1], zone[2] - 10), (255, 174, 74), heavy=True)
         self.advance_airstrikes(alive[0])
         self.advance_shots(alive)
+
+    def skill_airstrike_effects(self):
+        for strike in self.skill_airstrikes:
+            yield from strike.visuals(self.clock)
 
     def advance_unit(self, unit, target):
         clock, kind = self.clock, unit['kind']

@@ -163,6 +163,7 @@ class CrewRescueTests(unittest.TestCase):
 
     def test_leaving_the_party_cancels_unsampled_presses_from_the_previous_epoch(self):
         room = RunGunRoom()
+        owned = room.actors[0].player.owned_characters.copy()
         for actor in room.party:
             actor.x, actor.y = CREW_SUPPLIES[0].sites[0]
             for held in (USE | SHOOT, 0):
@@ -170,7 +171,8 @@ class CrewRescueTests(unittest.TestCase):
         room.remove_player(2)
         room.mode_input(1, dict(type='mode_action', action='continue_solo'))
         room.step()
-        self.assertFalse(room.actors[0].player.owned_characters)
+        self.assertEqual(room.actors[0].player.owned_characters, owned)
+        self.assertIsNone(room.actors[0].mission.crew_released[0])
         self.assertFalse(room.actors[0].bullets)
         self.assertFalse(room.actors[1].pressed('use'))
 
@@ -188,28 +190,32 @@ class CrewRescueTests(unittest.TestCase):
         self.assertEqual((first.player.character, first.player.current_weapon), (None, 'pistol'))
 
         for actor in room.actors:
-            actor.x, actor.y = CREW_SUPPLIES[0].sites[0]
+            actor.x, actor.y = CREW_SUPPLIES[0].sites[1]
             room.mode_input(actor.slot, dict(type='mode_input', x=0, y=0, held=USE))
         room.step()
-        for actor in room.actors:
-            _, actor.x, actor.y = first.mission.weapon_pickups[0]
-            room.mode_input(actor.slot, dict(type='mode_input', x=0, y=0, held=0))
-        room.step()
         world = json.loads(json.dumps(room.snapshot()))['world']
-        self.assertEqual((world['owned_characters'], world['owned_weapons']), (['water'], ['pistol', 'rifle']))
-        self.assertEqual(world['weapon_collected'], [2])
+        self.assertEqual(world['owned_characters'], ['water', 'ice'])
+        self.assertEqual(world['owned_weapons'], ['pistol', 'rifle'])
+        select(2, 'hero', 'ice')
+        select(1, 'hero', 'water')
+        self.assertEqual(second.player.character, 'ice')
+        self.assertEqual(first.player.character, 'water')
+        select(1, 'hero')
         select(2, 'hero', 'water')
-        select(2, 'weapon_next')
         self.assertEqual((second.player.character, second.player.current_weapon), ('water', 'rifle'))
         self.assertEqual((first.player.character, first.player.current_weapon), (None, 'pistol'))
 
         room.remove_player(2)
+        select(1, 'hero', 'water')
+        select(1, 'weapon', 'rifle')
         room.start_stage(1)
         room.add_player(2)
         room.add_player(3)
         second, third = room.actors[1:]
-        self.assertEqual((second.player.character, second.player.current_weapon), ('water', 'rifle'))
-        self.assertEqual((third.player.character, third.player.current_weapon), (None, 'pistol'))
+        self.assertEqual((first.player.character, second.player.character, third.player.character),
+                         ('water', None, 'ice'))
+        self.assertEqual((first.player.current_weapon, second.player.current_weapon, third.player.current_weapon),
+                         ('rifle', 'pistol', 'shotgun'))
         select(3, 'hero')
         select(3, 'weapon')
-        self.assertEqual((third.player.character, third.player.current_weapon), ('water', 'rifle'))
+        self.assertEqual((third.player.character, third.player.current_weapon), ('ice', 'shotgun'))

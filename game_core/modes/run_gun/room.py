@@ -9,6 +9,9 @@ from .pose import aim_vector
 from .mission import REVIVE_REACH
 
 
+STARTER_ROLES = (None, 'water', 'ice', 'fire', 'radiation')
+
+
 class RunGunRoom:
     def __init__(self, *, start_level=1, player_slots=(1, 2), **options):
         self.tick = 0
@@ -36,6 +39,11 @@ class RunGunRoom:
         lead = self.actors[0]
         for actor in self.actors[1:]:
             self._share_stage(actor, lead)
+        equipped = []
+        for actor in self.actors:
+            if actor.slot not in self.departed:
+                self._assign_loadout(actor, equipped)
+                equipped.append(actor)
         self._sync_party()
         hp_mult = lead.encounter.hp_scale
         for unit in lead.encounter.units:
@@ -57,6 +65,26 @@ class RunGunRoom:
         actor.player.owned_characters = lead.player.owned_characters
         actor.player.owned_weapons = lead.player.owned_weapons
 
+    @staticmethod
+    def _assign_loadout(actor, teammates):
+        player = actor.player
+        for attribute, available, owned in (
+            ('character', STARTER_ROLES, player.owned_characters),
+            ('current_weapon', config._WEAPON_KEYS_ORDERED, player.owned_weapons),
+        ):
+            occupied = {getattr(ally.player, attribute) for ally in teammates}
+            if getattr(player, attribute) not in occupied:
+                continue
+            free = [key for key in available if key not in occupied]
+            key = next((key for key in free if key is None or key in owned), free[0])
+            if key is not None and key not in owned:
+                owned.append(key)
+                if attribute == 'character':
+                    mission = actor.mission
+                    mission.crew_recruits = tuple(None if recruit == key else recruit
+                                                  for recruit in mission.crew_recruits)
+            setattr(player, attribute, key)
+
     def _sync_party(self):
         self.party = tuple(actor for slot, actor in self._actors_by_slot.items() if slot not in self.departed)
         self.actors[0].encounter.hp_scale = config.coop_enemy_hp_multiplier(max(1, len(self.party)))
@@ -68,6 +96,8 @@ class RunGunRoom:
         self._actors_by_slot[slot].reset_input()
 
     def mode_input(self, slot, msg):
+        if slot in self.departed:
+            return
         actor = self._actors_by_slot[slot]
         if msg['type']=='mode_action':
             action = msg['action']
@@ -84,7 +114,7 @@ class RunGunRoom:
                     action = {'laser': 'skill1', 'dart': 'skill2'}.get(action, action)
                 actor.command(action, key)
             return
-        if self.phase != 'playing' or slot in self.departed:
+        if self.phase != 'playing':
             return
         held = msg['held']
         bindings = actor.bindings
@@ -119,6 +149,7 @@ class RunGunRoom:
         if previous is not None:
             actor.support_ammo = previous.support_ammo
         self._share_stage(actor, lead)
+        self._assign_loadout(actor, [ally for ally in self.party if ally is not previous])
         actor.tick = actor.encounter.clock
         actor.safe_until = actor.tick + 72
         if teammate is not None:
@@ -244,6 +275,6 @@ class RunGunRoom:
             weapon_collected=a.mission.weapon_collected.copy(),
             owned_characters=a.player.owned_characters.copy(), owned_weapons=a.player.owned_weapons.copy(),
             total_ticks=self.tick,
-            effects=[e for actor in self.actors for e in actor.visible_effects()],
+            effects=[*a.encounter.skill_airstrike_effects(), *(e for actor in self.actors for e in actor.visible_effects())],
             bullets=rounds, bullet_styles=[(bullet.radius, bullet.color) for bullet in bullets],
             bullet_missiles=missiles))

@@ -174,8 +174,8 @@ class TacticalWeaponsTests(unittest.TestCase):
 
     def test_ally_heal_clears_nearby_rounds_and_fire_shield_counter_hits(self):
         room = RunGunRoom()
-        water, fire = room.actors
-        water.player.owned_characters.extend(('water', 'fire'))
+        fire, water = room.actors
+        water.player.owned_characters.append('fire')
         world = self.empty_lane(water)
         fire.x, fire.y = 370, 400
         water.command('hero', 'water')
