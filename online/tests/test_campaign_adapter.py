@@ -193,39 +193,19 @@ class CampaignAdapterTests(unittest.TestCase):
         game.all_players[0].alive = False
         self.assertIs(game._nearest_player(a.x, a.y), game.all_players[1])
 
-    def test_infinite_crab_summon_cooldown_starts_when_last_summon_dies(self):
+    def test_infinite_crab_keeps_summoning_while_previous_groups_survive(self):
         game = self.boss_game(2, mode='infinite')
-        self.assertTrue(game._try_boss_signature(0, opening=True))
-        game._update_boss_signature(game.boss.signature.end_at)
-        first, last = game.enemies
-        self.assertEqual(game.boss.next_signature_time, 0)
-        self.assertFalse(game._try_boss_signature(12000))
-
-        with patch.object(config, 'game_ticks', return_value=12000):
-            game._kill_enemy(first)
-        self.assertEqual(game.boss.next_signature_time, 0)
-        self.assertFalse(game._try_boss_signature(24000))
-
-        with patch.object(config, 'game_ticks', return_value=24000):
-            game._kill_enemy(last)
-        due = 24000 + game._infinite_signature_repeat_ms()
-        self.assertEqual(game.boss.next_signature_time, due)
-        self.assertFalse(game._try_boss_signature(due - 1))
-        self.assertTrue(game._try_boss_signature(due))
-
-    def test_infinite_crab_summon_cooldown_waits_for_unpopped_second_bubble(self):
-        game = self.boss_game(2, mode='infinite')
-        self.assertTrue(game._try_boss_signature(0, opening=True))
-        game._release_crab_bubble(0, 200)
-        with patch.object(config, 'game_ticks', return_value=400):
-            game._kill_enemy(game.enemies[0])
-        self.assertEqual(game.boss.next_signature_time, 0)
-
-        game._update_boss_signature(900)
-        last, = game.enemies
-        with patch.object(config, 'game_ticks', return_value=1000):
-            game._kill_enemy(last)
-        self.assertEqual(game.boss.next_signature_time, 1000 + game._infinite_signature_repeat_ms())
+        now = 0
+        for i in range(5):
+            self.assertTrue(game._try_boss_signature(now, opening=i == 0))
+            game._update_boss_signature(game.boss.signature.end_at)
+            due = now + game._infinite_signature_repeat_ms()
+            self.assertEqual(game.boss.next_signature_time, due)
+            self.assertFalse(game._try_boss_signature(due - 1))
+            now = due
+        self.assertEqual(len(game.enemies), 10)
+        game._kill_enemy(game.enemies[0])
+        self.assertEqual(game.boss.next_signature_time, now)
 
     def test_dragon_signature_emits_original_fireballs_once_per_tick(self):
         game = self.boss_game(5)

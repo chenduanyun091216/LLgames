@@ -11,7 +11,8 @@ from . import config
 from .combat_stats import attack_credit
 from .skill_art import draw_radiation_flow, draw_sprite, skill_image, skill_sprite, skill_strip, skill_wall
 from .minion_warning_art import draw_bubble, draw_minion_burst, draw_minion_ring, draw_minion_wake
-from .visuals import blit_label, draw_electric_arc, draw_glow, draw_missile_trail, draw_player_impact
+from .visuals import (blit_label, draw_electric_arc, draw_glow, draw_sniper_wake, draw_player_impact,
+                      draw_sniper_blast, draw_sonar_impact, draw_torpedo_blast)
 from .bosses.skills import BOSS_COLORS, DRAGON_FIREBALL_IMAGE, SIGNATURES, draw_bubble_crab
 from .asset_loader import image_asset, image_asset_supersampled, scale_surface_cached
 from . import animation
@@ -1049,7 +1050,7 @@ class Bullet:
         if sub or getattr(self, 'sniper_missile', False):
             if not hasattr(self, 'sniper_trail'):
                 self.sniper_trail = []
-            rear = 9 if sub else 18
+            rear = 15 if sub else 30
             self.sniper_trail.append((round(self.x - math.sin(rad) * rear),
                                       round(self.y + math.cos(rad) * rear)))
             limit = 17 if sub else 23
@@ -1066,9 +1067,9 @@ class Bullet:
         dx, dy = -math.sin(rad), math.cos(rad)
         head = (int(self.x), int(self.y))
         if getattr(self, 'sniper_missile', False) or getattr(self, 'sniper_submissile', False):
-            draw_missile_trail(surf, getattr(self, 'sniper_trail', ()),
-                               6 if getattr(self, 'sniper_submissile', False) else 9, blue=True)
-            size = (54, 18) if getattr(self, 'sniper_submissile', False) else (108, 36)
+            child = getattr(self, 'sniper_submissile', False)
+            draw_sniper_wake(surf, getattr(self, 'sniper_trail', ()), child)
+            size = (54, 18) if child else (108, 36)
             high_res = isinstance(surf, RenderSurface)
             pixel_length = surf.length if high_res else round
             size = tuple(pixel_length(length * 0.7) for length in size)
@@ -1320,6 +1321,85 @@ class Particle:
             _circle(surf, c, (p['x'], p['y']), p['size'] * visual_scale)
 
 
+class DefeatBurst:
+    """Reconstruct the same scattering pattern on every client from a single event."""
+    COLORS = {'sonar': (54, 236, 220), 'ice': (108, 200, 255), 'gold': (255, 177, 57)}
+    GOLDEN_ANGLE = math.pi * (3 - math.sqrt(5))
+
+    def __init__(self, x, y, *, heavy=False, boss=False, frozen=False, sonar=False, compact=False):
+        self.x, self.y = round(x), round(y)
+        self.age = 0
+        self.life = 53 if boss else 40 if heavy else 34
+        self.radius = 137 if boss else 87 if heavy else 63
+        self.count = 100 if boss else 61 if heavy else 42
+        if compact and not boss:
+            self.count = 16 if heavy else 12
+            self.radius = round(self.radius * .77)
+        self.kind = 'sonar' if sonar else 'ice' if frozen else 'gold'
+
+    def update(self):
+        self.age += 1
+
+    def is_dead(self):
+        return self.age >= self.life
+
+    def draw(self, surface):
+        t = self.age / self.life
+        if t >= 1:
+            return
+        tint = self.COLORS[self.kind]
+        pad = self.radius + 12
+        layer = effect_layer(surface, (2 * pad + 1, 2 * pad + 1))
+        center = (pad, pad)
+        # Water drag slows the first shock front while the bubbles keep rising.
+        spread = 1 - (1 - t) ** 5
+        flash = max(0, 1 - t * 2.5)
+        if flash:
+            draw_glow(layer, center, self.radius, tint, round(255 * flash))
+            draw_glow(layer, center, 23, (255, 255, 242), round(255 * flash))
+        if self.kind == 'gold' and t < .7 and self.count > 16:
+            size = self.radius * (.54 + 1.54 * spread)
+            skill_sprite(layer, 'defeat-splash', center, (size, size),
+                         opacity=round(255 * min(1, (.7 - t) * 2.6)))
+        if self.kind == 'ice' and t < .65:
+            size = self.radius * (1 + .9 * spread)
+            skill_sprite(layer, 'thaw-shards', center, (size, size), opacity=round(255 * (1 - t / .65)))
+
+        phase = self.x * .071 + self.y * .047
+        for index in range(self.count):
+            angle = phase + index * self.GOLDEN_ANGLE
+            dx, dy = math.cos(angle), math.sin(angle)
+            variation = (index * 37 % 83) / 83
+            distance = self.radius * (.28 + .68 * variation) * spread
+            x, y = pad + dx * distance, pad + dy * distance
+            if index % 5 == 0:
+                x += math.sin(angle + t * 8) * 4
+                y = pad + dy * distance * .57 - t * t * self.radius * .47
+                draw_bubble(layer, (x, y), 3 + variation * 4, tint,
+                            round(235 * min(1, (1 - t) * 2)))
+                continue
+
+            fade = max(0, 1 - t / (.46 + .5 * variation))
+            if not fade:
+                continue
+            alpha = round(255 * min(1, fade * 2))
+            y += t * t * 13
+            if index % 4 == 0:
+                size = (2 + 4 * variation) * fade
+                draw_glow(layer, (x, y), 10, tint, alpha)
+                Draw.polygon(layer, (255, 255, 243, alpha),
+                             [(x, y - size * 1.6), (x + 1, y - 1), (x + size, y), (x + 1, y + 1),
+                              (x, y + size * 1.6), (x - 1, y + 1), (x - size, y), (x - 1, y - 1)])
+            elif index % 3 == 0:
+                length = self.radius * .23 * fade
+                Draw.line(layer, (*tint, alpha), (x - dx * length, y - dy * length), (x, y), 2)
+                Draw.circle(layer, (255, 254, 230, alpha), (x, y), 1)
+            else:
+                color = tint if index % 2 else (177, 250, 255)
+                Draw.circle(layer, (*color, alpha), (x, y), 1 + round(1.5 * variation * fade))
+        blit_effect(surface, layer, (self.x - pad, self.y - pad))
+
+
 class Explosion:
     def __init__(self, x, y, color=(255, 180, 60), count=18, *, heavy=True, element=None):
         self.heavy = heavy
@@ -1354,6 +1434,15 @@ class Explosion:
 
     def draw(self, surf):
         t = self.age / self.life
+        if self.element == 'sniper_plasma':
+            draw_sniper_blast(surf, (self.x, self.y), self.shockwave_radius, t, self.sparks)
+            return
+        if self.element == 'torpedo':
+            draw_torpedo_blast(surf, (self.x, self.y), self.shockwave_radius, t, self.sparks)
+            return
+        if self.element in ('sonar_break', 'sonar_hit'):
+            draw_sonar_impact(surf, (self.x, self.y), t, self.sparks, boss=self.element == 'sonar_hit')
+            return
         if self.element == 'fire_shield':
             draw_player_impact(surf, (self.x, self.y), t, self.color)
             return

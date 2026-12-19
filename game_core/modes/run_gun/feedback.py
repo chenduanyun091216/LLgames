@@ -123,6 +123,11 @@ class CombatFeedback:
     def draw(self, target):
         for effect in self.explosions:
             t = effect.age / effect.life
+            if effect.element == 'sniper_plasma':
+                diameter = 33 + 92 * (1 - (1 - t) ** 6)
+                effect_sprite(target, 'effects/skills/sniper-plasma.png', effect.x, effect.y,
+                              diameter, diameter, opacity=255 * min(1, (1 - t) * 1.55) ** 2)
+                continue
             size = (33 if effect.heavy else 15) * (1 + 1.5 * t)
             art = {'ice': 'ice_blades', 'water': 'water_aura', 'radiation': 'cyan_bolt',
                    'fire': 'blast'}.get(effect.element, 'blast' if effect.heavy else 'muzzle')

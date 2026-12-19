@@ -2544,7 +2544,7 @@ class MobileWebTests(unittest.TestCase):
                         self.assertEqual(boss.next_death_laser_time, laser_time)
 
     def test_early_boss_timer_and_health_casts_are_independent(self):
-        for level in range(1, 7):
+        for level in (1, 3, 4, 5, 6):
             with self.subTest(level=level):
                 game = self.game
                 game._start_game('easy', level)
@@ -2581,19 +2581,25 @@ class MobileWebTests(unittest.TestCase):
         self.assertTrue(game._try_boss_signature(opening.end_at))
         self.assertEqual(boss.next_signature_time, 11000)
 
-    def test_crab_timer_ignores_living_summons_and_their_deaths(self):
+    def test_crab_summon_cap_counts_groups_with_at_least_one_survivor(self):
         game = self.game
-        game._start_game('easy', 2)
-        game._trigger_boss()
-        boss = game.boss
-        game._try_boss_signature(3000, opening=True)
-        game._update_boss_signature(boss.signature.end_at)
-        self.assertEqual(len(game.enemies), 2)
-        self.assertTrue(game._try_boss_signature(11000))
-        self.assertEqual(boss.next_signature_time, 19000)
-        for enemy in game.enemies[:]:
-            game._kill_enemy(enemy)
-        self.assertEqual(boss.next_signature_time, 19000)
+        for difficulty, cap in (('easy', 1), ('medium', 2), ('hard', 3)):
+            with self.subTest(difficulty=difficulty):
+                game._start_game(difficulty, 2)
+                game._trigger_boss()
+                boss = game.boss
+                now = 3000
+                for i in range(cap):
+                    self.assertTrue(game._try_boss_signature(now, opening=i == 0))
+                    game._update_boss_signature(boss.signature.end_at)
+                    now = boss.next_signature_time
+                self.assertEqual(len(game.enemies), 2 * cap)
+                self.assertFalse(game._try_boss_signature(now))
+                first, second = game.enemies[:2]
+                game._kill_enemy(first)
+                self.assertFalse(game._try_boss_signature(now))
+                game._kill_enemy(second)
+                self.assertTrue(game._try_boss_signature(now))
 
     def test_abyss_bites_use_dedicated_sprites_without_rotation(self):
         from game_core.bosses.skills import BossSignature, BITE_REPEAT_MS

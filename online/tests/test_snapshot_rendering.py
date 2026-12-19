@@ -19,6 +19,32 @@ class SnapshotTests(unittest.TestCase):
         pygame.init()
         pygame.display.set_mode((960,720))
 
+    def test_defeat_bursts_match_host_pixels_and_expire_after_a_group_kill(self):
+        game = self.world()
+        game.particles.clear()
+        game.enemies = [E.Enemy(config.NORMAL_ENEMIES[0]) for _ in range(9)]
+        game.enemies[1].frozen = True
+        for index, enemy in enumerate(game.enemies[:]):
+            enemy.x, enemy.y = 100 + index * 75, 200
+            game._kill_enemy(enemy, defeat_effect='sonar_break' if index == 2 else None)
+        for _ in range(8):
+            game._update_combat_effects()
+        self.assertEqual([burst.kind for burst in game.particles[:3]], ['gold', 'ice', 'sonar'])
+        self.assertLess(game.particles[-1].count, game.particles[0].count)
+        view = Presentation(pygame.Surface((960, 720)))
+        view.apply(json.loads(json.dumps(encode_world(game))))
+        frames = []
+        for scene in (game, view.view):
+            frame = pygame.Surface((960, 720), pygame.SRCALPHA)
+            for burst in scene.particles:
+                burst.draw(frame)
+            self.assertTrue(frame.get_bounding_rect())
+            frames.append(pygame.image.tostring(frame, 'RGBA'))
+        self.assertEqual(*frames)
+        for _ in range(60):
+            game._update_combat_effects()
+        self.assertFalse(game.particles)
+
     def test_browser_whale_intro_follows_the_host_clock(self):
         from online.adapters.core_adapter import OnlineGame
         from online.shared.world import _LAYOUT_FIELDS

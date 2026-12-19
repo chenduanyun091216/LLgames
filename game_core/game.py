@@ -38,10 +38,10 @@ from .visuals import (blit_label, draw_electric_arc, draw_glow, draw_muzzle_flas
                       draw_tidal_surge, draw_water_drift, draw_water_heal, panel_surface)
 from .sounds import music_volume_percent, play_sound, set_music_volume_percent, start_music
 from .entities import (
-    Player, Enemy, Bullet, Coin, GiftBoat, Particle, Explosion,
+    Player, Enemy, Bullet, Coin, GiftBoat, Particle, Explosion, DefeatBurst,
     FireWall, IceFloor, SkillProjectile,
     MagneticStorm, RadiationLaser, Lightning, Boss, BossProjectile,
-    SpinningDarts, DragonFireball, add_defeat_effect, add_hit_effect, draw_ice_status,
+    SpinningDarts, DragonFireball, add_hit_effect, draw_ice_status,
 )
 from .bosses.skills import BOSS_COLORS, CRAB_BUBBLE_BURST_MS, CRAB_BUBBLE_COLORS, BossSignature, SIGNATURES, circle_hits_rect
 from .bosses.orochi import OrochiBoss, OrochiSideOrb
@@ -53,7 +53,7 @@ from .bosses.trench import (ShieldfishBoss, TrenchBolt, TrenchSpire, cannon_shot
 from .bosses.special import CrescentWave, NiuBoss, NiuShieldShard, ReturningAxe, ZongBomb, ZongBoss, ZongReflectBullet
 from .character_fields import (FIELD_TIMER_SIZE, delay_boss_actions, draw_air_wave, draw_player_fields,
                                draw_player_fire_armor, draw_swift_tide, is_flying_enemy_shot)
-from . import minion_encounters
+from . import minion_encounters, submarine
 from .minion_warning_art import draw_leak_warning, draw_minion_link
 from .ocean_skills import (OCEAN_BLIND_MS, OCEAN_GRIP_GRACE_MS, OCEAN_GRIP_MS, OceanSkillShot,
                            draw_legacy_minion_windups, draw_linked_needles, draw_ocean_blindness, draw_player_ocean_stain,
@@ -249,6 +249,9 @@ class Game:
         self.player.sprite_asset = 'players/player1.png'
         self.enemies = []; self.bullets = []; self.coins = []; self.particles = []
         self.gift_boxes = []
+        self.submarine = None
+        self.submarine_torpedoes = []
+        self.submarine_sonars = []
         self.gift_boats = []
         self.salvage_at = None
         self.salvage = None
@@ -414,10 +417,14 @@ class Game:
         if arena_changed and self.salvage is not None:
             salvage.place_targets(self.salvage, self.chapter if self.infinite_mode else self.current_level)
         if arena_changed:
+            if self.submarine and self.submarine.pilot is None:
+                self.submarine.x = config.battle_center_x()
+                self.submarine.y = config.SCREEN_HEIGHT / 2
+                self.submarine.boarding = None
             old_left, old_right, old_bottom = previous_area
             horizontal_scale = (config.GAME_AREA_RIGHT - config.GAME_AREA_LEFT) / (old_right - old_left)
             vertical_scale = max(1, config.GAME_AREA_BOTTOM) / max(1, old_bottom)
-            resized_entities = (self.coins, self.gift_boxes)
+            resized_entities = (self.coins, self.gift_boxes, self.submarine_torpedoes, self.submarine_sonars)
             if not self.infinite_mode:
                 resized_entities += (self.players, self.enemies, self.bullets,
                                      self.enemy_projectiles, self.boss_projectiles)
@@ -427,6 +434,10 @@ class Game:
                     entity.y *= vertical_scale
                     if isinstance(entity, Enemy):
                         entity.speed *= vertical_scale
+                    elif isinstance(entity, submarine.Torpedo):
+                        entity.trail = [
+                            (round(config.GAME_AREA_LEFT + (x - old_left) * horizontal_scale),
+                             round(y * vertical_scale)) for x, y in getattr(entity, 'trail', ())]
                     elif isinstance(entity, Player):
                         entity.geyser_lift_y *= vertical_scale
                         if entity.ocean_push:
@@ -1200,6 +1211,7 @@ class Game:
     def _begin_run(self, start_level=1, *, keep_loadout=False):
         self._reset_campaign_totals(start_level)
         self._reset_combat_stats()
+        self._reset_submarine()
         self.player_hit_impact = None
         self.selecting_infinite_mode = False
         self.player.x = config.battle_center_x()
@@ -1274,6 +1286,7 @@ class Game:
         self.boss = None; self.boss_projectiles.clear(); self.enemy_projectiles.clear()
         self.enemies.clear(); self.bullets.clear(); self.coins.clear(); self.gift_boxes.clear(); self.explosions.clear()
         self.gift_boats.clear()
+        self._reset_submarine()
         self.factory_link_attempts = set()
         self.temple_rifts_at = 0
         self.enemy_volley_times = []
@@ -1299,6 +1312,8 @@ class Game:
         self._start_infinite_chapter(now)
 
     def _start_infinite_chapter(self, now):
+        self.submarine_torpedoes.clear()
+        self.submarine_sonars.clear()
         self.finale_whale = None
         self.next_ocean_skill_at = 0
         self._clear_character_fields()
@@ -1484,6 +1499,7 @@ class Game:
             self.reset()
             return
         self.campaign_restarts += 1
+        self._reset_submarine()
         now = config.game_ticks()
         for key, value in checkpoint['fields'].items():
             setattr(self, key, value)
@@ -1730,9 +1746,11 @@ class Game:
         self.state = self.infinite_resume_state
 
     def _level_complete(self):
+        self.submarine_torpedoes.clear()
+        self.submarine_sonars.clear()
         self.salvage_at = self.salvage = None
         self.gift_boats.clear()
-        self.explosions.clear()
+        self.explosions[:] = [ex for ex in self.explosions if ex.element in submarine.IMPACT_EFFECTS or ex.element == 'sniper_plasma']
         self._burst_remaining_enemies()
         self.bullets.clear()
         self.enemy_projectiles.clear()
@@ -2186,6 +2204,9 @@ class Game:
     def _open_gift_box(self, box, now, *, credit=None):
         self.explosions.append(Explosion(box.x, box.y, (255, 215, 80), 26))
         self.particles.append(Particle(box.x, box.y, (255, 235, 130), 22))
+        if self.submarine is None and random.random() < submarine.DROP_CHANCE:
+            self.submarine = submarine.Submarine()
+            play_sound('water_cast')
         if box.kind == 'lightning':
             self.gift_lightning_credit = credit
             self.gift_lightning_remaining = 3 if self.infinite_mode else 2
@@ -2205,6 +2226,107 @@ class Game:
             play_sound('coin')
         elif box.kind == 'haste':
             self._grant_team_haste(now, GIFT_BUFF_MS)
+
+    def _reset_submarine(self):
+        self.submarine = None
+        self.submarine_torpedoes.clear()
+        self.submarine_sonars.clear()
+
+    def _break_submarine(self, player):
+        self.submarine = None
+        self.explosions.append(Explosion(*player.rect().center, (255, 163, 74), 28, element='fire'))
+        play_sound('grenade')
+
+    def _block_with_submarine(self, player, amount, now):
+        hull = self.submarine
+        if (amount <= 0 or hull is None or hull.pilot is not player or now >= hull.expires_at):
+            return False
+        hull.hits_left -= 1
+        x, y = player.rect().center
+        self._spawn_hit_effect(x, y, (255, 210, 109), True)
+        play_sound('player_hit')
+        if not hull.hits_left:
+            self._break_submarine(player)
+        return True
+
+    def _update_submarine(self, now):
+        hull = self.submarine
+        if hull is not None:
+            pilot = hull.pilot
+            if pilot is not None and (now >= hull.expires_at or pilot not in self.players):
+                self._break_submarine(pilot)
+            else:
+                hull.update(self.players, now)
+                if hull.pilot is not None:
+                    x, y = hull.pilot.rect().center
+                    origin = (x, y - submarine.HULL_SIZE[1] // 2)
+                    credit = attack_credit(hull.pilot, hull.pilot.character)
+                    if now >= hull.next_torpedo:
+                        launch = (origin[0], max(20, origin[1] - 23))
+                        self.submarine_torpedoes.append(submarine.Torpedo(launch, now, credit))
+                        hull.next_torpedo = now + submarine.TORPEDO_INTERVAL_MS
+                    if now >= hull.next_sonar:
+                        self.submarine_sonars.append(submarine.Sonar(origin, now, credit))
+                        hull.next_sonar = now + submarine.SONAR_INTERVAL_MS
+                        play_sound('water_cast')
+        if not self.submarine_torpedoes and not self.submarine_sonars:
+            return False
+        for shot in self.submarine_torpedoes[:]:
+            if now < shot.launch_at:
+                continue
+            if now >= shot.launch_at + shot.LIFE_MS:
+                self.submarine_torpedoes.remove(shot)
+                continue
+            targets = [enemy.rect() for enemy in self.enemies if enemy.y + enemy.h > 0]
+            if self.boss:
+                targets.extend(self.boss.hitboxes())
+            if shot.advance(targets):
+                self.submarine_torpedoes.remove(shot)
+                if self._explode_submarine_torpedo(shot):
+                    return True
+        for wave in self.submarine_sonars[:]:
+            if now <= wave.started_at:
+                continue
+            if now >= wave.started_at + wave.TRAVEL_MS:
+                self.submarine_sonars.remove(wave)
+            sector = [(wave.x, wave.y), *wave.outline(now)]
+            for enemy in self.enemies[:]:
+                if enemy.y + enemy.h > 0 and wave.intersects(enemy.rect(), sector):
+                    self._record_combat_damage(enemy, wave.credit, enemy.remaining_health('pistol'))
+                    self._kill_enemy(enemy, linked=True, defeat_effect='sonar_break')
+            if self.boss and self.boss not in wave.hit:
+                hitbox = next((rect for rect in self.boss.hitboxes() if wave.intersects(rect, sector)), None)
+                if hitbox is not None:
+                    wave.hit.add(self.boss)
+                    damage = self._hit_target(self.boss, wave.credit, 'pistol', self.boss.max_hp * .40,
+                                              hit_rect=pygame.Rect(*hitbox.center, 1, 1))
+                    if damage > 0:
+                        self.explosions.append(Explosion(*hitbox.center, (115, 251, 239), 22,
+                                                         element='sonar_hit'))
+            if self._settle_boss_if_killed():
+                return True
+        return False
+
+    def _explode_submarine_torpedo(self, shot):
+        radius = shot.BLAST_RADIUS
+        explosion = Explosion(shot.x, shot.y, (255, 159, 61), 36, element='torpedo')
+        explosion.shockwave_radius = radius
+        self.particles.append(Particle(shot.x, shot.y, (255, 211, 112), 26))
+        play_sound('grenade')
+        for enemy in self.enemies[:]:
+            if circle_hits_rect(enemy.rect(), shot.x, shot.y, radius):
+                damage = max(12, (enemy.max_hp or 0) * .85)
+                self._hit_target(enemy, shot.credit, 'pistol', damage)
+                if enemy.is_killed('pistol'):
+                    self._kill_enemy(enemy)
+        if self.boss:
+            hitbox = next((rect for rect in self.boss.hitboxes()
+                           if circle_hits_rect(rect, shot.x, shot.y, radius)), None)
+            if hitbox is not None:
+                self._hit_target(self.boss, shot.credit, 'pistol', self.boss.max_hp * .25,
+                                 hit_rect=pygame.Rect(*hitbox.center, 1, 1))
+        self.explosions.append(explosion)
+        return self._settle_boss_if_killed()
 
     def _grant_team_haste(self, now, duration):
         for player in self.players:
@@ -2720,13 +2842,15 @@ class Game:
         if self.player.block_with_fire_shield(amount, now):
             self._fire_shield_impact(self.player, now, sound=hit_feedback)
             return False
+        self.player_invincible_until = now + (650 if self.infinite_mode else (850, 650, 550)[self._campaign_tier()])
+        if self._block_with_submarine(self.player, amount, now):
+            return False
         self.player_hp -= amount
         if amount > 0:
             self.player.animation_hit_at = now
         if hit_feedback and amount > 0:
             self.player_hit_impact = (pygame.time.get_ticks(), self.player.rect().center)
             play_sound('player_hit')
-        self.player_invincible_until = now + (650 if self.infinite_mode else (850, 650, 550)[self._campaign_tier()])
         if self.player_hp <= 0:
             self._player_defeated(reason)
             return True
@@ -2844,7 +2968,10 @@ class Game:
         owner = sp.source_player if weapon_shot else sp.owner
         credit = self._bullet_combat_credit(sp) if weapon_shot else sp.combat_credit
         damage = sp.damage * self._attack_damage_mult(owner, now)
-        explosion = Explosion(sp.x, sp.y, (255, 123, 36), 16, element='fire')
+        if weapon_shot:
+            explosion = Explosion(sp.x, sp.y, (70, 176, 255), 28, element='sniper_plasma')
+        else:
+            explosion = Explosion(sp.x, sp.y, (255, 123, 36), 16, element='fire')
         explosion.shockwave_radius = radius
         self.explosions.append(explosion)
         for enemy in self.enemies[:]:
@@ -2853,7 +2980,8 @@ class Game:
             y = max(rect.top, min(sp.y, rect.bottom))
             if math.hypot(x - sp.x, y - sp.y) <= radius and not self._show_immune(enemy, now):
                 self._hit_target(enemy, credit, 'sniper', damage)
-                self._spawn_hit_effect(x, y, (255, 123, 36), enemy.is_large, element='fire')
+                if not weapon_shot:
+                    self._spawn_hit_effect(x, y, (255, 123, 36), enemy.is_large, element='fire')
                 if enemy.is_killed('sniper'):
                     self._kill_enemy(enemy)
         if include_boss and self.boss:
@@ -3172,6 +3300,7 @@ class Game:
             target.hit_by(weapon, damage, **kwargs)
             loss = before - (sum(parts) if parts is not None else max(0, target.hp))
         self._record_combat_damage(target, credit, loss)
+        return loss
 
     def _detonate_rifle_bullet(self, b, now, target):
         self.bullets.remove(b)
@@ -3425,6 +3554,8 @@ class Game:
         keys = pygame.key.get_pressed()
         self._move_player_from_controls(self.player, keys, now)
         self._expire_water_temp_hp(now)
+        if self._update_submarine(now):
+            return
         self._update_salvage(now)
         if (self._mobile_fire_active() or self._key_pressed(keys, 'p1_shoot')) and self.player.can_shoot(now):
             self._shoot(now, self.player)
@@ -3759,9 +3890,10 @@ class Game:
             return False
         health_cast = not self.infinite_mode and boss.signature_health_pending
         timed_cast = opening or now >= boss.next_signature_time
-        if (self.infinite_mode and key == 'boss_crab'
-                and any(enemy.chase_color is not None for enemy in self.enemies)):
-            return False
+        if not self.infinite_mode and key == 'boss_crab':
+            live_groups = {enemy.crab_summon_group for enemy in self.enemies if enemy.chase_color is not None}
+            if len(live_groups) >= self._campaign_tier() + 1:
+                return False
         if (key == 'boss'
                 and (boss.laser_warning_start or now < boss.laser_active_until)):
             return False
@@ -3771,7 +3903,7 @@ class Game:
         if timed_cast:
             if not self.infinite_mode:
                 boss.next_signature_time = now + 8000 if opening else boss.next_signature_time + 8000
-            elif key not in ('boss', 'boss_crab'):
+            elif key != 'boss':
                 boss.next_signature_time = now + self._infinite_signature_repeat_ms()
         else:
             boss.signature_health_pending = False
@@ -3819,6 +3951,7 @@ class Game:
         definition = next(edef for edef in ENEMY_DEFS if edef['key'] == 'crab')
         crab = Enemy(definition)
         crab.chase_color = CRAB_BUBBLE_COLORS[index]
+        crab.crab_summon_group = signature.impact_at
         crab.chase_side = (-1, 1)[index]
         # 召唤蟹按小怪曲线成长，进到后续轮次也能及时清掉。
         if self.infinite_mode:
@@ -3877,6 +4010,9 @@ class Game:
         if self.player.block_with_fire_shield(self.player_hp, now):
             self.player.x, self.player.y = self.boss.swallow_origins[0][1]
             self._fire_shield_impact(self.player, now, sound=True)
+            return
+        if self._block_with_submarine(self.player, self.player_hp, now):
+            self.player.x, self.player.y = self.boss.swallow_origins[0][1]
             return
         self.player_hp = 0
         self._player_defeated('被远古巨鲸吸入！')
@@ -4019,6 +4155,8 @@ class Game:
             return
         self._move_player_from_controls(self.player, keys, now)
         self._expire_water_temp_hp(now)
+        if self._update_submarine(now):
+            return
         if not frozen and self._update_boss_actor(now):
             return
         if self.infinite_mode:
@@ -4421,6 +4559,7 @@ class Game:
             return
         self.combat_stats.record(credit, defeated=True)
         self.chapter += 1
+        self.particles.append(DefeatBurst(*b.rect().center, boss=True))
         if not isinstance(b, OrochiBoss):
             self.particles.append(Particle(b.x, b.y+b.h//2, (255, 200, 50), 30))
             self.explosions.append(Explosion(b.x, b.y+b.h//2, (255, 130, 70), 28))
@@ -5037,7 +5176,7 @@ class Game:
                 e, now, player_bounds=self._player_horizontal_limits(self.player)))
         return e
 
-    def _kill_enemy(self, e, *, linked=False):
+    def _kill_enemy(self, e, *, linked=False, defeat_effect=None):
         if e not in self.enemies or (e.factory_link_until and not linked): return
         attacker = getattr(e, 'last_combat_credit', None)
         self.combat_stats.record(attacker, defeated=True)
@@ -5054,12 +5193,6 @@ class Game:
             gold, credit = (0, 0) if group.rewarded else (group.gold, 1)
             group.rewarded = True
         self.enemies.remove(e); self.kill_count += credit; self.level_kills += credit
-        if (self.infinite_mode and e.chase_color is not None and self.boss
-                and self.boss.bdef['key'] == 'boss_crab'):
-            signature = self.boss.signature
-            if ((signature is None or all(signature.bubble_released))
-                    and not any(enemy.chase_color is not None for enemy in self.enemies)):
-                self.boss.next_signature_time = config.game_ticks() + self._infinite_signature_repeat_ms()
         if not self.infinite_mode:
             self.campaign_enemies_defeated += 1
         if credit and any(player.character == 'water' for player in self.players):
@@ -5080,7 +5213,13 @@ class Game:
             for _ in range(gold):
                 x = max(left, min(right, cx + random.randint(-10, 10)))
                 self.coins.append(Coin(x, cy + random.randint(-5, 5), 1))
-        add_defeat_effect(self.explosions, self.particles, cx, cy, heavy=e.is_large, frozen=e.frozen)
+        sonar = defeat_effect == 'sonar_break'
+        compact = sum(isinstance(effect, DefeatBurst) for effect in self.particles) >= 6
+        self.particles.append(DefeatBurst(cx, cy, heavy=e.is_large, frozen=e.frozen,
+                                          sonar=sonar, compact=compact))
+        if sonar:
+            self.explosions.append(Explosion(cx, cy, (115, 251, 239), 16 if e.is_large else 11,
+                                             element=defeat_effect))
         whale = self.finale_whale
         if whale and self.boss is whale and e.whale_summoned:
             balance = config.WHALE_MINIONS
@@ -5501,6 +5640,14 @@ class Game:
         for c in self.coins: c.draw(config.SCR)
         for boat in self.gift_boats: boat.draw(config.SCR)
         for box in self.gift_boxes: box.draw(config.SCR)
+        if self.submarine and self.submarine.pilot is None:
+            x, y = self.submarine.x, self.submarine.y
+            surface = self._combat_surface((x, y))
+            self.submarine.draw(surface, now)
+            blit_label(surface, self.font_tiny, '靠近并停留 1 秒登艇', (185, 255, 245),
+                       (x, y - submarine.HULL_SIZE[1] // 2 - 11), 16, bold=True)
+        for attack in (*self.submarine_torpedoes, *self.submarine_sonars):
+            attack.draw(config.SCR, now)
         if self.salvage and not self.salvage['result']:
             self._draw_salvage_items(now)
         for b in self.bullets: self._draw_combat_entity(b)
@@ -5513,9 +5660,12 @@ class Game:
                 self._draw_combat_entity(ep)
         for p in self.particles: self._draw_combat_entity(p)
         armor_impacts = []
+        foreground_impacts = []
         for ex in self.explosions:
             if ex.element == 'fire_shield':
                 armor_impacts.append(ex)
+            elif ex.element in submarine.IMPACT_EFFECTS or ex.element == 'sniper_plasma':
+                foreground_impacts.append(ex)
             else:
                 self._draw_combat_entity(ex)
         for fw in self.fire_walls: self._draw_combat_entity(fw)
@@ -5567,6 +5717,8 @@ class Game:
                     distance = max(0, config.SCREEN_HEIGHT - shot.y)
                     Draw.line(config.SCR, (255, 150, 65), (int(shot.x), int(shot.y)),
                                      (int(shot.x + math.tan(angle) * distance), config.SCREEN_HEIGHT), 3)
+        for impact in foreground_impacts:
+            impact.draw(config.SCR)
         self._draw_muzzle_flashes()
         self._draw_skill_flash()
         slow_until = max((player.snow_slow_until for player in self.players), default=0)
@@ -5612,7 +5764,10 @@ class Game:
                 if travel < .92:
                     player.draw(player_surface, visual_scale=visual_scale * max(.08, 1 - travel))
                 continue
-            player.draw(player_surface, visual_scale=visual_scale)
+            if self.submarine and self.submarine.pilot is player and now < self.submarine.expires_at:
+                self.submarine.draw(player_surface, now)
+            else:
+                player.draw(player_surface, visual_scale=visual_scale)
             self._draw_invincible_shield(player)
             draw_player_ocean_stain(player_surface, player, now, visual_scale)
             hitbox = player.rect()

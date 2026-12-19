@@ -394,10 +394,12 @@ class OnlineGame(Game):
         if p.block_with_fire_shield(amount, now):
             self._fire_shield_impact(p, now, sound=hit_feedback)
             return False
+        p.invincible_until = now + (650 if self.infinite_mode else (850, 650, 550)[self._campaign_tier()])
+        if self._block_with_submarine(p, amount, now):
+            return False
         p.hp = max(0, p.hp - amount)
         if amount > 0:
             p.animation_hit_at = now
-        p.invincible_until = now + (650 if self.infinite_mode else (850, 650, 550)[self._campaign_tier()])
         if p.hp <= 0:
             p.alive = False
             self.combat_stats.record_death(p)
@@ -438,6 +440,8 @@ class OnlineGame(Game):
             with self._for_player(player):
                 player.invincible_until = min(player.invincible_until, now)
                 self._damage_player(now, player.hp, '被远古巨鲸吸入！')
+                if player.alive:
+                    player.x, player.y = origins.get(player, (player.x, player.y))
 
     def _resolve_leak(self, enemy, now):
         self.enemies.remove(enemy)

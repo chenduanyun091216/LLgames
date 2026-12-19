@@ -835,7 +835,7 @@ class RunGun:
             bullet.angle += max(-7, min(7, turn))
 
     def split_missile(self, missile, now, point):
-        self.encounter.effect('evac_blast', point, self.MISSILE_COLOR, heavy=True)
+        self.encounter.effect('evac_blast', point, self.MISSILE_COLOR, heavy=True, element='sniper_plasma')
         # Fan away from the impact first so the children can clear the target or wall.
         for offset in self.SUBMISSILE_SPREAD:
             child = Bullet(*point, config.WEAPON_DEFS['sniper'], 'sniper', missile.character,

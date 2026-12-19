@@ -2,7 +2,7 @@
 import math
 import weakref
 import pygame
-from game_core import config, entities as E
+from game_core import config, entities as E, submarine
 from game_core.ocean_skills import OceanHazard, OceanSkillShot
 from game_core.bosses.skills import BossSignature
 from game_core.bosses.leviathan import LeviathanBoss
@@ -24,6 +24,7 @@ SCHEMA = {
     'GiftBox': 'breath_start_time kind radius speed x y'.split(),
     'GiftBoat': 'facing frame x y'.split(),
     'Particle': 'particles'.split(),
+    'DefeatBurst': 'x y age life radius count kind'.split(),
     'Explosion': 'age color element heavy life shockwave_radius sparks x y'.split(),
     'FireWall': 'h last_damage_time lifetime spawn_time speed w x y'.split(),
     'IceFloor': 'alive freeze_radius gaps h hits_left speed w x y'.split(),
@@ -57,6 +58,9 @@ SCHEMA['OrochiFireball'] = SCHEMA['BossProjectile'] + ['color']
 SCHEMA['OrochiSideOrb'] = SCHEMA['BossProjectile'] + ['ice']
 SCHEMA['OceanSkillShot'] = SCHEMA['BossProjectile'] + (
     'motion shape travel size effect chain_key chain_index'.split())
+SCHEMA['Submarine'] = 'x y pilot boarding boarding_since expires_at hits_left'.split()
+SCHEMA['Torpedo'] = 'x y direction launch_at trail'.split()
+SCHEMA['Sonar'] = 'x y started_at reach'.split()
 SCHEMA['OceanHazard'] = 'angle expires_at radii shape tint x y'.split()
 SCHEMA['MechaLizardBoss'] = SCHEMA['Boss'] + 'skill_index current_skill skill_started_at self_telegraphed'.split()
 SCHEMA['AncientWhaleBoss'] = SCHEMA['MechaLizardBoss'] + ['suction_start_hp', 'swim_direction', 'swim_turn_at']
@@ -68,7 +72,7 @@ SCHEMA['TrenchBolt'] = SCHEMA['AbyssProjectile'] + 'kind launched'.split()
 SCHEMA['Enemy'] += ('factory_kind factory_link_until temple_kind ocean_dash ocean_dash_target '
                     'ocean_action_until ocean_guard_until trench_partner trench_guard_until').split()
 CLASSES = {name: getattr(E, name) for name in (
-    'Player Enemy Bullet Coin GiftBox GiftBoat Particle Explosion FireWall IceFloor SkillProjectile '
+    'Player Enemy Bullet Coin GiftBox GiftBoat Particle DefeatBurst Explosion FireWall IceFloor SkillProjectile '
     'Lightning MagneticStorm RadiationLaser SpinningDarts BossProjectile DragonFireball Boss').split()}
 CLASSES.update({name: getattr(S, name) for name in (
     'NiuBoss ZongBoss ReturningAxe CrescentWave ZongBomb ZongFireball ZongReflectBullet NiuFanBullet NiuShieldShard').split()})
@@ -78,7 +82,8 @@ CLASSES.update(BossSignature=BossSignature, OrochiBoss=O.OrochiBoss, OrochiFireb
 CLASSES['OrochiSideOrb'] = O.OrochiSideOrb
 CLASSES['OceanSkillShot'] = OceanSkillShot
 CLASSES['OceanHazard'] = OceanHazard
-COLLECTIONS = 'enemies bullets coins gift_boxes gift_boats particles explosions fire_walls ice_floors skill_projectiles magnetic_storms radiation_lasers lightnings dart_shields boss_projectiles warned_boss_shots enemy_projectiles ocean_hazards'.split()
+CLASSES.update(Submarine=submarine.Submarine, Torpedo=submarine.Torpedo, Sonar=submarine.Sonar)
+COLLECTIONS = 'enemies bullets coins gift_boxes gift_boats particles explosions fire_walls ice_floors skill_projectiles magnetic_storms radiation_lasers lightnings dart_shields boss_projectiles warned_boss_shots enemy_projectiles ocean_hazards submarine_torpedoes submarine_sonars'.split()
 GAME_FIELDS = 'trench_cannon_at trench_cannon_side background_scroll_ticks bg_transition_until current_level chapter infinite_mode infinite_background_level player_invincible_until level_title_until level_transition_end level_fade_in_until rage_banner_until gift_lightning_icon_until gift_lightning_remaining gift_fire_until gift_ice_until player_hp max_player_hp score infinite_deaths infinite_start_time infinite_music_variant infinite_boss_index victory_end campaign_elapsed_ms campaign_start_level campaign_bosses_defeated campaign_enemies_defeated campaign_deaths campaign_restarts revive_count kill_count level_kills leak_count lives warned_boss_shots_at laser_impacts water_heal_effects muzzle_flashes skill_flash'.split()
 GAME_FIELDS += ['enemy_freeze_until', 'ice_field_slot', 'radiation_wave', 'finale_whale']
 DATA_KEYS = set('x y vx vy life max_life color size start text until at kind key name is_large zongzong gold base_speed health_mult sprite_asset sprite_key enemy_key base_hp fixed_hp speed attack_interval projectile_count homing_chance laser_chance campaign_tier campaign_level warning duration h w radius released burst_at target_x target_y'.split()) | set(config.WEAPON_DEFS) | set(config.CHARACTER_DEFS) | set('fisher_grenade ice_balls water_heal lightning skill1 skill2 radiation_laser dart_shield fireball fire_wall ice_ball ice_floor magnetic_storm lightning_chain water_boost water_haste'.split())
@@ -164,6 +169,7 @@ def encode_world(game):
         # Older renderers reject extra game fields but ignore optional world sections.
         return {'version':1, 'time_ms':config.game_ticks(), 'game':fields, 'players':players,
                 'salvage':value(getattr(game, 'salvage', None)),
+                'submarine':value(getattr(game, 'submarine', None)),
                 'boss':entity(game.boss) if game.boss else None,
                 'collections':{k:[entity(o) for o in getattr(game,k,())] for k in COLLECTIONS}, 'objects':records}
     finally:

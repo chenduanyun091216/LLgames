@@ -6,6 +6,7 @@ from functools import lru_cache
 import pygame
 
 from .config import WEAPON_DEFS, make_font
+from .skill_art import skill_sprite
 from .render import Draw, RenderSurface, blit_effect, effect_layer
 
 
@@ -116,6 +117,96 @@ def draw_glow(surface, center, radius, color, opacity=255):
     else:
         glow.set_alpha(alpha)
         surface.blit(glow, position)
+
+
+def draw_sniper_wake(surface, trail, child):
+    if len(trail) < 2:
+        return
+    # The bright filament sits inside a wider blue halo along the actual turn.
+    width = 6 if child else 10
+    xs, ys = zip(*trail)
+    left, top = min(xs) - width, min(ys) - width
+    layer = effect_layer(surface, (max(xs) - left + width + 1, max(ys) - top + width + 1))
+    points = [(x - left, y - top) for x, y in trail]
+    for scale, color, alpha in ((1.8, (38, 88, 255), 72), (.85, (35, 155, 255), 175),
+                                (.29, (159, 233, 255), 252)):
+        for index, (start, end) in enumerate(zip(points, points[1:]), 1):
+            t = index / (len(points) - 1)
+            Draw.line(layer, (*color, round(alpha * t)), start, end, max(1, round(width * scale * t)))
+    blit_effect(surface, layer, (left, top))
+    draw_glow(surface, trail[-1], 11 if child else 20, (58, 189, 255), 220)
+
+
+def draw_sniper_blast(surface, origin, radius, progress, sparks):
+    pad = radius + 32
+    layer = effect_layer(surface, (pad * 2, pad * 2))
+    center = (pad, pad)
+    fade = 1 - progress
+    wave = round(radius * (.25 + .95 * (1 - fade ** 4)))
+    Draw.circle(layer, (38, 124, 255, round(120 * fade)), center, wave, 5)
+    Draw.circle(layer, (186, 250, 255, round(245 * fade)), center, wave, 1)
+    diameter = radius * (.55 + 1.58 * (1 - fade ** 6))
+    skill_sprite(layer, 'sniper-plasma', center, (diameter, diameter),
+                 opacity=round(255 * min(1, fade * 1.55) ** 2))
+    if progress < .23:
+        flash = round(255 * (1 - progress / .23))
+        draw_glow(layer, center, 37, (225, 252, 255), flash)
+        Draw.line(layer, (244, 255, 255, flash), (pad - wave, pad), (pad + wave, pad), 2)
+    for index, spark in enumerate(sparks):
+        dx, dy = spark['x'] - origin[0], spark['y'] - origin[1]
+        tip = (pad + dx * 1.43, pad + dy * 1.43)
+        tail = (pad + dx * 1.17, pad + dy * 1.17)
+        color = (255, 188, 69) if index % 3 == 0 else (149, 236, 255)
+        Draw.line(layer, (*color, round(250 * fade)), tail, tip, max(1, round(spark['size'] * fade * .65)))
+    blit_effect(surface, layer, (origin[0] - pad, origin[1] - pad))
+
+
+def draw_torpedo_blast(surface, origin, radius, progress, sparks):
+    pad = radius + 7
+    layer = effect_layer(surface, (2 * pad + 1, 2 * pad + 1))
+    cx, cy = origin
+    center = (pad, pad)
+    fade = 1 - progress
+    alpha = round(245 * fade)
+    wave = round(radius * (.18 + .82 * min(1, progress * 1.9)))
+    Draw.circle(layer, (255, 164, 54, alpha // 7), center, wave)
+    Draw.circle(layer, (255, 174, 61, alpha // 2), center, wave, 6)
+    Draw.circle(layer, (255, 240, 182, alpha), center, wave, 2)
+    draw_glow(layer, center, 67, (255, 129, 32), round(255 * fade ** 2))
+
+    diameter = radius * (.36 + 1.24 * min(1, progress * 3))
+    skill_sprite(layer, 'torpedo-blast', center, (diameter, diameter),
+                 opacity=round(255 * min(1, fade * 2) ** 2))
+    for spark in sparks:
+        dx, dy = spark['x'] - cx, spark['y'] - cy
+        tip = (pad + dx * 1.7, pad + dy * 1.7)
+        Draw.line(layer, (255, 218, 100, alpha), (pad + dx * 1.55, pad + dy * 1.55), tip,
+                  max(1, round(spark['size'] * fade)))
+    blit_effect(surface, layer, (cx - pad, cy - pad))
+
+
+def draw_sonar_impact(surface, origin, progress, sparks, *, boss=False):
+    pad = 92
+    layer = effect_layer(surface, (2 * pad + 1, 2 * pad + 1))
+    cx, cy = origin
+    fade = 1 - progress
+    alpha = round(255 * fade)
+    draw_glow(layer, (pad, pad), 49 if boss else 30, (72, 245, 236), alpha)
+    for i, spark in enumerate(sparks):
+        size = max(1, round(spark['size'] * fade))
+        x = pad + spark['x'] - cx
+        y = pad + spark['y'] - cy
+        color = (167, 255, 248) if i % 3 == 0 else (63, 220, 228)
+        Draw.rect(layer, (*color, alpha), (x - size, y - size, size * 2, size * 2))
+    if boss:
+        reach = round(12 + 32 * fade)
+        flash = (217, 255, 250, round(255 * fade ** 2))
+        for index in range(4):
+            angle = index * math.tau / 8
+            dx = math.cos(angle) * reach
+            dy = math.sin(angle) * reach
+            Draw.line(layer, flash, (pad - dx, pad - dy), (pad + dx, pad + dy), 2)
+    blit_effect(surface, layer, (cx - pad, cy - pad))
 
 
 def draw_player_impact(surface, position, progress, color):
