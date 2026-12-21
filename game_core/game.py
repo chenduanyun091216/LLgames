@@ -2262,10 +2262,9 @@ class Game:
                     x, y = hull.pilot.rect().center
                     origin = (x, y - submarine.HULL_SIZE[1] // 2)
                     credit = attack_credit(hull.pilot, hull.pilot.character)
-                    if now >= hull.next_torpedo:
+                    if now >= hull.next_torpedo and not self.submarine_torpedoes:
                         launch = (origin[0], max(20, origin[1] - 23))
                         self.submarine_torpedoes.append(submarine.Torpedo(launch, now, credit))
-                        hull.next_torpedo = now + submarine.TORPEDO_INTERVAL_MS
                     if now >= hull.next_sonar:
                         self.submarine_sonars.append(submarine.Sonar(origin, now, credit))
                         hull.next_sonar = now + submarine.SONAR_INTERVAL_MS
@@ -2277,12 +2276,18 @@ class Game:
                 continue
             if now >= shot.launch_at + shot.LIFE_MS:
                 self.submarine_torpedoes.remove(shot)
+                if hull is not None and hull.pilot is not None:
+                    hull.next_torpedo = now + submarine.TORPEDO_INTERVAL_MS
+                if self._explode_submarine_torpedo(shot):
+                    return True
                 continue
             targets = [enemy.rect() for enemy in self.enemies if enemy.y + enemy.h > 0]
             if self.boss:
                 targets.extend(self.boss.hitboxes())
             if shot.advance(targets):
                 self.submarine_torpedoes.remove(shot)
+                if hull is not None and hull.pilot is not None:
+                    hull.next_torpedo = now + submarine.TORPEDO_INTERVAL_MS
                 if self._explode_submarine_torpedo(shot):
                     return True
         for wave in self.submarine_sonars[:]:

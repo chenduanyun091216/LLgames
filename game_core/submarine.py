@@ -9,11 +9,11 @@ from .render import Draw, RenderSurface
 from .skill_art import skill_sprite
 from .visuals import draw_glow, draw_missile_trail
 
-DROP_CHANCE = .20
+DROP_CHANCE = .35
 BOARD_MS = 1000
 DRIVE_MS = 60000
-TORPEDO_INTERVAL_MS = 5000
-SONAR_INTERVAL_MS = 15000
+TORPEDO_INTERVAL_MS = 3000
+SONAR_INTERVAL_MS = 10000
 HULL_HITS = 3
 HULL_SIZE = (65, 112)
 IMPACT_EFFECTS = ('torpedo', 'sonar_break', 'sonar_hit')
@@ -133,7 +133,7 @@ class Torpedo:
             draw_glow(surface, point(-9), 20, (50, 224, 242), 180)
         angle = round(-90 - math.degrees(self.direction)) % 360
         draw_glow(surface, center, 22, (46, 253, 254), 195)
-        if not skill_sprite(surface, 'torpedo', center, (25, 39), angle=angle):
+        if not skill_sprite(surface, 'torpedo', center, (34, 53), angle=angle):
             Draw.line(surface, (255, 180, 52), point(-9), point(9), 9)
             Draw.circle(surface, (190, 255, 248), point(9), 4)
 

@@ -100,27 +100,33 @@ class SubmarineTests(unittest.TestCase):
         game._start_game('medium')
         game.submarine = Submarine()
         self.board(game, game.player, 1000)
-        game._update_submarine(6999)
+        game._update_submarine(4999)
         self.assertFalse(game.submarine_torpedoes)
-        game._update_submarine(7000)
+        game._update_submarine(5000)
         shot, = game.submarine_torpedoes
         start = shot.x, shot.y
         enemy = self.enemy(shot.x + 75, shot.y - 100, 10)
         nearby = self.enemy(shot.x + 125, shot.y - 110, 10)
         game.enemies[:] = [enemy, nearby]
         game.player.x -= 160
-        game._update_submarine(7999)
+        game._update_submarine(5999)
         self.assertEqual((shot.x, shot.y), start)
         self.assertFalse(shot.trail)
-        game._update_submarine(8000)
+        game._update_submarine(6000)
         self.assertGreater(shot.x, start[0])
         self.assertLess(shot.y, start[1])
         self.assertEqual(shot.trail[0], start)
         self.assertEqual(shot.trail[-1], (round(shot.x), round(shot.y)))
-        for now in range(8017, 8300, 17):
+        for now in range(6017, 6300, 17):
             game._update_submarine(now)
         self.assertFalse(game.enemies)
         self.assertFalse(game.submarine_torpedoes)
+        ready = game.submarine.next_torpedo
+        self.assertGreater(ready, 9000)
+        game._update_submarine(ready - 1)
+        self.assertFalse(game.submarine_torpedoes)
+        game._update_submarine(ready)
+        self.assertEqual(len(game.submarine_torpedoes), 1)
         blast, = (e for e in game.explosions if e.element == 'torpedo')
         self.assertEqual(blast.shockwave_radius, Torpedo.BLAST_RADIUS)
 
@@ -150,13 +156,13 @@ class SubmarineTests(unittest.TestCase):
         above = self.enemy(boss.x + 80, 200, 100000)
         below = self.enemy(boss.x, game.player.y + 90, 100000)
         game.enemies[:] = [above, below]
-        game._update_submarine(16999)
+        game._update_submarine(11999)
         self.assertFalse(game.submarine_sonars)
-        game._update_submarine(17000)
+        game._update_submarine(12000)
         self.assertEqual(len(game.submarine_sonars), 1)
         health = boss.hp
-        game._update_submarine(17300)
-        game._update_submarine(17400)
+        game._update_submarine(12300)
+        game._update_submarine(12400)
         self.assertEqual(game.enemies, [below])
         self.assertAlmostEqual(boss.hp, health - boss.max_hp * .40)
         self.assertEqual([e.element for e in game.explosions].count('sonar_break'), 1)
@@ -182,8 +188,8 @@ class SubmarineTests(unittest.TestCase):
         game._damage_player(3000, 1, 'test')
         self.assertEqual(hull.hits_left, 2)
         self.assertEqual(pilot.hp, pilot.max_hp)
-        game._update_submarine(17000)
-        config.campaign_time_ms = 17020
+        game._update_submarine(12000)
+        config.campaign_time_ms = 12020
         presentation = Presentation(pygame.Surface(game.world_size))
         presentation.apply(game.snapshot(), 2)
         self.assertEqual(presentation.view.submarine.pilot.slot, 2)
@@ -192,9 +198,9 @@ class SubmarineTests(unittest.TestCase):
         self.assertEqual(len(presentation.view.submarine_sonars), 1)
         presentation.draw()
 
-        for now in range(18000, 18100, 17):
+        for now in range(13000, 13100, 17):
             game._update_submarine(now)
-        config.campaign_time_ms = 18100
+        config.campaign_time_ms = 13100
         presentation.apply(game.snapshot(), 2)
         authoritative, = game.submarine_torpedoes
         remote, = presentation.view.submarine_torpedoes

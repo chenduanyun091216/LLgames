@@ -275,6 +275,8 @@ class RunGunRoom:
             weapon_collected=a.mission.weapon_collected.copy(),
             owned_characters=a.player.owned_characters.copy(), owned_weapons=a.player.owned_weapons.copy(),
             total_ticks=self.tick,
-            effects=[*a.encounter.skill_airstrike_effects(), *(e for actor in self.actors for e in actor.visible_effects())],
+            effects=[*((kind, x - dx + self.camera, y, self.camera, dy, start)
+                       if kind == 'airstrike_plane' else (kind, x, y, dx, dy, start)
+                       for kind, x, y, dx, dy, start in a.encounter.skill_airstrike_effects()), *(e for actor in self.actors for e in actor.visible_effects())],
             bullets=rounds, bullet_styles=[(bullet.radius, bullet.color) for bullet in bullets],
             bullet_missiles=missiles))

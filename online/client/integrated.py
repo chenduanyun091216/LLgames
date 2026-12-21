@@ -598,8 +598,9 @@ class LAN:
             return
         entry_url = getattr(self.transport, 'entry_url', '')
         entry_qr = getattr(self.transport, 'entry_qr', '') if entry_url else ''
+        web_version = getattr(self.transport, 'web_version', '') if entry_qr and not game.web else ''
         rects = menu_ui.entrance_rects(can_create=self.can_create_rooms, show_web=bool(entry_url),
-                                       entry_qr=entry_qr)
+                                       entry_qr=entry_qr, web_version=web_version)
         quit_keys = (menu_ui.ENTRANCE_SHORTCUTS['quit'],)
         if game.handle_exit_holds(events, (rects['quit'], quit_keys), touch_active=touch_active,
                                   interrupted=interrupted) is not None:
@@ -630,7 +631,7 @@ class LAN:
             if status.startswith(('联机', '离线下载')):
                 detail = status
         self.draw_illustrated(window, lambda: menu_ui.draw_home(
-            game, entrances=True, detail=detail, entry_url=entry_url, entry_qr=entry_qr,
+            game, entrances=True, detail=detail, entry_url=entry_url, entry_qr=entry_qr, web_version=web_version,
             can_create=self.can_create_rooms))
 
         if not action or action == 'quit':

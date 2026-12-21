@@ -101,8 +101,11 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
         self.host.setup_url = 'http://192.168.1.42:8000/'
         self.host.play_url = self.host.setup_url + 'play.html'
         (self.host.static_root / 'play.html').write_text('game page', encoding='utf-8')
+        (self.host.static_root / 'index.html').write_text(
+            '<small id="ttgames-version" hidden>Web 20261220173700</small>', encoding='utf-8')
         with_setup = await (await self.client.get('/health')).json()
         self.assertEqual(with_setup['entry_url'], self.host.setup_url)
+        self.assertEqual(with_setup['web_version'], '20261220173700')
         self.assertTrue(with_setup['entry_qr'])
         self.assertEqual(with_setup['entry_qr'], entry_qr(with_setup['entry_url']))
 

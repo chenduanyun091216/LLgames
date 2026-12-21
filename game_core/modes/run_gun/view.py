@@ -7,6 +7,7 @@ from game_core import config
 from game_core.entities import Bullet
 from .controls import KEYPAD_AIM
 from .game import RunGun
+from .feedback import RIFLE_FIREBALL_COLOR
 from .art import draw_scene
 from .menu import draw_overlay, handle_pause_controls, menu_target, overlay_layout, pause_controls
 
@@ -31,6 +32,9 @@ class SideView:
             if 'id' in unit:
                 end['unit', unit['id']] = unit['x'], unit['y']
         end['camera'] = (world['camera'], 0)
+        for kind, x, y, dx, dy, start in world.get('effects', ()):
+            if kind in ('airstrike_plane', 'airstrike_bomb'):
+                end[kind, start] = (x - world['camera'], y) if kind == 'airstrike_plane' else (x, y)
         cart_state = world.get('encounter', {}).get('rail_cart')
         if cart_state is not None:
             end['rail_cart'] = (cart_state[0], 0)
@@ -68,6 +72,7 @@ class SideView:
             if styles is not None:
                 bullet.radius, color = styles[i]
                 bullet.color = tuple(color)
+                bullet.rifle_explosive = weapon == 'rifle' and bullet.color == RIFLE_FIREBALL_COLOR
             if i in missiles:
                 child, bullet.sniper_trail = missiles[i]
                 bullet.sniper_missile = not child
@@ -142,7 +147,13 @@ class SideView:
         a.vx=245 if me.get('moving') else 0
         a.cast_ready=me.get('cooldowns',{})
         a.aim=me.get('aim')
-        a.effects=world.get('effects',[])
+        a.effects = []
+        for kind, x, y, dx, dy, start in world.get('effects', ()):
+            if (kind, start) in points:
+                x, y = points[kind, start]
+                if kind == 'airstrike_plane':
+                    x += a.camera
+            a.effects.append((kind, x, y, dx, dy, start))
         if 'encounter' in world:
             encounter = world['encounter']
             for key in ('boss', 'shots', 'clock'):

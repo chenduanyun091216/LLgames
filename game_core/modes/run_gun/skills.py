@@ -171,7 +171,8 @@ class Airstrike:
         self.bomb = None
 
     def position(self, age):
-        x = self.left - 100 + (self.width + 200) * age / self.FLIGHT_TICKS
+        left = self.actor.camera
+        x = left - 120 + (self.width + 240) * age / self.FLIGHT_TICKS
         return x, self.ALTITUDE + 3 * math.sin(age * .12)
 
     def advance(self, clock):
@@ -200,8 +201,8 @@ class Airstrike:
 
     def visuals(self, clock):
         age = clock - self.start
-        if age < self.FLIGHT_TICKS:
-            yield ('airstrike_plane', *self.position(age), 0, 0, self.start)
+        if age <= self.FLIGHT_TICKS:
+            yield ('airstrike_plane', *self.position(age), self.actor.camera, 0, self.start)
         if self.bomb is not None:
             start, (x, y), (end_x, end_y) = self.bomb
             progress = (clock - start) / self.FALL_TICKS

@@ -220,23 +220,7 @@ FLIGHT_ART = {
 
 
 def draw_round(target, bullet):
-    child = getattr(bullet, 'sniper_submissile', False)
-    x, y = bullet.x, bullet.y
-    direction = math.radians(bullet.angle)
-    if child or getattr(bullet, 'sniper_missile', False):
-        trail = getattr(bullet, 'sniper_trail', ())[-12::3]
-        for i, (tx, ty) in enumerate(trail, 1):
-            effect_sprite(target, 'cyan_bolt', tx, ty, 6 + 2 * i, 5 + i, opacity=24 + i * 30)
-        width, height = (38, 13) if child else (76, 25)
-        effect_sprite(target, 'effects/sniper_upgrade_missile.png', x, y, width, height,
-                      angle=5 * round((90 - bullet.angle) / 5))
-    elif bullet.weapon_name == 'rifle' and bullet.color == RIFLE_FIREBALL_COLOR:
-        effect_trail(target, 'blast', x, y, math.sin(direction), -math.cos(direction),
-                     48, 39, tint=bullet.color)
-    else:
-        art, width, height = PLAYER_ROUNDS[bullet.weapon_name]
-        effect_trail(target, art, x, y, math.sin(direction), -math.cos(direction),
-                     width, height, tint=bullet.color)
+    bullet.draw(target)
 
 
 def draw_tactical(target, kind, x, y, dx, dy, age):

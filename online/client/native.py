@@ -31,6 +31,7 @@ class NativeTransport:
         self.setup_url = ''
         self.entry_url = ''
         self.entry_qr = ''
+        self.web_version = ''
         self.host = None
         self.host_task = None
         self.origin = ''
@@ -96,6 +97,7 @@ class NativeTransport:
         self.setup_url = info.get('setup_url', '')
         self.entry_url = info.get('entry_url', self.setup_url or self.game_url)
         self.entry_qr = info.get('entry_qr', '')
+        self.web_version = info.get('web_version', '')
         self.address = info.get('lan_warning') or self.game_url
         return True
 

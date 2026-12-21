@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import hashlib
 import ipaddress
+import re
 import secrets
 import time
 from functools import lru_cache
@@ -326,8 +327,11 @@ def create_host(static_root, *, setup_certificate=None, **options):
 
     async def health(_):
         index = host.static_root / 'index.html'
+        html = index.read_bytes() if index.is_file() else b''
+        version = re.search(rb'id="ttgames-version"[^>]*>Web (\d{14})</small>', html)
         return web.json_response({'version': UNIFIED_VERSION, 'ready': index.is_file(),
-                                  'build': hashlib.sha256(index.read_bytes()).hexdigest()[:16] if index.is_file() else None,
+                                  'build': hashlib.sha256(html).hexdigest()[:16] if index.is_file() else None,
+                                  'web_version': version.group(1).decode('ascii') if version else '',
                                   'url': host.public_url, 'setup_url': host.setup_url,
                                   'entry_url': host.entry_url, 'entry_qr': entry_qr(host.entry_url),
                                   'lan_warning': host.lan_warning})

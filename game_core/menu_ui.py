@@ -281,7 +281,7 @@ def _entrance_frame(size=None):
     return screen
 
 
-def _home_web_rect(frame, entry_qr):
+def _home_web_rect(frame, entry_qr, web_version):
     landscape = frame.w >= frame.h
     right = min(frame.right, config.SCREEN_WIDTH - config.WEB_SAFE_INSETS[2])
     bottom = config.SCREEN_HEIGHT - config.WEB_SAFE_INSETS[3]
@@ -290,7 +290,7 @@ def _home_web_rect(frame, entry_qr):
         scale = config.VIEW_SIZE[0] / config.SCREEN_WIDTH
         # Keep at least two rendered pixels per QR module on small windows.
         code_size = max(60 if landscape else 76, ceil(2 * entry_qr.index('\n') / scale))
-        width, height = code_size + 168, code_size + 12
+        width, height = max(code_size, 116 if web_version else 0) + 168, code_size + 12 + (18 if web_version else 0)
     width = min(width, frame.w // 2 if landscape else frame.w - 32)
     rect = pygame.Rect(0, 0, width, height)
     rect.bottom = bottom - 10
@@ -302,9 +302,9 @@ def _home_web_rect(frame, entry_qr):
     return rect
 
 
-def entrance_rects(*, can_create=True, show_web=False, entry_qr=''):
+def entrance_rects(*, can_create=True, show_web=False, entry_qr='', web_version=''):
     frame = _entrance_frame()
-    web_rect = _home_web_rect(frame, entry_qr) if show_web else None
+    web_rect = _home_web_rect(frame, entry_qr, web_version) if show_web else None
     entries = ('single', 'create', 'join', 'modes') if can_create else ('single', 'join', 'modes')
     if frame.w >= frame.h:
         left = frame.x + round(frame.w * .041)
@@ -462,7 +462,7 @@ def _entry_qr_surface(modules, available):
     return image
 
 
-def _draw_web_entry(game, rect, url, modules):
+def _draw_web_entry(game, rect, url, modules, web_version):
     hovered = rect.collidepoint(game.cursor_pos)
     fill = (14, 68, 64) if hovered else (7, 41, 43)
     accent = _HOME_GOLD if hovered else _HOME_BRASS
@@ -470,13 +470,19 @@ def _draw_web_entry(game, rect, url, modules):
     text = rect.inflate(-12, -8)
     if modules:
         target = config.SCR
-        size = rect.h - 12
+        size = rect.h - 12 - (18 if web_version else 0)
         landscape = config.SCREEN_WIDTH >= config.SCREEN_HEIGHT
-        code_left = text.right - size if landscape else text.left
-        box = pygame.Rect(code_left, rect.top + 6, size, size)
+        column = min(text.w, max(size, 116 if web_version else 0))
+        code_left = text.right - column if landscape else text.left
+        box = pygame.Rect(code_left + (column - size) // 2, rect.top + 6, size, size)
+        if web_version:
+            badge = pygame.Rect(code_left, box.bottom + 3, column, 15)
+            game._draw_panel(*badge, accent=(111, 245, 221), fill=(36, 108, 133), r=7, alpha=245)
+            _text(game, f'Web {web_version}', badge.inflate(-6, -2), font=game.font_hold_hint,
+                  color=(228, 255, 249), align='center')
         if not landscape:
-            text.x += size + 8
-        text.w -= size + 8
+            text.x += column + 8
+        text.w -= column + 8
         rendered = isinstance(target, RenderSurface)
         if rendered:
             box = pygame.Rect(target.rect(box))
@@ -494,12 +500,12 @@ def _draw_web_entry(game, rect, url, modules):
     _text(game, url, capsule.inflate(-14, -4), font=font, color=INK, align='center')
 
 
-def _draw_entrances(game, detail, entry_url, entry_qr, can_create):
+def _draw_entrances(game, detail, entry_url, entry_qr, can_create, web_version):
     _draw_entrance_scene(web=game.web)
-    rects = entrance_rects(can_create=can_create, show_web=bool(entry_url), entry_qr=entry_qr)
+    rects = entrance_rects(can_create=can_create, show_web=bool(entry_url), entry_qr=entry_qr, web_version=web_version)
     for key, rect in rects.items():
         if key == 'web':
-            _draw_web_entry(game, rect, entry_url, entry_qr)
+            _draw_web_entry(game, rect, entry_url, entry_qr, web_version)
         else:
             _draw_entrance_button(game, key, rect)
     if detail:
@@ -559,9 +565,9 @@ def draw_home_art(game):
         _art(animation.frame(f'{key}_run', step) or animation.frame(f'{key}_back', 0), rect)
 
 
-def draw_home(game, *, entrances=False, detail='', entry_url='', entry_qr='', can_create=True):
+def draw_home(game, *, entrances=False, detail='', entry_url='', entry_qr='', can_create=True, web_version=''):
     if entrances:
-        _draw_entrances(game, detail, entry_url, entry_qr, can_create)
+        _draw_entrances(game, detail, entry_url, entry_qr, can_create, web_version)
         return
     draw_home_art(game)
     rects = home_rects()

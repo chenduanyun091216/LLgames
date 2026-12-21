@@ -29,12 +29,12 @@ from . import tactical
 class RunGun:
     WIDTH, HEIGHT = 960, 540
     SHOT_RANGE = {'pistol': WIDTH * 2, 'rifle': 1620, 'shotgun': 610, 'sniper': 2400}
-    SHOT_SPEED_SCALE = 1.6
+    SHOT_SPEED_SCALE = 0.8
     SHOT_BUFFER_TICKS = 5
     SHOTGUN_SPREAD = (-18, -9, 0, 9, 18)
     RIFLE_FIREBALL_CHANCE = .20
     MISSILE_COLOR = (113, 197, 255)
-    MISSILE_SPEED = 11.2
+    MISSILE_SPEED = 8.0
     STAGES = STAGE_SPECS
 
     def __init__(self, stage=0, *, practice=False, player=None, touch=False, controls=None, auto_fire=None,

@@ -507,7 +507,7 @@ class SideViewTests(unittest.TestCase):
         shot = game.bullets[0]
         muzzle = game.encounter.events[0][3]
         game.keys = {pygame.K_a}
-        for _ in range(180):
+        for _ in range(shot.max_lifetime * 60 // 1000 + 3):
             if not game.bullets:
                 break
             game.step()
@@ -702,12 +702,12 @@ class SideViewTests(unittest.TestCase):
         room = RunGunRoom()
         turret = room.actors[0].encounter.units[0]
         room.actors[0].keys = {pygame.K_j}
-        for _ in range(240):
+        for _ in range(480):
             room.step()
             if not turret['hp']:
                 break
         world = room.snapshot()['world']['encounter']
-        events = world['feedback']
+        events = [event for event in world['feedback'] if event[2] in ('hit', 'kill')]
         self.assertEqual([event[2] for event in events[-2:]], ['hit', 'kill'])
         feedback = CombatFeedback()
         with patch('game_core.modes.run_gun.feedback.play_sound') as sound:
