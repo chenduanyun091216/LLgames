@@ -11,7 +11,7 @@ from .minion_warning_art import (draw_bubble, draw_cast_flash, draw_charge_path,
                                  draw_minion_burst, draw_minion_link, draw_minion_ring, draw_minion_wake,
                                  draw_muzzle_cue)
 from .render import Draw, RenderSurface, blit_effect, effect_layer
-from .skill_art import draw_sprite, skill_image, skill_sprite
+from .skill_art import _fade_cached, draw_sprite, skill_image, skill_sprite
 from .visuals import draw_electric_arc, draw_glow
 
 
@@ -193,6 +193,15 @@ def _blit_ocean_image(surface, stem, center, size, angle=0, opacity=255):
     blit = surface.blit_pixels if rendered else surface.blit
     pos = fitted.get_rect(center=center).topleft
     if opacity < 255:
+        if opacity <= 0:
+            return True
+        if fitted.get_width() * fitted.get_height() >= 2048:
+            faded, blit_alpha = _fade_cached(fitted, opacity)
+            if faded is None:
+                return True
+            if blit_alpha >= 255:
+                blit(faded, pos)
+                return True
         prev_alpha = fitted.get_alpha()
         fitted.set_alpha(opacity)
         try:

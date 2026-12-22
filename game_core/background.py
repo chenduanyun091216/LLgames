@@ -49,13 +49,22 @@ def _draw_water_ripple(surf, y_base, amplitude, color, alpha=80, frequency=0.02)
         pygame.draw.lines(surf, (*color[:3], alpha), False, pts, 1)
 
 
+def _background_veil_rgba():
+    if not asset_loader._BROWSER:
+        if config.visual_style == 'vivid':
+            return (10, 22, 52, 52)
+        if config.visual_style == 'fresh':
+            return (155, 228, 238, 28)
+    return (20, 39, 48, 76)
+
+
 @lru_cache(maxsize=4)
 def background_art(level, size):
     for stem in (f'bg{level}', 'background'):
         image = cover_image_asset(f'backgrounds/{stem}', size)
         if image is not None:
             fade = pygame.Surface(size, pygame.SRCALPHA)
-            fade.fill((20, 39, 48, 76))
+            fade.fill(_background_veil_rgba())
             image.blit(fade, (0, 0))
             return image.convert()
     return None
@@ -158,7 +167,7 @@ def _load_shaded_panorama(level, size, variant):
     if panorama is not None:
         width, height = panorama.get_size()
         fade = pygame.Surface((width, min(128, height)), pygame.SRCALPHA)
-        fade.fill((20, 39, 48, 76))
+        fade.fill(_background_veil_rgba())
         for y in range(0, height, fade.get_height()):
             panorama.blit(fade, (0, y))
     return panorama

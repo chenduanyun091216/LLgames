@@ -4,6 +4,7 @@ import math
 
 import pygame
 
+from ... import config
 from ...combat_stats import attack_credit
 from .boss_patterns import BOSSES, fire_boss, move_boss, prepare_boss
 from .feedback import FEEDBACK_TICKS
@@ -120,7 +121,7 @@ class Encounter:
 
     def add(self, kind, x, y, hp):
         self.unit_count += 1
-        hp *= self.hp_scale
+        hp = config.round_enemy_hp(hp * self.hp_scale)
         unit = dict(id=self.unit_count, kind=kind, x=x, y=y, home_x=x, home_y=y, hp=hp, max_hp=hp,
                     next=0, fire=0, dx=-1., dy=0., attack=0, facing=-1, dash_until=0,
                     hit=-1000, frozen_until=0, phase=1, recoil=0, arrives=0)

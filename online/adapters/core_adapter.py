@@ -866,6 +866,7 @@ class OnlineGame(Game):
                 'pause_reason': self.pause_reason, 'players': players, 'gold': self.gold,
                 'combat_stats': self.combat_stats.snapshot(),
                 'damage_bonus_percent': self.damage_bonus_percent,
+                'submarine_purchases': self.submarine_purchases,
                 'lives': self.lives, 'difficulty': self.difficulty_key,
                 'revive_cost': REVIVE_COSTS[self.difficulty_key], 'kills': self.level_kills,
                 'paid_revives_remaining': self._paid_revives_remaining(),

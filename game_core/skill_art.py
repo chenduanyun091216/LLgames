@@ -24,8 +24,10 @@ def _target(surface):
 
 
 def _blit(blit, image, position, opacity, area=None):
-    if opacity == 255:
+    if opacity >= 255:
         blit(image, position, area)
+        return
+    if opacity <= 0:
         return
     alpha = image.get_alpha()
     image.set_alpha(opacity)
@@ -42,8 +44,6 @@ _rotated_cache_bytes = 0
 _FADE_CACHE_LIMIT = (32 if _BROWSER else 96) * 1024 ** 2
 _FADED_CACHE = OrderedDict()
 _faded_cache_bytes = 0
-_FADE_SEEN = set()
-_FADE_SEEN_LIMIT = 2048
 
 
 def _quantize_opacity(opacity):
@@ -109,13 +109,13 @@ def _rotate_strip_slices_cached(image, angle, segments, vertical):
     cost = 0
     for i in range(segments):
         if vertical:
-            first = max(0, i * src_h // segments - (overlap if i else 0))
-            last = min(src_h, (i + 1) * src_h // segments + (overlap if i < segments - 1 else 0))
-            slice_surf = image.subsurface((0, first, src_w, max(1, last - first)))
+            first = min(src_h - 1, max(0, i * src_h // segments - (overlap if i else 0)))
+            last = min(src_h, max(first + 1, (i + 1) * src_h // segments + (overlap if i < segments - 1 else 0)))
+            slice_surf = image.subsurface((0, first, src_w, last - first))
         else:
-            first = max(0, i * src_w // segments - (overlap if i else 0))
-            last = min(src_w, (i + 1) * src_w // segments + (overlap if i < segments - 1 else 0))
-            slice_surf = image.subsurface((first, 0, max(1, last - first), src_h))
+            first = min(src_w - 1, max(0, i * src_w // segments - (overlap if i else 0)))
+            last = min(src_w, max(first + 1, (i + 1) * src_w // segments + (overlap if i < segments - 1 else 0)))
+            slice_surf = image.subsurface((first, 0, last - first, src_h))
         rotated = pygame.transform.rotate(slice_surf, angle)
         cost += rotated.get_pitch() * rotated.get_height()
         slices.append(rotated)
@@ -150,6 +150,11 @@ def draw_sprite(surface, image, center, size, *, angle=0, opacity=255):
     art = scale_surface_cached(image, pixels)
     if angle:
         if max(pixels) <= 1024:
+            if 0 < opacity < 248 and pixels[0] * pixels[1] >= 4096:
+                faded, opacity = _fade_cached(art, opacity)
+                if faded is None:
+                    return
+                art = faded
             art = _rotate_cached(art, angle)
         else:
             art = pygame.transform.rotate(art, angle)
@@ -236,9 +241,11 @@ def draw_radiation_flow(surface, path, width, age, *, opacity=255):
 
 def draw_region(surface, image, dest, visible, *, opacity=255, clips=None):
     """Sample just the visible portion of a large, axis-aligned image in pixel coordinates."""
-    if not visible or opacity <= 0:
+    if not visible or opacity <= 0 or dest.w <= 0 or dest.h <= 0:
         return
     img_w, img_h = image.get_size()
+    if img_w <= 0 or img_h <= 0:
+        return
     sx, sy = img_w / dest.w, img_h / dest.h
     blit = surface.blit_pixels if isinstance(surface, RenderSurface) else surface.blit
     # On large 2K/4K waves with ring clips, scale only the clip strips instead of the empty interior.
@@ -260,10 +267,11 @@ def draw_region(surface, image, dest, visible, *, opacity=255, clips=None):
                    else pygame.transform.smoothscale(sub, clip.size))
             _blit(blit, art, clip.topleft, opacity)
         return
-    left, top = int((visible.left - dest.left) * sx), int((visible.top - dest.top) * sy)
-    right = min(img_w, math.ceil((visible.right - dest.left) * sx))
-    bottom = min(img_h, math.ceil((visible.bottom - dest.top) * sy))
-    patch = image.subsurface((left, top, max(1, right - left), max(1, bottom - top)))
+    left = max(0, min(img_w - 1, int((visible.left - dest.left) * sx)))
+    top = max(0, min(img_h - 1, int((visible.top - dest.top) * sy)))
+    right = max(left + 1, min(img_w, math.ceil((visible.right - dest.left) * sx)))
+    bottom = max(top + 1, min(img_h, math.ceil((visible.bottom - dest.top) * sy)))
+    patch = image.subsurface((left, top, right - left, bottom - top))
     if not patch.get_bounding_rect():
         return
     art = pygame.transform.smoothscale(patch, visible.size)
@@ -271,11 +279,14 @@ def draw_region(surface, image, dest, visible, *, opacity=255, clips=None):
         _blit(blit, art, visible.topleft, opacity)
         return
     # All clips sample the same raster. Moving between bands does not change the filtering.
+    art_rect = art.get_rect()
     for clip in clips:
-        area = clip.move(-visible.x, -visible.y)
+        area = clip.move(-visible.x, -visible.y).clip(art_rect)
+        if not area:
+            continue
         mask_bounds = art.subsurface(area).get_bounding_rect()
         if mask_bounds:
-            _blit(blit, art, (clip.x + mask_bounds.x, clip.y + mask_bounds.y), opacity,
+            _blit(blit, art, (visible.x + area.x + mask_bounds.x, visible.y + area.y + mask_bounds.y), opacity,
                   mask_bounds.move(area.x, area.y))
 
 

@@ -733,7 +733,6 @@ class RunGun:
                     elif shot.weapon_name == 'rifle' and random.random() < self.RIFLE_FIREBALL_CHANCE:
                         shot.rifle_explosive = True
                         shot.radius, shot.color = 30, RIFLE_FIREBALL_COLOR
-                        shot.damage *= 1.5
                     shot.spawn_time = now
                     shot.max_lifetime = math.ceil(self.SHOT_RANGE[shot.weapon_name] * 1000 / (60 * shot.speed))
                     self.bullets.append(shot)
@@ -919,7 +918,7 @@ class RunGun:
         for kind, target, box in self.enemy_targets(point[0], radius + 88):
             contact = near_point(box, point)
             if math.dist(point, contact) <= radius:
-                self.apply_shot_hit(kind, target, box, contact, damage / 1.5 * 2,
+                self.apply_shot_hit(kind, target, box, contact, damage,
                                     RIFLE_FIREBALL_COLOR, 'fire', credit=credit)
 
     def apply_shot_hit(self, kind, target, box, point, damage, color, element, *, credit=None):

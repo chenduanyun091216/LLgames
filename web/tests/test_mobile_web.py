@@ -149,9 +149,11 @@ class MobileWebTests(unittest.TestCase):
         with patch.object(config, 'game_ticks', return_value=1000), \
                 patch.object(controls, '_skill_timing', return_value=(2000, 1000)), \
                 patch.object(game, '_draw_text_fit') as labels, \
-                patch('game_core.mobile_controls.Draw.lines') as icons:
+                patch('game_core.mobile_controls.skill_icon_art',
+                      wraps=controls.draw.__globals__['skill_icon_art']) as icons:
             controls.draw(config.SCR, game)
         self.assertGreaterEqual(icons.call_count, 4)
+        self.assertTrue(all(call.kwargs.get('cooled_down') for call in icons.call_args_list))
         drawn = {call.args[0] for call in labels.call_args_list}
         self.assertTrue(drawn.isdisjoint({'闪电链', '磁暴', '激光', '飞镖', '1s'}))
 
@@ -1103,7 +1105,7 @@ class MobileWebTests(unittest.TestCase):
                 chapter_hp = config.round_boss_hp(game._infinite_boss_hp())
                 self.assertEqual(boss.max_hp, chapter_hp)
                 if game.finale_whale:
-                    self.assertAlmostEqual(sum(boss.trial_hp), chapter_hp * .65 * boss.TRIAL_HP_MULTIPLIER)
+                    self.assertAlmostEqual(sum(boss.trial_hp), chapter_hp * 1.3 * boss.TRIAL_HP_MULTIPLIER)
                 self.assertGreater(boss.max_hp, previous_hp)
                 self.assertLessEqual(boss.attack_interval, previous_interval)
                 self.assertGreaterEqual(boss.attack_interval, config.INFINITE_PROGRESSION['boss_attack_min_ms'])
@@ -1968,6 +1970,35 @@ class MobileWebTests(unittest.TestCase):
         with patch.object(sounds, 'ensure_audio', return_value=False):
             self.assertIsNone(sounds.make_sound(key))
         self.assertNotIn(key, sounds._sound_cache)
+
+    def test_menu_music_is_cached_and_restarts_immediately(self):
+        pcm = b'\0\0' * sounds.SAMPLE_RATE
+        calls = []
+
+        def track(*args):
+            calls.append(args)
+            yield
+            return pcm
+
+        self.assertTrue(sounds.ensure_audio())
+        self.addCleanup(sounds.stop_music)
+        self.addCleanup(sounds._music_cache.clear)
+        sounds.stop_music()
+        sounds._music_cache.clear()
+        with patch.object(sounds, '_music_pcm', side_effect=track):
+            sounds.start_music()
+            self.assertTrue(sounds.music_pending())
+            sounds.advance_music(budget=float('inf'))
+            self.assertFalse(sounds.music_pending())
+            self.assertEqual(calls, [(0, False, False, 0)])
+            for level in range(1, 6):
+                sounds.start_music(level, infinite=True)
+                sounds.advance_music(budget=float('inf'))
+            sounds.stop_music()
+            sounds.start_music()
+            self.assertFalse(sounds.music_pending())
+            self.assertTrue(pygame.mixer.Channel(0).get_busy())
+            self.assertEqual(calls.count((0, False, False, 0)), 1)
 
     def test_mobile_joystick_moves_player_during_boss_fight(self):
         self.game.boss = SimpleNamespace(update=lambda: None, signature=None)

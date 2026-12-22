@@ -182,9 +182,8 @@ class AbyssProjectile(BossProjectile):
                 self.alive = False
 
     def _update_pearl(self, dt, now):
-        left = config.GAME_AREA_LEFT + self.r
-        right = config.GAME_AREA_RIGHT - self.r
-        top, bottom = self.r, config.GAME_AREA_BOTTOM - self.r
+        left, right = self.r, config.SCREEN_WIDTH - self.r
+        top, bottom = self.r, config.SCREEN_HEIGHT - self.r
         self.x = max(left, min(right, self.x))
         self.y = max(top, min(bottom, self.y))
         rad = math.radians(self.angle)
@@ -408,9 +407,6 @@ class AbyssProjectile(BossProjectile):
                 if not self.warning_ms:
                     return
                 charge = min(1, max(0, (config.game_ticks() - self.spawn_time) / self.warning_ms))
-                reach = self.r * (2 + 5 * charge)
-                Draw.line(surf, (255, 177, 78), (self.x, self.y),
-                          (self.x + dx * reach, self.y + dy * reach), 2)
                 Draw.circle(surf, (255, 208, 108), (self.x, self.y), max(2, round(self.r * charge)), 2)
             else:
                 image = image_asset(EFFECT_ASSETS['whale_ember'])
@@ -424,13 +420,8 @@ class AbyssProjectile(BossProjectile):
                 else:
                     Draw.circle(surf, (255, 193, 75), (self.x, self.y), round(self.r))
             return
-        if self.skill == 'fluke_wave' and not active:
-            if config.game_ticks() < self.spawn_time + self.warning_ms - 750:
-                return
-            x, y, w = self.x, self.y, self.width
-            Draw.lines(surf, (122, 230, 248), False,
-                       ((x - w * .5, y), (x - w * .25, y + 5), (x, y + 8),
-                        (x + w * .25, y + 5), (x + w * .5, y)), 2)
+        if self.skill == 'fluke_wave':
+            self._draw_fluke_wave(surf, active)
             return
         color = (255, 179, 65) if self.skill in ('molten_burst', 'ancient_pearl') else (95, 230, 255)
         if self.skill == 'plasma_rail':
@@ -554,6 +545,28 @@ class AbyssProjectile(BossProjectile):
                 side = max(1, round(size[0] * scale))
                 image = _molten_frame(image, (side, side), self.angle)
         _blit(surf, image, center, size)
+
+    def _draw_fluke_wave(self, surf, active):
+        if not active:
+            return
+        now = config.game_ticks()
+        x, y, w = self.x, self.y, self.width
+        scale = surf.scale if isinstance(surf, RenderSurface) else 1
+        draw_w = w * 1.24
+        draw_h = max(self.height * 1.15, draw_w * .72)
+        draw_glow(surf, (x, y + draw_h * .08), max(10, round(draw_w * .46)), (48, 206, 228), 95)
+        image = image_asset(EFFECT_ASSETS['fluke_wave'], (max(1, round(draw_w * scale)),
+                                                          max(1, round(draw_h * scale))))
+        if image is not None:
+            _blit(surf, image, (x, y), (draw_w, draw_h))
+        else:
+            Draw.rect(surf, (95, 230, 255), self.bounds(), 2)
+        for i in range(5):
+            phase = ((now * .004 + i * .23) % 1)
+            sx = x + (i - 2) * draw_w * .20 + math.sin(now * .01 + i * 2) * 4
+            sy = y - draw_h * (.12 + .36 * phase)
+            radius = max(1, round((3.2 - 2.0 * phase)))
+            Draw.circle(surf, (192, 246, 255), (sx, sy), radius)
 
     def _draw_geyser(self, surf, color):
         age = self._active_age()

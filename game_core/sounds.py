@@ -2,6 +2,8 @@
 程序化生成音效——无需外部音频文件。
 合成器工具包：带限波形 / 滤波噪声 / 音高扫频 / 包络 / 旋律 / 多轨混音。
 """
+import array
+from collections import OrderedDict
 import math, random, struct
 import sys
 from io import BytesIO
@@ -53,6 +55,80 @@ def _tone_steps(freq0, freq1, duration, wave='sine', vol=0.3, attack=0.003, deca
     """单音：音高从 freq0 指数扫到 freq1，起音+指数衰减包络。
     wave: sine / triangle / soft(带限方波，柔和) / saw(带限锯齿)"""
     n = int(SAMPLE_RATE * duration)
+    if freq0 == freq1 and tremolo == 0.0:
+        out = [0] * n
+        w = 2.0 * math.pi * freq0 / SAMPLE_RATE
+        decay_mul = math.exp(-decay / SAMPLE_RATE)
+        attack_n = min(n, int(attack * SAMPLE_RATE)) if attack > 0 else 0
+        inv_attack = (1.0 / attack_n) if attack_n > 0 else 0.0
+        amp = vol * 32767.0
+        sin = math.sin
+        asin = math.asin
+        env = amp
+        phase = 0.0
+        need_clamp = vol > 1.0
+        if wave == 'sine':
+            for i in range(attack_n):
+                phase += w
+                v = sin(phase) * env * (i * inv_attack)
+                out[i] = _clamp16(v) if need_clamp else int(v)
+                env *= decay_mul
+                if (i + 1) & 1023 == 0:
+                    yield
+            for i in range(attack_n, n):
+                phase += w
+                v = sin(phase) * env
+                out[i] = _clamp16(v) if need_clamp else int(v)
+                env *= decay_mul
+                if (i + 1) & 1023 == 0:
+                    yield
+        elif wave == 'triangle':
+            k = 2.0 / math.pi
+            for i in range(attack_n):
+                phase += w
+                v = asin(sin(phase)) * k * env * (i * inv_attack)
+                out[i] = _clamp16(v) if need_clamp else int(v)
+                env *= decay_mul
+                if (i + 1) & 1023 == 0:
+                    yield
+            for i in range(attack_n, n):
+                phase += w
+                v = asin(sin(phase)) * k * env
+                out[i] = _clamp16(v) if need_clamp else int(v)
+                env *= decay_mul
+                if (i + 1) & 1023 == 0:
+                    yield
+        elif wave == 'soft':
+            for i in range(attack_n):
+                phase += w
+                v = (0.7 * sin(phase) + 0.2 * sin(3.0 * phase) + 0.1 * sin(5.0 * phase)) * env * (i * inv_attack)
+                out[i] = _clamp16(v) if need_clamp else int(v)
+                env *= decay_mul
+                if (i + 1) & 1023 == 0:
+                    yield
+            for i in range(attack_n, n):
+                phase += w
+                v = (0.7 * sin(phase) + 0.2 * sin(3.0 * phase) + 0.1 * sin(5.0 * phase)) * env
+                out[i] = _clamp16(v) if need_clamp else int(v)
+                env *= decay_mul
+                if (i + 1) & 1023 == 0:
+                    yield
+        else:  # saw
+            for i in range(attack_n):
+                phase += w
+                v = (0.5 * sin(phase) + 0.25 * sin(2.0 * phase) + 0.12 * sin(3.0 * phase)) * env * (i * inv_attack)
+                out[i] = _clamp16(v) if need_clamp else int(v)
+                env *= decay_mul
+                if (i + 1) & 1023 == 0:
+                    yield
+            for i in range(attack_n, n):
+                phase += w
+                v = (0.5 * sin(phase) + 0.25 * sin(2.0 * phase) + 0.12 * sin(3.0 * phase)) * env
+                out[i] = _clamp16(v) if need_clamp else int(v)
+                env *= decay_mul
+                if (i + 1) & 1023 == 0:
+                    yield
+        return out
     out = []
     phase = 0.0
     ratio = (freq1 / freq0) if freq0 > 0 else 1.0
@@ -498,9 +574,29 @@ _MUSIC_THEMES = (
 _pending_music = None
 _requested_music = None
 _next_campaign_music = None
+_music_cache = OrderedDict()
+_MUSIC_CACHE_LIMIT = 4
+_MENU_TRACK = (0, False, False, 0)
 _music_volume = 1.0
 _music_volume_percent = 80
 _MUSIC_TRACK_GAIN = 0.72
+
+
+def _cache_music_pcm(builder, track, pcm):
+    key = (builder, track)
+    _music_cache[key] = pcm
+    _music_cache.move_to_end(key)
+    while len(_music_cache) > _MUSIC_CACHE_LIMIT:
+        for oldest in _music_cache:
+            if oldest[1] != _MENU_TRACK:
+                del _music_cache[oldest]
+                break
+        else:
+            _music_cache.popitem(last=False)
+
+
+def music_pending():
+    return _pending_music is not None
 
 
 def music_volume_percent():
@@ -545,8 +641,11 @@ def start_music(level=0, boss=False, infinite=False, variant=0):
     track = (level, boss, infinite, variant)
     if track == _requested_music:
         return
-    prepared = None
-    if _next_campaign_music is not None and _next_campaign_music[0] == track:
+    builder = _music_pcm
+    prepared = _music_cache.get((builder, track))
+    if prepared is not None:
+        _music_cache.move_to_end((builder, track))
+    elif _next_campaign_music is not None and _next_campaign_music[0] == track:
         prepared = _next_campaign_music[1]
     previous = _requested_music
     _requested_music = track
@@ -554,14 +653,15 @@ def start_music(level=0, boss=False, infinite=False, variant=0):
     next_level = level + int(boss)
     if not infinite and 1 <= level <= next_level <= len(config.LEVEL_CONFIGS):
         next_track = (next_level, not boss, False, 0)
-        _next_campaign_music = (next_track, _music_pcm(*next_track))
+        cached_next = _music_cache.get((builder, next_track))
+        _next_campaign_music = (next_track, cached_next if cached_next is not None else builder(*next_track))
     if isinstance(prepared, bytes):
         _pending_music = None
         _play_music_pcm(prepared)
     else:
         if previous is not None and pygame.mixer.get_init():
             pygame.mixer.Channel(_MUSIC_CHANNEL).stop()
-        _pending_music = prepared if prepared is not None else _music_pcm(*track)
+        _pending_music = prepared if prepared is not None else builder(*track)
 
 
 def advance_music(budget=0.004):
@@ -573,12 +673,15 @@ def advance_music(budget=0.004):
         if pcm is None:
             return
         _pending_music = None
+        if _requested_music is not None:
+            _cache_music_pcm(_music_pcm, _requested_music, pcm)
         _play_music_pcm(pcm)
     if _next_campaign_music is not None:
         track, work = _next_campaign_music
         if not isinstance(work, bytes):
             pcm = _advance_music_pcm(work, deadline)
             if pcm is not None:
+                _cache_music_pcm(_music_pcm, track, pcm)
                 _next_campaign_music = (track, pcm)
 
 
@@ -634,40 +737,67 @@ def _music_pcm(level, boss, infinite, variant):
         tempo *= 0.94
     if variant % 2:
         roots = (roots[0], roots[3], roots[2], roots[1])
-    steps = len(motif)
     step_len = int(SAMPLE_RATE * tempo)
     note_cache = {}
-    pcm = bytearray()
+    bass_cache = {}
+    step_cache = {}
+    step_keys = []
     energy = 0
+    total_samples = 0
+    bass_steps = (0, 2, 4, 6) if boss else (0, 4)
+    bass_mul = 2 if boss else 4
+    bass_wave = 'soft' if boss else 'sine'
+    bass_decay = 4 if boss else 2.2
     for bar in range(8):
         root = roots[bar % len(roots)]
-        bass = []
-        for step in (0, 2, 4, 6) if boss else (0, 4):
-            pitch = root + (7 if step == 6 else 0)
-            note = yield from _music_note(note_cache, pitch, tempo * (2 if boss else 4),
-                                          'soft' if boss else 'sine', 0.105, 0.006, 4 if boss else 2.2)
-            bass.extend(note[:step_len * (2 if boss else 4)])
+        bass = bass_cache.get(root)
+        if bass is None:
+            bass = []
+            for step in bass_steps:
+                pitch = root + (7 if step == 6 else 0)
+                note = yield from _music_note(note_cache, pitch, tempo * bass_mul,
+                                              bass_wave, 0.105, 0.006, bass_decay)
+                bass.extend(note[:step_len * bass_mul])
+            bass_cache[root] = bass
         for step, interval in enumerate(motif):
-            if interval is None:
-                lead = [0] * step_len
-            else:
-                pitch = root + interval + (12 if bar >= 4 and step in (2, 5) else 0)
-                lead = yield from _music_note(note_cache, pitch, tempo, wave, 0.105, 0.008, 4.5)
-            offset = step * step_len
-            for start in range(0, step_len, 1024):
-                end = min(start + 1024, step_len)
-                samples = [_clamp16(b + m) for b, m in
-                           zip(bass[offset + start:offset + end], lead[start:end])]
-                energy += sum(sample * sample for sample in samples)
-                pcm.extend(_pack(samples))
+            lead_pitch = None if interval is None else root + interval + (12 if bar >= 4 and step in (2, 5) else 0)
+            skey = (root, step, lead_pitch)
+            cached = step_cache.get(skey)
+            if cached is None:
+                offset = step * step_len
+                if lead_pitch is None:
+                    mixed = bass[offset:offset + step_len]
+                else:
+                    lead = yield from _music_note(note_cache, lead_pitch, tempo, wave, 0.105, 0.008, 4.5)
+                    mixed = [b + m for b, m in zip(bass[offset:offset + step_len], lead)]
+                chunk_energy = 0
+                for sample in mixed:
+                    chunk_energy += sample * sample
+                cached = (mixed, chunk_energy)
+                step_cache[skey] = cached
                 yield
-    if energy:
-        gain = _MENU_MUSIC_RMS / math.sqrt(energy / (len(pcm) // 2))
-        for start in range(0, len(pcm), 2048):
-            end = min(start + 2048, len(pcm))
-            samples = struct.iter_unpack('<h', pcm[start:end])
-            pcm[start:end] = _pack([_clamp16(sample * gain) for sample, in samples])
+            step_keys.append(skey)
+            energy += cached[1]
+            total_samples += len(cached[0])
+    gain = (_MENU_MUSIC_RMS / math.sqrt(energy / total_samples)) if energy else 1.0
+    unit_gain = abs(gain - 1.0) < 1e-4
+    scaled_cache = {}
+    pcm = bytearray()
+    for skey in step_keys:
+        chunk_bytes = scaled_cache.get(skey)
+        if chunk_bytes is None:
+            mixed = step_cache[skey][0]
+            if unit_gain:
+                arr = array.array('h', mixed)
+            else:
+                arr = array.array('h', (
+                    32767 if (v := int(sample * gain)) > 32767 else (-32767 if v < -32767 else v)
+                    for sample in mixed
+                ))
+            chunk_bytes = arr.tobytes()
+            scaled_cache[skey] = chunk_bytes
             yield
+        pcm.extend(chunk_bytes)
     # Integer subdivision can trim a sample from the last bass note.
     pcm[-2:] = b'\0\0'
     return bytes(pcm)

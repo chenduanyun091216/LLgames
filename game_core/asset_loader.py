@@ -130,9 +130,61 @@ def scale_surface_cached(surf, size, smooth=True):
     return cached
 
 
+def clear_style_caches():
+    global _pc_4k_cache_bytes, _scaled_cache_bytes
+    _IMAGE_CACHE.clear()
+    _PC_4K_IMAGE_CACHE.clear()
+    _pc_4k_cache_bytes = 0
+    _SCALED_CACHE.clear()
+    _scaled_cache_bytes = 0
+    _load_home_art.cache_clear()
+
+
+def _grade_surface_for_style(surf):
+    """Apply a one-time color-grade pass on PC when vivid/fresh style is selected."""
+    if _BROWSER or surf is None:
+        return surf
+    from . import config
+    style = config.visual_style
+    if style == 'default':
+        return surf
+    try:
+        from PIL import Image, ImageEnhance
+    except ImportError:
+        return surf
+    has_alpha = bool(surf.get_masks()[3])
+    mode = 'RGBA' if has_alpha else 'RGB'
+    raw = pygame.image.tobytes(surf, mode)
+    img = Image.frombytes(mode, surf.get_size(), raw)
+    if has_alpha:
+        rgb, alpha = img.convert('RGB'), img.getchannel('A')
+    else:
+        rgb, alpha = img, None
+    if style == 'vivid':
+        rgb = ImageEnhance.Color(rgb).enhance(1.34)
+        rgb = ImageEnhance.Contrast(rgb).enhance(1.07)
+        rgb = ImageEnhance.Brightness(rgb).enhance(1.02)
+    elif style == 'fresh':
+        rgb = ImageEnhance.Color(rgb).enhance(0.84)
+        rgb = ImageEnhance.Brightness(rgb).enhance(1.09)
+        rgb = ImageEnhance.Contrast(rgb).enhance(0.95)
+        r, g, b = rgb.split()
+        r = r.point(lambda v: min(255, int(v * 0.96)))
+        g = g.point(lambda v: min(255, int(v * 1.02)))
+        b = b.point(lambda v: min(255, int(v * 1.03)))
+        rgb = Image.merge('RGB', (r, g, b))
+    if alpha is not None:
+        out = rgb.convert('RGBA')
+        out.putalpha(alpha)
+        graded = pygame.image.frombytes(out.tobytes(), out.size, 'RGBA')
+        return graded.convert_alpha()
+    graded = pygame.image.frombytes(rgb.tobytes(), rgb.size, 'RGB')
+    return graded.convert()
+
+
 def _load_image(path):
     try:
-        return pygame.image.load(path).convert_alpha()
+        return _grade_surface_for_style(pygame.image.load(path).convert_alpha())
     except (pygame.error, FileNotFoundError):
         return None
 
@@ -231,7 +283,8 @@ def load_background_source(name, variant=None):
         source = pygame.image.load(path)
     except (pygame.error, FileNotFoundError):
         return None
-    return source.convert_alpha() if source.get_masks()[3] or source.get_colorkey() else source.convert()
+    surf = source.convert_alpha() if source.get_masks()[3] or source.get_colorkey() else source.convert()
+    return _grade_surface_for_style(surf)
 
 
 def cover_image_asset(name, size, *, panorama=False, variant=None, focus_x=.5):

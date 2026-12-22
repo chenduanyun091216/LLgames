@@ -80,7 +80,6 @@ class Player:
         self.weapon_upgrades = {}
         self.character_upgrades = {}
         self.sniper_shots = 0
-        self.sniper_haste_until = 0
         self.current_weapon = 'pistol'
         self.gold = 0
         self.last_shot_time = 0
@@ -239,8 +238,6 @@ class Player:
             if now < getattr(self, timer):
                 bonuses.append(bonus)
                 bonuses.extend(bonus for end in self.fire_speed_layers.get(timer, ()) if now < end)
-        if now < self.sniper_haste_until:
-            bonuses.append(config.SNIPER_HASTE_BONUS)
         if now < self.rage_until:
             bonuses.append(0.50)
         bonuses.sort(reverse=True)
@@ -258,7 +255,7 @@ class Player:
                 rate *= 2
             if now < self.niu_slow_until:
                 rate *= 2
-        delay = math.ceil(rate / .70) * interval_multiplier
+        delay = rate * interval_multiplier
         if self.current_weapon == 'rifle':
             delay /= 1 + config.RIFLE_SPEED_PER_LEVEL * self.weapon_upgrades.get('rifle', 0)
         elif self.current_weapon == 'pistol' and self.weapon_upgrades.get('pistol', 0) >= 1:
@@ -287,8 +284,8 @@ class Player:
                 shots[0].color = shots[-1].color = (255, 230, 40)
             return shots
         if self.current_weapon == 'pistol' and self.weapon_upgrades.get('pistol', 0) >= 3:
-            return [Bullet(self.x + offset, self.y - 28, w, 'pistol', self.character)
-                    for offset in (-8, 8)]
+            return [Bullet(self.x, self.y - 28 + offset, w, 'pistol', self.character)
+                    for offset in (-22, 0)]
         return [Bullet(self.x, self.y - 28, w, self.current_weapon, self.character)]
 
     def draw(self, surf, visual_scale=1, *, downed_age=None, reviving=False):
@@ -2187,6 +2184,26 @@ class MagneticStorm:
                           (pad + dx * line_outer, pad + dy * line_outer),
                           (pad + dx * line_inner, pad + dy * line_inner), 2)
 
+        # Magnetic containment perimeter on the effect layer
+        self._draw_perimeter(layer, pad, radius, age, charge, opacity)
+        # On a SRCALPHA RenderSurface, draw the two large vortex sprites directly onto surf
+        # after blitting the layer to avoid double-blitting 2x huge textures through effect_layer.
+        direct_vortex = isinstance(surf, RenderSurface) and bool(surf.surface.get_masks()[3])
+        if direct_vortex:
+            blit_effect(surf, layer, (self.x - pad, self.y - pad))
+            world_center = (self.x, self.y)
+            if skill_sprite(surf, 'magnetic-vortex', world_center, (diameter, diameter),
+                            angle=-rot_deg % 360, opacity=max(0, min(255, round(240 * fade)))):
+                inner_d = max(16, 16 * round(self.radius * (0.52 - 0.10 * charge) / 8))
+                skill_sprite(surf, 'magnetic-vortex', world_center, (inner_d, inner_d),
+                             angle=(rot_deg * 2) % 360,
+                             opacity=max(0, min(255, round((135 + 85 * charge) * fade))))
+            else:
+                self._draw_spiral(surf, self.x, diameter / 2, math.radians(rot_deg), fade, cy=self.y)
+            self._draw_field_energy(surf, self.x, age, charge, opacity, cy=self.y)
+            self._draw_core(surf, self.x, age, charge, fade, cy=self.y)
+            return
+
         # Dual-layer accelerating vortex (with dual-arm spiral fallback)
         if skill_sprite(layer, 'magnetic-vortex', center, (diameter, diameter),
                         angle=-rot_deg % 360, opacity=max(0, min(255, round(240 * fade)))):
@@ -2201,8 +2218,6 @@ class MagneticStorm:
         self._draw_field_energy(layer, pad, age, charge, opacity)
         # Singularity core
         self._draw_core(layer, pad, age, charge, fade)
-        # Magnetic containment perimeter
-        self._draw_perimeter(layer, pad, radius, age, charge, opacity)
         blit_effect(surf, layer, (self.x - pad, self.y - pad))
 
     def _draw_flux_streams(self, layer, center, age, charge, opacity):
@@ -2264,8 +2279,10 @@ class MagneticStorm:
             points = ((bx, by - d), (bx + d, by), (bx, by + d), (bx - d, by))
             Draw.polygon(layer, (230, 248, 255, arc_alpha), points)
 
-    def _draw_core(self, layer, center, age, charge, fade):
-        pos = (center, center)
+    def _draw_core(self, layer, center, age, charge, fade, *, cy=None):
+        cx = center
+        cy = center if cy is None else cy
+        pos = (cx, cy)
         pulse = 0.5 + 0.5 * math.sin(age * (0.014 + 0.018 * charge))
         draw_glow(layer, pos, 28, self.COLOR, max(0, min(255, round((145 + 105 * charge) * fade))))
         draw_glow(layer, pos, 16, (112, 236, 255), max(0, min(255, round((125 + 95 * charge + 30 * pulse) * fade))))
@@ -2279,9 +2296,11 @@ class MagneticStorm:
             angle = spin + index * (math.pi / 2)
             dx, dy = math.cos(angle) * flare_len, math.sin(angle) * flare_len
             Draw.line(layer, (236, 248, 255, flare_alpha),
-                      (center - dx, center - dy), (center + dx, center + dy), 2)
+                      (cx - dx, cy - dy), (cx + dx, cy + dy), 2)
 
-    def _draw_field_energy(self, layer, center, age, charge, opacity):
+    def _draw_field_energy(self, layer, center, age, charge, opacity, *, cy=None):
+        cx = center
+        cy = center if cy is None else cy
         # Shift arc color from electric cyan-blue during pull to hot lavender-magenta during charge
         arc_color = (
             round(115 + (238 - 115) * charge),
@@ -2295,8 +2314,8 @@ class MagneticStorm:
             surge = 0.5 + 0.5 * math.sin(age * 0.024 + index * 2.1)
             reach = self.radius * (0.72 + 0.18 * surge)
             tip = angle + 0.52
-            start = (center + math.cos(angle) * inner, center + math.sin(angle) * inner)
-            end = (center + math.cos(tip) * reach, center + math.sin(tip) * reach)
+            start = (cx + math.cos(angle) * inner, cy + math.sin(angle) * inner)
+            end = (cx + math.cos(tip) * reach, cy + math.sin(tip) * reach)
             arc_alpha = max(0, min(255, round((172 + 80 * surge) * opacity)))
             draw_electric_arc(layer, start, end, arc_color, arc_alpha, age, index, thickness=arc_thickness)
 
@@ -2305,8 +2324,8 @@ class MagneticStorm:
             progress = elapsed / 350
             angle = index * math.tau / 3 + cycle * 1.13 + 0.45
             distance = self.radius * (0.36 + 0.10 * ((index + cycle) % 3))
-            x = center + math.cos(angle) * distance
-            y = center + math.sin(angle) * distance
+            x = cx + math.cos(angle) * distance
+            y = cy + math.sin(angle) * distance
             reach = max(2, round(6 + progress * self.radius * 0.14))
             alpha = max(0, min(255, round(245 * opacity * (1 - progress) ** 0.85)))
             if index % 2 == 0:
@@ -2329,7 +2348,9 @@ class MagneticStorm:
                     dx, dy = math.cos(direction) * flare, math.sin(direction) * flare
                     Draw.line(layer, (245, 250, 255, peak_alpha), (x - dx, y - dy), (x + dx, y + dy), 2)
 
-    def _draw_spiral(self, layer, center, radius, rotation, fade):
+    def _draw_spiral(self, layer, center, radius, rotation, fade, *, cy=None):
+        cx = center
+        cy = center if cy is None else cy
         for arm in range(3):
             angle = rotation + arm * math.tau / 3
             points = []
@@ -2337,7 +2358,7 @@ class MagneticStorm:
                 progress = step / 17
                 turn = angle + 2.7 * progress
                 distance = (radius - 7) * (1 - 0.9 * progress)
-                points.append((center + math.cos(turn) * distance, center + math.sin(turn) * distance))
+                points.append((cx + math.cos(turn) * distance, cy + math.sin(turn) * distance))
             Draw.lines(layer, (*self.COLOR, max(0, min(255, round(64 * fade)))), False, points, 12)
             Draw.lines(layer, (*self.COLOR, max(0, min(255, round(148 * fade)))), False, points, 5)
             Draw.lines(layer, (226, 196, 255, max(0, min(255, round(205 * fade)))), False, points, 2)
@@ -2349,7 +2370,7 @@ class MagneticStorm:
                 progress = step / 11
                 turn = angle - 2.3 * progress
                 distance = max(3.0, (inner_radius - 4) * (1 - 0.85 * progress))
-                points.append((center + math.cos(turn) * distance, center + math.sin(turn) * distance))
+                points.append((cx + math.cos(turn) * distance, cy + math.sin(turn) * distance))
             Draw.lines(layer, (96, 224, 255, max(0, min(255, round(92 * fade)))), False, points, 6)
             Draw.lines(layer, (218, 248, 255, max(0, min(255, round(205 * fade)))), False, points, 2)
 
@@ -2546,7 +2567,7 @@ class SpinningDarts:
     持续结束后所有飞盘向外飞出，继续伤害怪物直到飞出屏幕。"""
     DART_COUNT = 8
     RADIUS = 170             # 环绕半径
-    ANGULAR_SPEED = 0.0045   # rad/ms，公转速度
+    ANGULAR_SPEED = 0.0026   # rad/ms，公转速度
     DART_HIT = 26            # 飞盘碰撞半径
     DAMAGE_INTERVAL = 500    # 对同一目标的持续伤害间隔
     FLY_SPEED = 4.6          # 飞出速度 px/帧（放缓便于观赏飞出轨迹与拖尾）
@@ -2648,18 +2669,63 @@ class SpinningDarts:
             return True
         return False
 
+    @staticmethod
+    @lru_cache(maxsize=64)
+    def _disc_halo(size_px, aura_color, inner_color, q_aura_alpha, q_inner_alpha):
+        from .visuals import _glow
+        halo = pygame.Surface((size_px, size_px), pygame.SRCALPHA)
+        center = (size_px // 2, size_px // 2)
+        outer = _glow(32, aura_color)
+        outer_d = size_px
+        if outer.get_width() != outer_d:
+            outer = pygame.transform.smoothscale(outer, (outer_d, outer_d))
+        outer = outer.copy()
+        outer.fill((255, 255, 255, q_aura_alpha), special_flags=pygame.BLEND_RGBA_MULT)
+        halo.blit(outer, (0, 0))
+        inner = _glow(17, inner_color)
+        inner_d = max(1, round(size_px * (35 / 65)))
+        if inner.get_width() != inner_d:
+            inner = pygame.transform.smoothscale(inner, (inner_d, inner_d))
+        inner = inner.copy()
+        inner.fill((255, 255, 255, q_inner_alpha), special_flags=pygame.BLEND_RGBA_MULT)
+        halo.blit(inner, inner.get_rect(center=center))
+        return halo
+
+    _ORBIT_RING_UNIT = tuple((math.cos(i * math.tau / 40), math.sin(i * math.tau / 40)) for i in range(41))
+
+    @staticmethod
+    @lru_cache(maxsize=192)
+    def _disc_composite(halo_px, disc_px, phase, dark, light, aura_color, inner_color, ring_color, q_aura, q_inner):
+        # Bake halo + spinning disc into one surface so each dart is a single blit instead of 3.
+        combined = SpinningDarts._disc_halo(halo_px, aura_color, inner_color, q_aura, q_inner).copy()
+        disc = SpinningDarts._disc_frame(disc_px, phase, dark, light, ring_color)
+        combined.blit(disc, disc.get_rect(center=(halo_px // 2, halo_px // 2)))
+        return combined
+
     def _draw_disc(self, surf, dx, dy, spin, dark, light, glow_color, ring_color, flash, pulse=1.0):
-        if not config.reduced_effects:
-            aura_color = (255, 206, 132) if flash else glow_color
-            aura_alpha = round((190 if flash else 120) * pulse)
-            draw_glow(surf, (dx, dy), 32, aura_color, aura_alpha)
-            draw_glow(surf, (dx, dy), 17, (255, 248, 224) if flash else light, round((118 if flash else 78) * pulse))
         # The 3-fold core and 8/12 swept blades repeat smoothly every turn via supersampled cache.
         phase = round(spin * 48 / math.tau) % 24
         if isinstance(surf, RenderSurface):
-            art = self._disc_frame(surf.length(56), phase, dark, light, ring_color)
-            surf.blit_pixels(art, surf.point((dx - 28, dy - 28)))
+            disc_px = surf.length(56)
+            if not config.reduced_effects:
+                aura_color = (255, 206, 132) if flash else glow_color
+                inner_color = (255, 248, 224) if flash else light
+                q_aura = 192 if flash else 120
+                q_inner = 120 if flash else 80
+                halo_px = max(disc_px, surf.length(65))
+                combined = self._disc_composite(halo_px, disc_px, phase, dark, light,
+                                                aura_color, inner_color, ring_color, q_aura, q_inner)
+                cx, cy = surf.point((dx, dy))
+                surf.blit_pixels(combined, (cx - halo_px // 2, cy - halo_px // 2))
+            else:
+                art = self._disc_frame(disc_px, phase, dark, light, ring_color)
+                surf.blit_pixels(art, surf.point((dx - 28, dy - 28)))
         else:
+            if not config.reduced_effects:
+                aura_color = (255, 206, 132) if flash else glow_color
+                aura_alpha = round((190 if flash else 120) * pulse)
+                draw_glow(surf, (dx, dy), 32, aura_color, aura_alpha)
+                draw_glow(surf, (dx, dy), 17, (255, 248, 224) if flash else light, round((118 if flash else 78) * pulse))
             art = self._disc_frame(56, phase, dark, light, ring_color)
             surf.blit(art, (round(dx - 28), round(dy - 28)))
 
@@ -2786,33 +2852,86 @@ class SpinningDarts:
             return
         cx, cy = self.center()
         rx, ry = self.RADIUS, self.RADIUS * .70
-        margin = math.ceil(20 * max(1, visual_scale))
-        side, top = rx + margin, round(ry) + margin
-        left, upper = cx - side, cy - top
-        layer = effect_layer(surf, (side * 2, top * 2))
-        local_center = (side, top)
-        # 多层柔和护盾能量椭圆环
-        track_rect = (side - rx, top - round(ry), rx * 2, round(ry) * 2)
-        Draw.ellipse(layer, (*track_color, round(38 + 24 * warning)), track_rect, max(2, round(10 * visual_scale)))
-        Draw.ellipse(layer, (*track_color, round(86 + 34 * warning)), track_rect, max(1, round(4 * visual_scale)))
-        Draw.ellipse(layer, (*arc_color, round(140 + 36 * warning)), track_rect, max(1, round(1.5 * visual_scale)))
+        direct = isinstance(surf, RenderSurface) and bool(surf.surface.get_masks()[3])
+        if direct:
+            layer = surf
+            left = upper = 0
+            local_center = (cx, cy)
+            side, top = cx, cy
+        else:
+            margin = math.ceil(20 * max(1, visual_scale))
+            side, top = rx + margin, round(ry) + margin
+            left, upper = cx - side, cy - top
+            layer = effect_layer(surf, (side * 2, top * 2))
+            local_center = (side, top)
+        # 多层柔和护盾能量椭圆环（分段折线绘制，避免 Draw.ellipse 将整个空心椭圆内部标记为脏区）
+        if isinstance(layer, RenderSurface):
+            raw_surf = layer.surface
+            l_scale = layer.scale
+            ox, oy = layer.offset
+            cx_px = side * l_scale + ox
+            cy_px = top * l_scale + oy
+            rx_px = rx * l_scale
+            ry_px = ry * l_scale
+            ring_pts = [(round(cx_px + ux * rx_px), round(cy_px + uy * ry_px)) for ux, uy in self._ORBIT_RING_UNIT]
+            w0 = max(2, round(10 * visual_scale * l_scale))
+            w1 = max(1, round(4 * visual_scale * l_scale))
+            w2 = max(1, round(1.5 * visual_scale * l_scale))
+            c0 = (*track_color, round(38 + 24 * warning))
+            c1 = (*track_color, round(86 + 34 * warning))
+            c2 = (*arc_color, round(140 + 36 * warning))
+            for i in range(0, 40, 4):
+                seg = ring_pts[i:i + 5]
+                layer.mark(pygame.draw.lines(raw_surf, c0, False, seg, w0))
+                pygame.draw.lines(raw_surf, c1, False, seg, w1)
+                pygame.draw.lines(raw_surf, c2, False, seg, w2)
+        else:
+            track_rect = (side - rx, top - round(ry), rx * 2, round(ry) * 2)
+            Draw.ellipse(layer, (*track_color, round(38 + 24 * warning)), track_rect, max(2, round(10 * visual_scale)))
+            Draw.ellipse(layer, (*track_color, round(86 + 34 * warning)), track_rect, max(1, round(4 * visual_scale)))
+            Draw.ellipse(layer, (*arc_color, round(140 + 36 * warning)), track_rect, max(1, round(1.5 * visual_scale)))
         # 内圈微光能量节点环
         self._draw_inner_ring(layer, *local_center, now, warning, visual_scale)
         points = [(x - left, y - upper) for (x, y), _ in positions]
-        # 每个飞盘后方的渐变弧形流光彗尾
+        # 每个飞盘后方的渐变弧形流光彗尾（批量绘制减少 Python mark/point 开销）
+        rendered_layer = isinstance(layer, RenderSurface)
+        raw_surf = layer.surface if rendered_layer else layer
+        l_scale = layer.scale if rendered_layer else 1.0
+        ox, oy = layer.offset if rendered_layer else (0, 0)
         for index, (_pt, ang) in enumerate(positions):
             _, light, glow_color, ring_color = self._DART_COLORS[index % 2]
-            trail_pts = [(side + math.cos(ang - step * 0.068) * rx, top + math.sin(ang - step * 0.068) * ry)
-                         for step in range(8)]
-            for step in range(len(trail_pts) - 1):
-                fade = (1.0 - step / (len(trail_pts) - 1)) ** 1.35
-                Draw.line(layer, (*glow_color, round(68 * fade)), trail_pts[step], trail_pts[step + 1],
-                          max(1, round((11 - step * 1.1) * visual_scale)))
-                Draw.line(layer, (*light, round(148 * fade)), trail_pts[step], trail_pts[step + 1],
-                          max(1, round((6 - step * 0.65) * visual_scale)))
-                if step < 4:
-                    Draw.line(layer, (*ring_color, round(185 * fade)), trail_pts[step], trail_pts[step + 1],
-                              max(1, round((2.5 - step * 0.4) * visual_scale)))
+            if rendered_layer:
+                trail_pts = [(round((side + math.cos(ang - step * 0.115) * rx) * l_scale) + ox,
+                              round((top + math.sin(ang - step * 0.115) * ry) * l_scale) + oy)
+                             for step in range(5)]
+                w_scale = visual_scale * l_scale
+                dirty_rect = None
+                for step in range(4):
+                    fade = (1.0 - step / 4.0) ** 1.35
+                    p0, p1 = trail_pts[step], trail_pts[step + 1]
+                    r0 = pygame.draw.line(raw_surf, (*glow_color, round(68 * fade)), p0, p1,
+                                          max(1, round((11 - step * 1.9) * w_scale)))
+                    if r0:
+                        dirty_rect = r0 if dirty_rect is None else dirty_rect.union(r0)
+                    pygame.draw.line(raw_surf, (*light, round(148 * fade)), p0, p1,
+                                     max(1, round((6 - step * 1.1) * w_scale)))
+                    if step < 2:
+                        pygame.draw.line(raw_surf, (*ring_color, round(185 * fade)), p0, p1,
+                                         max(1, round((2.5 - step * 0.7) * w_scale)))
+                if dirty_rect:
+                    layer.mark(dirty_rect)
+            else:
+                trail_pts = [(side + math.cos(ang - step * 0.068) * rx, top + math.sin(ang - step * 0.068) * ry)
+                             for step in range(8)]
+                for step in range(7):
+                    fade = (1.0 - step / 7.0) ** 1.35
+                    Draw.line(layer, (*glow_color, round(68 * fade)), trail_pts[step], trail_pts[step + 1],
+                              max(1, round((11 - step * 1.1) * visual_scale)))
+                    Draw.line(layer, (*light, round(148 * fade)), trail_pts[step], trail_pts[step + 1],
+                              max(1, round((6 - step * 0.65) * visual_scale)))
+                    if step < 4:
+                        Draw.line(layer, (*ring_color, round(185 * fade)), trail_pts[step], trail_pts[step + 1],
+                                  max(1, round((2.5 - step * 0.4) * visual_scale)))
         # Keep the entire circuit connected while a brighter pulse travels around it.
         for index, (start, end) in enumerate(zip(points, points[1:] + points[:1])):
             pulse = .5 + .5 * math.sin(now * .014 - index * math.tau / self.DART_COUNT)
@@ -2823,7 +2942,8 @@ class SpinningDarts:
                 mx = (start[0] + end[0]) * 0.5 + math.sin(now * 0.009 + index * 2.1) * 9
                 my = (start[1] + end[1]) * 0.5 + math.cos(now * 0.011 + index * 1.7) * 7
                 Draw.circle(layer, (*arc_color, round(135 * pulse)), (mx, my), max(1, round(2.5 * visual_scale)))
-        blit_effect(surf, layer, (left, upper))
+        if not direct:
+            blit_effect(surf, layer, (left, upper))
 
     def _draw_release_trail(self, surf, idx, dx, dy, vx, vy, visual_scale, fade):
         light, glow_color, ring_color = self._DART_COLORS[idx % 2][1:]
@@ -2878,7 +2998,7 @@ class SpinningDarts:
             self._draw_orbit_arcs(surf, positions, now, warning, visual_scale)
         else:
             # 释放阶段：多层柔和能量冲击波扩散淡出
-            t = min(1.0, (now - self.release_time) / 950.0)
+            t = max(0.0, min(1.0, (now - self.release_time) / 950.0))
             if t < 1:
                 center = self.center()
                 if config.reduced_effects:
@@ -2902,7 +3022,7 @@ class SpinningDarts:
             spin = now * 0.014 + ang * 2
             if self.released:
                 d = self._fly_discs[idx]
-                t = min(1.0, (now - self.release_time) / 1400.0)
+                t = max(0.0, min(1.0, (now - self.release_time) / 1400.0))
                 fade = max(0.35, 1.0 - t * 0.55)
                 self._draw_release_trail(surf, idx, dx, dy, d[2], d[3], visual_scale, fade)
             self._draw_disc(scaled_surface(surf, (dx, dy), visual_scale), dx, dy, spin,

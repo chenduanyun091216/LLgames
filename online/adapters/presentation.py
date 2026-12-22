@@ -378,7 +378,7 @@ class Presentation:
         if name == 'SkillProjectile': return E.SkillProjectile(0,0,0,0,f['ptype'])
         if name == 'Lightning': return E.Lightning(0,0,[],0)
         if name in ('RadiationLaser','SpinningDarts'): return CLASSES[name](self.view.player)
-        if name in ('AbyssProjectile', 'TrenchSpire', 'TrenchBolt', 'OceanSkillShot', 'OceanHazard',
+        if name in ('AbyssProjectile', 'TrenchSpire', 'TrenchBolt', 'ZongIcicle', 'OceanSkillShot', 'OceanHazard',
                     'Submarine', 'Torpedo', 'Sonar', 'DefeatBurst'):
             return CLASSES[name].__new__(CLASSES[name])
         if name == 'BossProjectile': return E.BossProjectile(0,0,0,0)
@@ -424,6 +424,7 @@ class Presentation:
         difficulty = full_snapshot.get('difficulty','medium')
         self.view.difficulty = config.DIFFICULTY_PRESETS.get(difficulty,config.DIFFICULTY_PRESETS['medium'])
         self.view.damage_bonus_percent = full_snapshot.get('damage_bonus_percent', 0)
+        self.view.submarine_purchases = full_snapshot.get('submarine_purchases', 0)
         if snap.get('version') != 1: raise ValueError('Unknown visual protocol')
         self.time_ms = snap['time_ms']
         config.campaign_time_ms = self.time_ms

@@ -253,10 +253,3 @@ def populate(stage):
 
 
 ENEMIES, CRABS, CANISTERS, HAZARDS, PATROLS = zip(*(populate(i) for i in range(len(STAGES))))
-
-
-def stage_layout(stage, length):
-    from .terrain import build_terrain
-
-    terrain = build_terrain(stage)
-    return terrain.decks, terrain.props

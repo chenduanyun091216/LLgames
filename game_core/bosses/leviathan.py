@@ -14,6 +14,7 @@ class LeviathanBoss(AncientWhaleBoss):
     TRIAL_HP_PERCENT = (50, 60, 70, 80)
     TRIAL_HP_MULTIPLIER = 1.0
     CAMPAIGN_TRIAL_BASE_SCALE = 1.0
+    ENDLESS_TRIAL_BASE_SCALE = 0.5
     TRIAL_MS = 30000
     HEAL_FRACTION = .08
     COMBAT_PHASES = ('outside', 'inside')
@@ -21,13 +22,14 @@ class LeviathanBoss(AncientWhaleBoss):
     OPENING_SKILLS = ('whale_embers',)
     CAST_SKILLS = SKILLS
     CAST_MS = {**AncientWhaleBoss.CAST_MS, 'whale_embers': 1800, 'fluke_wake': 2300}
+    POST_CAST_RECOVERY_MS = 1400
 
     def __init__(self, bdef, difficulty):
         super().__init__(bdef, difficulty)
         trial_base_hp = self.max_hp * self.CAMPAIGN_TRIAL_BASE_SCALE
         if 'encounter_hp' in bdef:
-            # Endless trials scale from a quarter of the chapter's boss health.
-            trial_base_hp = bdef['encounter_hp'] / 4
+            # Endless trials scale from half of the chapter's boss health.
+            trial_base_hp = bdef['encounter_hp'] * self.ENDLESS_TRIAL_BASE_SCALE
         self.trial_hp = tuple(trial_base_hp * percent / 100 * self.TRIAL_HP_MULTIPLIER
                               for percent in self.TRIAL_HP_PERCENT)
         self.phase = 'outside'
@@ -100,7 +102,12 @@ class LeviathanBoss(AncientWhaleBoss):
                 self.origins.clear()
 
     def should_attack(self, now):
-        return self.phase == 'outside' and super().should_attack(now)
+        if self.phase != 'outside' or not super().should_attack(now):
+            return False
+        cast_ms = self.CAST_MS.get(self.current_skill, 0)
+        if cast_ms and now < self.skill_started_at + cast_ms + self.POST_CAST_RECOVERY_MS:
+            return False
+        return True
 
     def _next_attack_skill(self):
         if self._pending_attack_skill is None and self._used_attack_skills == {'whale_embers'}:
@@ -158,7 +165,7 @@ class LeviathanBoss(AncientWhaleBoss):
         definition = game._campaign_boss_definition(
             level, tier=self.bdef['campaign_tier'], fixed_hp=self.trial_hp[self.gate - 1])
         if definition['key'] == 'boss_orochi':
-            definition.update(whale_trial=True, head_health_cap=39)
+            definition.update(whale_trial=True, head_health_cap=40)
         echo = game._make_boss(definition)
         if level == 6:
             # Its double rush takes it offscreen during the same 30-second trial.
@@ -196,7 +203,7 @@ class LeviathanBoss(AncientWhaleBoss):
             game.player_hp = min(game.max_player_hp, game.player_hp + self.swallow_hp_to_restore)
             self.swallow_hp_to_restore = 0
         if self.overdue:
-            self.hp = min(self.max_hp, self.hp + self.max_hp * self.HEAL_FRACTION)
+            self.hp = min(self.max_hp, self.hp + max(1, round(self.max_hp * self.HEAL_FRACTION)))
         self.place_players(game)
         self.origins.clear()
         self.phase = 'outside'

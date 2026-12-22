@@ -398,3 +398,46 @@ class WebRenderPerformanceTests(unittest.TestCase):
             config.reduced_effects = prev_reduced
             config.SCREEN_WIDTH, config.SCREEN_HEIGHT = prev_size
             config.WEB_SAFE_INSETS = prev_insets
+
+    def test_pause_visual_style_toggle_layout_and_cycle_on_pc_and_web(self):
+        from game_core import menu_dialogs
+        from game_core.game import Game
+        pygame.font.init()
+        if pygame.display.get_surface() is None:
+            pygame.display.set_mode((1, 1))
+        prev_style = config.visual_style
+        prev_size = (config.SCREEN_WIDTH, config.SCREEN_HEIGHT)
+        prev_insets = config.WEB_SAFE_INSETS
+        try:
+            config.WEB_SAFE_INSETS = (0, 0, 0, 0)
+            for desktop, web, width, height in (
+                (True, False, 960, 720),
+                (False, True, 960, 720),
+                (False, True, 420, 780),
+            ):
+                with self.subTest(desktop=desktop, web=web, size=(width, height)):
+                    config.set_visual_style('default')
+                    config.SCREEN_WIDTH, config.SCREEN_HEIGHT = width, height
+                    game = Game(desktop_controls=desktop, web=web)
+                    panel, _, switches, quality = menu_dialogs.pause_layout(game)
+                    effects = menu_dialogs.pause_effects_rect(game)
+                    style = menu_dialogs.pause_style_rect(game)
+                    self.assertIsNotNone(style)
+                    self.assertTrue(panel.contains(style))
+                    self.assertFalse(style.colliderect(quality))
+                    self.assertFalse(style.colliderect(effects))
+                    self.assertGreater(style.left, effects.right)
+                    for minus, plus in switches:
+                        self.assertFalse(style.colliderect(minus))
+                        self.assertFalse(style.colliderect(plus))
+                    game._handle_pause_settings(style.center)
+                    self.assertEqual(config.visual_style, 'vivid')
+                    game._handle_pause_settings(style.center)
+                    self.assertEqual(config.visual_style, 'fresh')
+                    game._handle_pause_settings(style.center)
+                    self.assertEqual(config.visual_style, 'default')
+        finally:
+            config.set_visual_style(prev_style)
+            asset_loader.clear_style_caches()
+            config.SCREEN_WIDTH, config.SCREEN_HEIGHT = prev_size
+            config.WEB_SAFE_INSETS = prev_insets

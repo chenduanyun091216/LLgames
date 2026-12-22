@@ -81,6 +81,9 @@ def blit_lit_sprite(target, image, position, color, strength=140, source=None, *
                 q = 4 if prefilter else 2
                 rescaled_w = max(q, (rescaled_w + q // 2) // q * q)
                 rescaled_h = max(q, (rescaled_h + q // 2) // q * q)
+            elif not target.desktop_ui and min(rescaled_w, rescaled_h) >= 64:
+                rescaled_w = max(2, (rescaled_w + 1) // 2 * 2)
+                rescaled_h = max(2, (rescaled_h + 1) // 2 * 2)
             art = scale_surface_cached(art, (rescaled_w, rescaled_h))
             dx, dy = round(dx * sx), round(dy * sy)
         target.blit_pixels(art, (x + size[0] // 2 + dx, y + size[1] // 2 + dy))

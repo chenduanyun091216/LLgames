@@ -21,7 +21,7 @@ SPECIALISTS = {
     'skimmer': Specialist(3, (68, 43), 'mecha_ray', '分裂电团', 510, 33, 176),
     'sapper': Specialist(4, (55, 49), 'puffer', '跳雷 · 射击排雷', 435, 37, 180),
     'prism': Specialist(4, (54, 56), 'ancient_scallop', '棱镜蓄能 · 射击打断', 580, 57, 194),
-    'rusher': Specialist(2.5, (56, 35), 'lobster', '突进', 150, 31, 152),
+    'rusher': Specialist(3, (56, 35), 'lobster', '突进', 150, 31, 152),
     'stinger': Specialist(2, (45, 43), 'mecha_jelly', '俯射', 375, 35, 176),
     'spitter': Specialist(3, (52, 42), 'cuttlefish', '抛射', 420, 39, 188),
 }

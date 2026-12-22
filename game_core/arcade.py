@@ -65,7 +65,7 @@ class RunGunMenu:
         self.game = game
         self.lan = getattr(game, 'arcade_lan', None)
         self.closed = False
-        options = [('单人出发', self.solo, None)]
+        options = [('单人出发', self.solo, ENTRANCE_SHORTCUTS['single'])]
         if self.lan is not None:
             if self.lan.can_create_rooms:
                 options.append(('创建房间', self.create, ENTRANCE_SHORTCUTS['create']))

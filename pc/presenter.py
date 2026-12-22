@@ -100,12 +100,13 @@ class WindowsPresenter:
         areas = foreground.collect_damage()
         bands = []
         if areas:
-            for top in range(source.top, source.bottom, (source.height + 2) // 3):
-                band = pygame.Rect(source.left, top, source.width, (source.height + 2) // 3).clip(source)
+            band_h = max(1, (source.height + 5) // 6)
+            for top in range(source.top, source.bottom, band_h):
+                band = pygame.Rect(source.left, top, source.width, band_h).clip(source)
                 visible = [area.clip(band) for area in areas if area.colliderect(band)]
                 if visible:
                     bands.append(visible[0].unionall(visible[1:]))
-            if sum(band.width * band.height for band in bands) > source.width * source.height * .65:
+            if sum(band.width * band.height for band in bands) > source.width * source.height * .70:
                 bands = [source]
         regions = [band.move(-source.x, -source.y) for band in bands]
         for band, region in zip(bands, regions):

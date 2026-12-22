@@ -93,10 +93,27 @@ class RenderSurface:
     def mark(self, rect):
         rows = self._dirty_rows
         if rows is not None and rect:
-            left = rect.left // self.tile
-            right = (rect.right - 1) // self.tile
+            tile = self.tile
+            left = rect.left // tile
+            right = (rect.right - 1) // tile
+            top = rect.top // tile
+            bottom = (rect.bottom - 1) // tile
+            max_row = len(rows) - 1
+            if right < 0 or bottom < 0 or top > max_row:
+                return rect
+            if left < 0:
+                left = 0
+            if top < 0:
+                top = 0
+            if bottom > max_row:
+                bottom = max_row
+            max_col = (self.surface.get_width() - 1) // tile
+            if left > max_col:
+                return rect
+            if right > max_col:
+                right = max_col
             mask = ((1 << (right - left + 1)) - 1) << left
-            for row in range(rect.top // self.tile, (rect.bottom - 1) // self.tile + 1):
+            for row in range(top, bottom + 1):
                 rows[row] |= mask
         return rect
 
@@ -131,12 +148,12 @@ class RenderSurface:
                     height += tile
                     next_row += 1
             while mask:
-                left = (mask & -mask).bit_length() - 1
-                end = left
-                while mask & (1 << end):
-                    end += 1
-                mask &= ~(((1 << (end - left)) - 1) << left)
-                area = pygame.Rect(left * tile, row * tile, (end - left) * tile, height).clip(bounds)
+                low = mask & -mask
+                left = low.bit_length() - 1
+                shifted = mask >> left
+                run = (~shifted & -~shifted).bit_length() - 1
+                mask ^= ((1 << run) - 1) << left
+                area = pygame.Rect(left * tile, row * tile, run * tile, height).clip(bounds)
                 self._previous_areas.append(area)
             self._dirty_rows[row] = 0
         return self._previous_areas
@@ -223,15 +240,17 @@ def _bucket_size(pixels):
 
 def effect_layer(target, size, *, capacity=None):
     """Keep effect coordinates logical while drawing into physical pixels."""
+    size = (max(1, size[0]), max(1, size[1]))
     if not isinstance(target, RenderSurface):
-        return pygame.Surface(size, pygame.SRCALPHA)
+        return pygame.Surface((round(size[0]), round(size[1])), pygame.SRCALPHA)
     pixels = tuple(max(1, target.length(value)) for value in size)
     if capacity is None:
         bucket = _bucket_size(pixels)
         backing = _effect_buffer(bucket)
     else:
         # Pulsing effects use only their current rectangle of a stable backing surface.
-        backing = _effect_buffer(tuple(max(1, target.length(value)) for value in capacity))
+        cap_pixels = tuple(max(pixel, target.length(value)) for pixel, value in zip(pixels, capacity))
+        backing = _effect_buffer(cap_pixels)
     key = id(backing)
     sparse = pixels[0] * pixels[1] >= 128 * 128
     if key in _active_effect_buffers:
@@ -253,23 +272,33 @@ def effect_layer(target, size, *, capacity=None):
     return layer
 
 
-def blit_effect(target, layer, position):
+def blit_effects(target, layer, positions):
+    positions = tuple(positions)
     if isinstance(layer, RenderSurface):
-        dest_x, dest_y = target.point(position)
         backing_key = getattr(layer, '_effect_backing_key', None)
         if layer._dirty_rows is not None:
             clip = target.surface.get_clip()
-            for area in layer.collect_damage():
-                dx, dy = dest_x + area.x, dest_y + area.y
-                if clip.colliderect(dx, dy, area.w, area.h):
-                    target.blit_pixels(layer.surface, (dx, dy), area)
+            areas = layer.collect_damage()
+            for position in positions:
+                dest_x, dest_y = target.point(position)
+                for area in areas:
+                    dx, dy = dest_x + area.x, dest_y + area.y
+                    if clip.colliderect(dx, dy, area.w, area.h):
+                        target.blit_pixels(layer.surface, (dx, dy), area)
+            for area in areas:
                 layer.surface.fill((0, 0, 0, 0), area)
             if backing_key is not None:
                 _active_effect_buffers.discard(backing_key)
                 _clean_effect_buffers.add(backing_key)
         else:
-            target.blit_pixels(layer.surface, (dest_x, dest_y))
+            for position in positions:
+                target.blit_pixels(layer.surface, target.point(position))
             if backing_key is not None:
                 _active_effect_buffers.discard(backing_key)
     else:
-        target.blit(layer, position)
+        for position in positions:
+            target.blit(layer, position)
+
+
+def blit_effect(target, layer, position):
+    blit_effects(target, layer, (position,))

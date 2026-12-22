@@ -37,8 +37,8 @@ class OnlineCharacterUpgradesTests(unittest.TestCase):
         with patch('game_core.game.random.random', return_value=0):
             game.action(2, 'dart')
         first.character_upgrades['ice'] = 3
-        check_damage(1749, 1.25 * 1.65)
-        check_damage(1750, 1.65)
+        check_damage(1499, 1.25 * 1.55)
+        check_damage(1500, 1.55)
 
     def test_ice_countdown_follows_the_casting_slot_in_the_snapshot(self):
         self.addCleanup(setattr, config, 'campaign_time_ms', config.campaign_time_ms)

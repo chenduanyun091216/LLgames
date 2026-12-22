@@ -47,9 +47,9 @@ class RunGunRoom:
         self._sync_party()
         hp_mult = lead.encounter.hp_scale
         for unit in lead.encounter.units:
-            unit['hp'] = unit['max_hp'] = unit['max_hp'] * hp_mult
+            unit['hp'] = unit['max_hp'] = config.round_enemy_hp(unit['max_hp'] * hp_mult)
         for crab in lead.crabs:
-            crab[1] *= hp_mult
+            crab[1] = config.round_enemy_hp(crab[1] * hp_mult)
         if len(self.party) > 2:
             for index, actor in enumerate(self.party):
                 actor.x += index * 48

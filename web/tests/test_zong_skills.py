@@ -11,7 +11,7 @@ from game_core import config
 from game_core.entities import Bullet, Enemy
 from game_core.game import Game
 from game_core.render import RenderSurface
-from game_core.bosses.special import ZongBoss, ZongReflectBullet
+from game_core.bosses.special import ZongBoss, ZongIcicle, ZongReflectBullet
 
 
 class ZongSkillsTests(unittest.TestCase):
@@ -206,9 +206,9 @@ class ZongSkillsTests(unittest.TestCase):
         start_x = boss.x
         shots = boss.crescent_projectiles
         for now, count, dx, y in ((11499, 0, 0, 500), (11500, 1, 200, 500),
-                                  (11724, 1, 50, 520), (11725, 2, 0, 540),
-                                  (11950, 3, -200, 530), (12500, 4, 100, 550),
-                                  (12724, 4, 0, 510), (12725, 5, -100, 470)):
+                                  (11699, 1, 50, 520), (11700, 2, 0, 540),
+                                  (11900, 3, -200, 530), (12500, 4, 100, 550),
+                                  (12699, 4, 0, 510), (12700, 5, -100, 470)):
             previous_count = len(shots)
             with patch('game_core.config.game_ticks', return_value=now):
                 boss.update(start_x + dx, y)
@@ -218,8 +218,8 @@ class ZongSkillsTests(unittest.TestCase):
                 self.assertAlmostEqual(shots[-1].angle, math.degrees(math.atan2(dx, y - shots[-1].y)))
         width_scale = (config.GAME_AREA_RIGHT - config.GAME_AREA_LEFT) / 480
         self.assertTrue(all(shot.r == round(round(42 * width_scale) * .65) for shot in shots))
-        self.assertTrue(all(shot.speed == 16 for shot in shots))
-        with patch('game_core.config.game_ticks', return_value=12726):
+        self.assertTrue(all(shot.speed == 18 for shot in shots))
+        with patch('game_core.config.game_ticks', return_value=12701):
             boss.update()
         self.assertNotEqual(boss.x, start_x)
         self.assertEqual(len(shots), 5)
@@ -261,6 +261,7 @@ class ZongSkillsTests(unittest.TestCase):
         with patch.object(boss, '_choose_attack_skill', return_value='bomb'):
             bombs = boss.attack(1000, 200)
         self.assertEqual([bomb.color for bomb in bombs], ['black', 'yellow', 'red'])
+        self.assertTrue(all(bomb.speed == 4.5 for bomb in bombs))
         for bomb in bombs:
             with self.subTest(color=bomb.color):
                 bomb.x, bomb.y = 300, 300
@@ -282,3 +283,37 @@ class ZongSkillsTests(unittest.TestCase):
             bomb.update(9000, 9000)
         self.assertFalse(bomb.alive)
         self.assertFalse(bomb.proximity_detonated)
+
+    def test_shield_fusion_summons_falling_icicles(self):
+        boss = self.make_boss()
+        boss.next_fusion_time = 10000
+        boss.fusion_warning_mode = 'shield'
+        with patch('game_core.config.game_ticks', return_value=10000):
+            boss.update()
+        self.assertEqual(boss.fusion_mode, 'shield')
+        icicles = [p for p in boss.pending_projectiles if isinstance(p, ZongIcicle)]
+        self.assertEqual(len(icicles), 4)
+        self.assertTrue(all(p.unblockable and p.persistent for p in icicles))
+        icicle = icicles[0]
+        target = pygame.Rect(int(icicle.x - 10), int(icicle.y - 20), 20, 20)
+        with patch('game_core.config.game_ticks', return_value=icicle.spawn_time + icicle.warning_ms - 1):
+            self.assertFalse(icicle.hits_rect(target))
+        with patch('game_core.config.game_ticks', return_value=icicle.spawn_time + icicle.warning_ms + ZongIcicle.FALL_MS):
+            self.assertTrue(icicle.hits_rect(target))
+            surface = pygame.Surface((config.SCREEN_WIDTH, config.SCREEN_HEIGHT), pygame.SRCALPHA)
+            icicle.draw(surface)
+            self.assertGreater(surface.get_bounding_rect().width, 0)
+
+    def test_crescent_firing_spins_boss_at_high_speed(self):
+        boss = self.make_boss()
+        boss.crescent_started_at = 10000
+        angles = []
+        surface = pygame.Surface((480, 640), pygame.SRCALPHA)
+        with patch('game_core.bosses.special.blit_lit_sprite',
+                   side_effect=lambda *args, **kwargs: angles.append(kwargs.get('angle', 0))):
+            for now in (11520, 11570):
+                with patch('game_core.config.game_ticks', return_value=now):
+                    boss.draw(surface)
+        self.assertGreaterEqual(len(angles), 4)
+        self.assertNotAlmostEqual(angles[0], angles[2], places=1)
+        self.assertGreater(abs((angles[2] - angles[0] + 180) % 360 - 180), 40)

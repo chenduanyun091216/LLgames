@@ -7,7 +7,7 @@ import pygame
 from . import config
 from .bosses.abyss import AbyssProjectile
 from .render import Draw, RenderSurface, blit_effect, effect_layer
-from .skill_art import draw_region, draw_sprite, skill_image
+from .skill_art import _fade_cached, draw_region, draw_sprite, skill_image
 from .bosses.special import NiuShieldShard, ReturningAxe
 from .visuals import blit_label, panel_surface
 
@@ -130,8 +130,18 @@ def draw_swift_tide(surface, now, until):
             dest = area.move(bounds.x, bounds.y)
             visible = dest.clip(clip)
             if visible:
-                art.set_alpha(alpha)
-                changed = canvas.blit(art, visible.topleft, visible.move(-dest.x, -dest.y))
+                src = art
+                if alpha < 255:
+                    src, blit_alpha = _fade_cached(art, alpha)
+                    if src is None:
+                        continue
+                else:
+                    blit_alpha = 255
+                if blit_alpha < 255:
+                    src.set_alpha(blit_alpha)
+                changed = canvas.blit(src, visible.topleft, visible.move(-dest.x, -dest.y))
+                if blit_alpha < 255:
+                    src.set_alpha(None)
                 if rendered:
                     surface.mark(changed)
 

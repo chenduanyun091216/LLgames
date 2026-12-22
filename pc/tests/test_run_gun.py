@@ -216,7 +216,7 @@ class SideViewTests(unittest.TestCase):
         reinforcements = [unit for unit in lead.encounter.units if unit.get('reinforcement')]
         self.assertCountEqual([unit['kind'] for unit in reinforcements], ['sentry', 'jelly'])
         for unit in reinforcements:
-            self.assertAlmostEqual(unit['max_hp'], {'sentry': 5.7, 'jelly': 3.8}[unit['kind']])
+            self.assertEqual(unit['max_hp'], {'sentry': 6, 'jelly': 4}[unit['kind']])
 
         for actor in room.actors:
             actor.state, actor.hp = 'down', 0
@@ -374,8 +374,8 @@ class SideViewTests(unittest.TestCase):
         self.assertEqual(pick.call_count, 3)
         self.assertEqual(len(impacts), 3)
         for target in targets:
-            self.assertAlmostEqual(target['max_hp'] - target['hp'], 3.5)
-        self.assertEqual(room.combat_stats.snapshot()['characters'], [('radiation', 0, 10.5)])
+            self.assertEqual(target['max_hp'] - target['hp'], 4)
+        self.assertEqual(room.combat_stats.snapshot()['characters'], [('radiation', 0, 12)])
         self.assertFalse(world.skill_airstrikes)
 
     def test_radiation_airstrike_has_keyboard_and_touch_controls(self):
@@ -652,11 +652,11 @@ class SideViewTests(unittest.TestCase):
                     solo = RunGun(stage)
                     actor = room.actors[0]
                     for unit, base in zip(actor.encounter.units, solo.encounter.units, strict=True):
-                        self.assertAlmostEqual(unit['max_hp'], base['max_hp'] * factor)
+                        self.assertEqual(unit['max_hp'], config.round_enemy_hp(base['max_hp'] * factor))
                         self.assertEqual(unit['hp'], unit['max_hp'])
                     for (x, hp), (base_x, base_hp) in zip(actor.crabs, solo.crabs, strict=True):
                         self.assertEqual(x, base_x)
-                        self.assertAlmostEqual(hp, base_hp * factor)
+                        self.assertEqual(hp, config.round_enemy_hp(base_hp * factor))
 
     def test_four_player_room_shares_camera_rescue_and_stage_progress(self):
         room = RunGunRoom(player_slots=(1, 2, 3, 4))

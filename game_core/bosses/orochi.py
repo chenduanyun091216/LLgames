@@ -216,7 +216,7 @@ class OrochiBoss(Boss):
             self.split_regroup_at = None
             self.split_target = (self._center_x(), config.GAME_AREA_BOTTOM * .7)
         if skill == 'storm':
-            self.head_hp = [self._head_health_base * self.STORM_HEAD_HP_RATIO] * len(self.HEAD_CENTERS)
+            self.head_hp = [max(1, round(self._head_health_base * self.STORM_HEAD_HP_RATIO))] * len(self.HEAD_CENTERS)
             self.bubble_breaks = []
             self.storm_target = None
             self.storm_warning_age = 0
@@ -228,7 +228,7 @@ class OrochiBoss(Boss):
 
     @property
     def head_max_hp(self):
-        return self._head_health_base * self.HEAD_HP_RATIO
+        return max(1, round(self._head_health_base * self.HEAD_HP_RATIO))
 
     def _finish_skill(self, now):
         self.skill = None

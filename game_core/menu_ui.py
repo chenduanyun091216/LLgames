@@ -365,7 +365,7 @@ def _entrance_title(size):
     return title
 
 
-def _draw_entrance_scene(*, title_visible=True, web=False):
+def _draw_entrance_scene(*, title_visible=True, web=False, animate=False):
     target = config.SCR
     rendered = isinstance(target, RenderSurface)
     size = config.VIEW_SIZE if rendered else target.get_size()
@@ -381,6 +381,8 @@ def _draw_entrance_scene(*, title_visible=True, web=False):
             target.blit_pixels(image, target.offset)
         else:
             target.blit(image, (0, 0))
+    if animate:
+        _draw_entrance_atmosphere(target, rendered, size)
     if not title_visible:
         return
     frame = _entrance_frame()
@@ -397,33 +399,348 @@ def _draw_entrance_scene(*, title_visible=True, web=False):
         box = pygame.Rect(target.rect(box))
     title = _entrance_title(box.size)
     pos = title.get_rect(center=box.center) if portrait else title.get_rect(midleft=box.midleft)
+    if animate:
+        t = pygame.time.get_ticks() / 1000.0
+        pos.y += round(sin(t * 1.45) * max(1, box.h * 0.028))
     (target.blit_pixels if rendered else target.blit)(title, pos.topleft)
+    if animate:
+        _draw_title_shimmer(target, rendered, title, pos.topleft)
+
+
+def _icon_capsule(surface, start, end, radius, color):
+    x1, y1 = start
+    x2, y2 = end
+    pygame.draw.circle(surface, color, (round(x1), round(y1)), round(radius))
+    pygame.draw.circle(surface, color, (round(x2), round(y2)), round(radius))
+    dx, dy = x2 - x1, y2 - y1
+    length = (dx * dx + dy * dy) ** 0.5
+    if length > 0:
+        nx, ny = -dy / length * radius, dx / length * radius
+        pts = (
+            (round(x1 + nx), round(y1 + ny)),
+            (round(x2 + nx), round(y2 + ny)),
+            (round(x2 - nx), round(y2 - ny)),
+            (round(x1 - nx), round(y1 - ny)),
+        )
+        pygame.draw.polygon(surface, color, pts)
+
+
+def _icon_polyline(surface, points, radius, color):
+    for a, b in zip(points, points[1:]):
+        _icon_capsule(surface, a, b, radius, color)
+
+
+def _icon_rounded_polygon(surface, points, radius, color):
+    pygame.draw.polygon(surface, color, [(round(x), round(y)) for x, y in points])
+    if radius > 0:
+        for i in range(len(points)):
+            _icon_capsule(surface, points[i], points[(i + 1) % len(points)], radius, color)
+
+
+@lru_cache(maxsize=32)
+def _entrance_icon_surface(key, size):
+    canvas = max(96, size * 4)
+    s = canvas / 100.0
+    p = lambda x, y: (x * s, y * s)
+    white = (255, 255, 255, 255)
+    clear = (0, 0, 0, 0)
+    mask = pygame.Surface((canvas, canvas), pygame.SRCALPHA)
+
+    if key == 'single':
+        # Faceted crest shield with a centered play triangle cutout.
+        shield = (
+            p(50, 12), p(80, 22), p(79, 49), p(71, 68),
+            p(60, 81), p(50, 88), p(40, 81), p(29, 68),
+            p(21, 49), p(20, 22),
+        )
+        _icon_rounded_polygon(mask, shield, 4.0 * s, white)
+        play = (p(42, 35), p(65, 50), p(42, 65))
+        _icon_rounded_polygon(mask, play, 3.0 * s, clear)
+    elif key == 'create':
+        # Squad commander silhouette with a bold plus badge and clean separation halo.
+        pygame.draw.circle(mask, white, (round(41 * s), round(31 * s)), round(14.5 * s))
+        shoulders = []
+        for i in range(17):
+            angle = tau * 0.5 * (i / 16)
+            shoulders.append(p(41 - 26 * cos(angle), 80 - 25 * sin(angle)))
+        _icon_rounded_polygon(mask, shoulders, 4.5 * s, white)
+        # Carve clean negative space behind the plus badge.
+        _icon_capsule(mask, p(63, 62), p(85, 62), 9.5 * s, clear)
+        _icon_capsule(mask, p(74, 51), p(74, 73), 9.5 * s, clear)
+        _icon_capsule(mask, p(63, 62), p(85, 62), 5.0 * s, white)
+        _icon_capsule(mask, p(74, 51), p(74, 73), 5.0 * s, white)
+    elif key == 'join':
+        # Rounded portal frame with a bold entry arrow.
+        frame = (p(49, 18), p(78, 18), p(83, 23), p(83, 77), p(78, 82), p(49, 82))
+        _icon_polyline(mask, frame, 5.2 * s, white)
+        _icon_capsule(mask, p(16, 50), p(58, 50), 5.2 * s, white)
+        _icon_polyline(mask, (p(44, 34), p(61, 50), p(44, 66)), 5.2 * s, white)
+    elif key == 'modes':
+        # Dynamic extraction sprinter leaning forward with speed trails.
+        pygame.draw.circle(mask, white, (round(63 * s), round(22 * s)), round(9.5 * s))
+        torso = (p(49, 34), p(60, 38), p(49, 57), p(39, 54))
+        _icon_rounded_polygon(mask, torso, 3.8 * s, white)
+        _icon_polyline(mask, (p(55, 39), p(69, 44), p(82, 37)), 4.2 * s, white)
+        _icon_polyline(mask, (p(48, 38), p(35, 44), p(28, 53)), 4.0 * s, white)
+        _icon_polyline(mask, (p(47, 56), p(63, 63), p(58, 83)), 4.8 * s, white)
+        _icon_polyline(mask, (p(41, 56), p(30, 70), p(17, 76)), 4.6 * s, white)
+        _icon_capsule(mask, p(12, 32), p(29, 32), 2.8 * s, white)
+        _icon_capsule(mask, p(17, 43), p(27, 43), 2.5 * s, white)
+
+    gradient = pygame.Surface((1, canvas), pygame.SRCALPHA)
+    for y in range(canvas):
+        color = pygame.Color(255, 245, 206).lerp((207, 158, 84), y / max(1, canvas - 1))
+        gradient.set_at((0, y), color)
+    ink = pygame.transform.scale(gradient, (canvas, canvas))
+    ink.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+
+    shadow = pygame.Surface((canvas, canvas), pygame.SRCALPHA)
+    shadow.fill((4, 20, 24, 145))
+    shadow.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+
+    composed = pygame.Surface((canvas, canvas), pygame.SRCALPHA)
+    composed.blit(shadow, (round(1.5 * s), round(3.5 * s)))
+    composed.blit(ink, (0, 0))
+    return pygame.transform.smoothscale(composed, (size, size))
 
 
 def _draw_entrance_icon(key, box):
     target = config.SCR
-    color = _HOME_GOLD
-    x, y = box.center
-    if key == 'single':
-        Draw.line(target, color, (x - 3, y + 3), (x - 3, y - 8))
-        Draw.polygon(target, color, ((x - 2, y - 8), (x + 8, y - 5), (x - 2, y - 2)))
-        Draw.polygon(target, color, ((x - 10, y + 7), (x - 3, y + 1), (x, y + 4), (x + 4, y + 2), (x + 10, y + 7)))
-    elif key == 'create':
-        Draw.circle(target, color, (x - 3, y - 4), 4)
-        Draw.ellipse(target, color, pygame.Rect(x - 10, y + 1, 14, 7))
-        Draw.line(target, color, (x + 4, y), (x + 12, y), 2)
-        Draw.line(target, color, (x + 8, y - 4), (x + 8, y + 4), 2)
-    elif key == 'join':
-        Draw.rect(target, color, pygame.Rect(x + 1, y - 8, 8, 16), width=2, border_radius=2)
-        Draw.line(target, color, (x - 10, y), (x + 4, y), 2)
-        Draw.lines(target, color, False, ((x, y - 4), (x + 4, y), (x, y + 4)), 2)
-    elif key == 'modes':
-        Draw.circle(target, color, (x + 4, y - 7), 3)
-        Draw.lines(target, color, False, ((x - 9, y), (x - 3, y - 4), (x + 5, y + 1), (x + 10, y + 1)), 2)
-        Draw.lines(target, color, False, ((x - 9, y + 7), (x - 4, y + 6), (x + 1, y - 2), (x + 3, y + 7)), 2)
+    logical_size = min(26, box.w, box.h)
+    if logical_size <= 0:
+        return
+    if isinstance(target, RenderSurface):
+        pixels = pygame.Rect(target.rect(box))
+        size = min(target.length(logical_size), pixels.w, pixels.h)
+        if size <= 0:
+            return
+        icon = _entrance_icon_surface(key, size)
+        target.blit_pixels(icon, icon.get_rect(center=pixels.center).topleft)
+    else:
+        icon = _entrance_icon_surface(key, logical_size)
+        target.blit(icon, icon.get_rect(center=box.center).topleft)
 
 
-def _draw_entrance_button(game, key, rect):
+_ENTRANCE_SHAFTS = (
+    (0.18, 0.16, 0.025, 0.28, 0.4, 24),
+    (0.44, 0.21, 0.030, 0.21, 1.9, 30),
+    (0.68, 0.17, 0.022, 0.33, 3.6, 26),
+    (0.86, 0.14, 0.020, 0.25, 5.1, 20),
+)
+
+_ENTRANCE_BUBBLES = (
+    # (x_frac, y_phase, speed, radius, wobble_amp, wobble_freq, alpha)
+    # Left reef & menu backdrop stream
+    (0.03, 0.24, 0.048, 3, 7, 1.5, 130),
+    (0.06, 0.12, 0.045, 4, 8, 1.4, 140),
+    (0.08, 0.67, 0.056, 2, 6, 1.9, 120),
+    (0.11, 0.58, 0.038, 6, 11, 1.1, 155),
+    (0.14, 0.35, 0.051, 3, 7, 1.6, 130),
+    (0.16, 0.84, 0.052, 2, 6, 1.8, 120),
+    (0.19, 0.08, 0.042, 5, 10, 1.2, 145),
+    (0.22, 0.51, 0.047, 3, 8, 1.5, 135),
+    (0.24, 0.31, 0.041, 4, 9, 1.3, 140),
+    (0.27, 0.78, 0.060, 2, 5, 2.0, 125),
+    (0.28, 0.95, 0.046, 4, 8, 1.5, 135),
+    (0.31, 0.14, 0.039, 5, 11, 1.1, 150),
+    # Mid-left snorkel & deep water rising streams
+    (0.32, 0.72, 0.049, 3, 7, 1.6, 135),
+    (0.35, 0.43, 0.055, 2, 6, 1.8, 125),
+    (0.38, 0.19, 0.035, 7, 12, 0.9, 160),
+    (0.40, 0.62, 0.053, 3, 7, 1.7, 140),
+    (0.42, 0.04, 0.044, 5, 9, 1.2, 155),
+    (0.43, 0.28, 0.058, 2, 5, 2.1, 130),
+    (0.45, 0.47, 0.055, 3, 6, 1.9, 135),
+    (0.47, 0.82, 0.040, 6, 11, 1.0, 160),
+    (0.49, 0.15, 0.050, 3, 8, 1.6, 135),
+    (0.51, 0.89, 0.042, 4, 10, 1.2, 145),
+    (0.54, 0.54, 0.061, 2, 6, 2.0, 125),
+    (0.56, 0.26, 0.047, 4, 8, 1.5, 140),
+    # Center-right ocean & giant whale zone
+    (0.59, 0.71, 0.043, 5, 10, 1.2, 150),
+    (0.62, 0.63, 0.036, 6, 11, 1.0, 160),
+    (0.64, 0.18, 0.054, 3, 7, 1.7, 135),
+    (0.67, 0.05, 0.058, 2, 5, 2.0, 125),
+    (0.69, 0.49, 0.046, 4, 9, 1.4, 145),
+    (0.71, 0.86, 0.039, 5, 11, 1.1, 150),
+    (0.73, 0.41, 0.043, 4, 9, 1.3, 145),
+    (0.76, 0.22, 0.057, 2, 6, 1.9, 125),
+    (0.78, 0.77, 0.039, 6, 12, 1.1, 155),
+    (0.80, 0.59, 0.052, 3, 7, 1.6, 135),
+    # Right reef & deep trench streams
+    (0.83, 0.16, 0.051, 3, 7, 1.7, 135),
+    (0.85, 0.44, 0.037, 7, 13, 0.95, 165),
+    (0.88, 0.52, 0.044, 4, 10, 1.2, 150),
+    (0.90, 0.09, 0.056, 2, 6, 1.8, 130),
+    (0.92, 0.69, 0.048, 3, 8, 1.5, 140),
+    (0.93, 0.88, 0.037, 6, 13, 0.95, 160),
+    (0.96, 0.33, 0.054, 3, 6, 1.8, 135),
+    (0.98, 0.61, 0.045, 4, 8, 1.4, 145),
+)
+
+_ENTRANCE_MOTES = (
+    # (x_frac, y_frac, drift_x, drift_y, speed_x, speed_y, phase, radius, is_gold)
+    (0.14, 0.22, 0.025, 0.020, 0.31, 0.43, 0.2, 5, True),
+    (0.29, 0.38, 0.030, 0.025, 0.27, 0.37, 1.4, 4, False),
+    (0.41, 0.16, 0.022, 0.018, 0.35, 0.29, 2.7, 6, False),
+    (0.48, 0.64, 0.028, 0.022, 0.24, 0.41, 3.8, 5, True),
+    (0.55, 0.32, 0.026, 0.020, 0.33, 0.31, 4.9, 4, False),
+    (0.63, 0.78, 0.032, 0.024, 0.22, 0.36, 0.9, 6, True),
+    (0.71, 0.25, 0.024, 0.019, 0.29, 0.44, 2.1, 5, False),
+    (0.79, 0.56, 0.027, 0.023, 0.36, 0.28, 3.3, 4, True),
+    (0.86, 0.34, 0.021, 0.020, 0.26, 0.39, 4.5, 6, False),
+    (0.91, 0.72, 0.029, 0.021, 0.32, 0.34, 5.7, 5, True),
+    (0.35, 0.82, 0.024, 0.018, 0.28, 0.42, 1.8, 4, False),
+    (0.60, 0.48, 0.020, 0.022, 0.34, 0.27, 5.2, 5, True),
+    (0.82, 0.15, 0.023, 0.017, 0.30, 0.35, 0.6, 4, False),
+    (0.21, 0.74, 0.026, 0.019, 0.25, 0.38, 2.9, 5, False),
+)
+
+_ENTRANCE_HOVER = {}
+
+
+@lru_cache(maxsize=16)
+def _bubble_sprite(radius):
+    diameter = max(6, radius * 2 + 2)
+    canvas = diameter * 3
+    c = canvas // 2
+    r = max(3, int(radius * 3))
+    surf = pygame.Surface((canvas, canvas), pygame.SRCALPHA)
+    pygame.draw.circle(surf, (155, 238, 250, 52), (c, c), r)
+    pygame.draw.circle(surf, (215, 250, 255, 220), (c, c), r, max(2, round(r * 0.28)))
+    hi_r = max(2, round(r * 0.30))
+    pygame.draw.circle(surf, (250, 255, 255, 250), (c - round(r * 0.33), c - round(r * 0.33)), hi_r)
+    pygame.draw.circle(surf, (185, 244, 255, 160), (c + round(r * 0.32), c + round(r * 0.36)), max(1, hi_r // 2))
+    return pygame.transform.smoothscale(surf, (diameter, diameter))
+
+
+@lru_cache(maxsize=16)
+def _mote_sprite(is_gold, radius):
+    diameter = max(8, radius * 4)
+    surf = pygame.Surface((diameter, diameter), pygame.SRCALPHA)
+    c = diameter / 2.0
+    rgb = (255, 224, 150) if is_gold else (130, 242, 234)
+    for ring in range(diameter // 2, 0, -1):
+        frac = 1.0 - (ring / (diameter / 2.0))
+        alpha = int(215 * (frac ** 2.1))
+        if alpha > 0:
+            pygame.draw.circle(surf, (*rgb, alpha), (round(c), round(c)), ring)
+    return surf
+
+
+@lru_cache(maxsize=8)
+def _light_shaft_sprite(width, height):
+    # Render a compact slanted caustic beam and smoothscale once per viewport size.
+    w = max(48, width // 4)
+    h = max(64, height // 4)
+    surf = pygame.Surface((w, h), pygame.SRCALPHA)
+    slant = w * 0.28
+    for y in range(h):
+        yf = y / max(1, h - 1)
+        v_fade = (1.0 - yf) ** 1.35 * min(1.0, yf * 6.0 + 0.35)
+        cx = w * 0.36 + slant * yf
+        half_w = w * (0.18 + 0.24 * yf)
+        left = max(0, int(cx - half_w))
+        right = min(w - 1, int(cx + half_w))
+        for x in range(left, right + 1):
+            xf = abs(x - cx) / max(1.0, half_w)
+            h_fade = max(0.0, 1.0 - xf * xf) ** 1.8
+            alpha = int(255 * v_fade * h_fade)
+            if alpha > 0:
+                surf.set_at((x, y), (138, 235, 240, alpha))
+    return pygame.transform.smoothscale(surf, (width, height))
+
+
+@lru_cache(maxsize=8)
+def _sheen_sprite(width, height):
+    surf = pygame.Surface((max(4, width), max(4, height)), pygame.SRCALPHA)
+    w, h = surf.get_size()
+    band = max(4.0, w * 0.36)
+    for y in range(h):
+        cx = w * 0.5 + (h * 0.5 - y) * 0.45
+        left = max(0, int(cx - band))
+        right = min(w - 1, int(cx + band))
+        for x in range(left, right + 1):
+            d = abs(x - cx) / band
+            alpha = int(105 * (max(0.0, 1.0 - d * d) ** 2))
+            if alpha > 0:
+                surf.set_at((x, y), (255, 245, 208, alpha))
+    return surf
+
+
+def _draw_entrance_atmosphere(target, rendered, size):
+    t = pygame.time.get_ticks() / 1000.0
+    width, height = size
+    ox, oy = target.offset if rendered else (0, 0)
+    scale = target.scale if rendered else 1.0
+    blit = target.blit_pixels if rendered else target.blit
+
+    # 1. Gently swaying underwater caustic light shafts.
+    shaft_h = max(120, int(height * 0.88))
+    for x_frac, w_frac, sway, speed, phase, max_alpha in _ENTRANCE_SHAFTS:
+        shaft_w = max(80, int(width * w_frac))
+        shaft = _light_shaft_sprite(shaft_w, shaft_h)
+        pulse = 0.55 + 0.45 * sin(t * speed + phase)
+        shaft.set_alpha(int(max_alpha * pulse))
+        sx = ox + int((x_frac + sway * sin(t * speed * 0.8 + phase)) * width) - shaft_w // 2
+        blit(shaft, (sx, oy))
+
+    # 2. Rising translucent bubbles with gentle sinusoidal wobble.
+    for x_frac, y_phase, speed, radius, wobble_amp, wobble_freq, alpha in _ENTRANCE_BUBBLES:
+        progress = (y_phase + t * speed) % 1.0
+        # Fade smoothly near the bottom spawn and top surface.
+        edge_fade = min(1.0, progress * 6.0) * min(1.0, (1.0 - progress) * 5.0)
+        if edge_fade <= 0.02:
+            continue
+        r_px = max(2, round(radius * scale))
+        sprite = _bubble_sprite(r_px)
+        sprite.set_alpha(min(255, int(alpha * 1.35 * edge_fade)))
+        bx = ox + int(x_frac * width + sin(t * wobble_freq + y_phase * tau) * wobble_amp * scale)
+        by = oy + int((1.04 - progress * 1.08) * height)
+        blit(sprite, (bx - sprite.get_width() // 2, by - sprite.get_height() // 2))
+
+    # 3. Bioluminescent drifting plankton motes.
+    for x_frac, y_frac, dx, dy, sx, sy, phase, radius, is_gold in _ENTRANCE_MOTES:
+        twinkle = 0.25 + 0.75 * (0.5 + 0.5 * sin(t * (sx + sy) * 2.2 + phase)) ** 1.5
+        r_px = max(2, round(radius * scale))
+        sprite = _mote_sprite(is_gold, r_px)
+        sprite.set_alpha(int(175 * twinkle))
+        mx = ox + int((x_frac + dx * sin(t * sx + phase)) * width)
+        my = oy + int((y_frac + dy * cos(t * sy + phase * 1.3)) * height)
+        blit(sprite, (mx - sprite.get_width() // 2, my - sprite.get_height() // 2))
+
+
+def _draw_title_shimmer(target, rendered, title, topleft):
+    # Periodic subtle golden gleam gliding across the title every 6 seconds.
+    cycle = (pygame.time.get_ticks() / 1000.0) % 6.0
+    if cycle > 1.35:
+        return
+    progress = cycle / 1.35
+    tw, th = title.get_size()
+    if tw <= 0 or th <= 0:
+        return
+    band_w = max(36, tw // 3)
+    sheen = _sheen_sprite(band_w, th)
+    gleam = pygame.Surface((tw, th), pygame.SRCALPHA)
+    sx = int(-band_w + (tw + band_w) * progress)
+    gleam.blit(sheen, (sx, 0))
+    # Mask the gleam strictly to the title's opaque silhouette.
+    gleam.blit(title, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+    gleam.set_alpha(150)
+    (target.blit_pixels if rendered else target.blit)(gleam, topleft)
+
+
+def _button_hover_progress(key, hovered):
+    now = pygame.time.get_ticks()
+    prev, last_ms = _ENTRANCE_HOVER.get(key, (0.0, now))
+    dt = max(0.0, min(0.1, (now - last_ms) / 1000.0))
+    step = dt / 0.13
+    value = min(1.0, prev + step) if hovered else max(0.0, prev - step)
+    _ENTRANCE_HOVER[key] = (value, now)
+    return value
+
+
+def _draw_entrance_button(game, key, rect, *, animate=False):
     if key == 'quit':
         _hold_button(game, rect, _ENTRANCE_LABELS[key], hint='Esc')
         return
@@ -432,16 +749,46 @@ def _draw_entrance_button(game, key, rect):
                 min_keycap_width=keycaps.key_width('Esc', 13))
         return
     hover = rect.collidepoint(game.cursor_pos)
-    accent = (244, 200, 116) if hover or key == 'single' else _HOME_BRASS
-    fill = (14, 68, 64) if hover else (7, 41, 43)
-    game._draw_panel(*rect, accent=accent, fill=fill, r=min(11, rect.h // 4), alpha=249)
-    label = rect.inflate(-18, -4)
-    _draw_entrance_icon(key, pygame.Rect(label.x, label.y, 26, label.h))
+    progress = _button_hover_progress(key, hover) if animate else (1.0 if hover else 0.0)
+    t = pygame.time.get_ticks() / 1000.0 if animate else 0.0
+    draw_rect = rect.move(round(5 * progress), 0) if animate and progress > 0 else rect
+    if animate and key == 'single':
+        breath = 0.5 + 0.5 * sin(t * 2.4)
+        base_accent = tuple(round(a + (b - a) * breath) for a, b in zip((206, 166, 94), (255, 224, 142)))
+    else:
+        base_accent = (244, 200, 116) if key == 'single' else _HOME_BRASS
+    hover_accent = (255, 226, 146)
+    accent = tuple(round(a + (b - a) * progress) for a, b in zip(base_accent, hover_accent))
+    fill = tuple(round(a + (b - a) * progress) for a, b in zip((7, 41, 43), (17, 78, 74)))
+    radius = min(11, draw_rect.h // 4)
+    game._draw_panel(*draw_rect, accent=accent, fill=fill, r=radius, alpha=249)
+    if animate and (key == 'single' or progress > 0.05):
+        cycle = (t % 4.6) / 1.05
+        if key == 'single' and cycle < 1.0:
+            target = config.SCR
+            rendered = isinstance(target, RenderSurface)
+            area = pygame.Rect(target.rect(draw_rect)) if rendered else draw_rect.copy()
+            inner = area.inflate(-4, -4)
+            if inner.w > 8 and inner.h > 8:
+                band_w = max(24, inner.w // 3)
+                sheen = _sheen_sprite(band_w, inner.h)
+                sheen.set_alpha(95)
+                clip_surface = target.surface if rendered else target
+                old_clip = clip_surface.get_clip()
+                clip_surface.set_clip(inner.clip(old_clip))
+                sx = inner.x - band_w + int((inner.w + band_w) * cycle)
+                (target.blit_pixels if rendered else target.blit)(sheen, (sx, inner.y))
+                clip_surface.set_clip(old_clip)
+    label = draw_rect.inflate(-18, -4)
+    icon_box = pygame.Rect(label.x, label.y, 26, label.h)
+    if animate and progress > 0.01:
+        icon_box.x += round(2 * progress)
+    _draw_entrance_icon(key, icon_box)
     label.x += 34
     label.w -= 34
     if not game.mobile_web:
         cap_width = 22
-        cap = pygame.Rect(label.right - cap_width, rect.y, cap_width, rect.h)
+        cap = pygame.Rect(label.right - cap_width, draw_rect.y, cap_width, draw_rect.h)
         hint = pygame.key.name(ENTRANCE_SHORTCUTS[key]).upper()
         keycaps.draw_keycap(config.SCR, hint, cap, size=18)
         label.w -= cap_width + 6
@@ -505,13 +852,13 @@ def _draw_web_entry(game, rect, url, modules, web_version):
 
 
 def _draw_entrances(game, detail, entry_url, entry_qr, can_create, web_version):
-    _draw_entrance_scene(web=game.web)
+    _draw_entrance_scene(web=game.web, animate=True)
     rects = entrance_rects(can_create=can_create, show_web=bool(entry_url), entry_qr=entry_qr, web_version=web_version)
     for key, rect in rects.items():
         if key == 'web':
             _draw_web_entry(game, rect, entry_url, entry_qr, web_version)
         else:
-            _draw_entrance_button(game, key, rect)
+            _draw_entrance_button(game, key, rect, animate=True)
     if detail:
         row = pygame.Rect(12, config.SCREEN_HEIGHT - 24, config.SCREEN_WIDTH - 24, 20)
         top = row.top

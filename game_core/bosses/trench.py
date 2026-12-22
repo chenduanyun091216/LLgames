@@ -45,7 +45,7 @@ def _cannon_layout():
 def cannon_muzzle(side, *, whale=False):
     layout = _cannon_layout()
     if whale:
-        left, min_y, height_ratio = (.28, 120, .22) if layout == 'wide' else (.29, 166, .33)
+        left, min_y, height_ratio = (.16, 82, .14) if layout == 'wide' else (.19, 116, .22)
         x = 1 - left if side else left
         return x * config.SCREEN_WIDTH, max(min_y, config.SCREEN_HEIGHT * height_ratio)
     x, y = config.TRENCH_CANNON['muzzles'][layout][side]

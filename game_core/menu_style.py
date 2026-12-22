@@ -19,8 +19,10 @@ def button_colors(style, highlighted=False):
         return (82, 43, 37) if highlighted else (60, 34, 31), DANGER_EDGE, DANGER
     if style == 'disabled':
         return (12, 33, 37), (61, 76, 73), MUTED
-    if highlighted or style == 'selected':
-        return (24, 67, 63), GOLD if highlighted else BRASS, GOLD
+    if style == 'selected':
+        return (42, 108, 98) if highlighted else (30, 88, 80), GOLD, INK
+    if highlighted:
+        return (24, 67, 63), GOLD, GOLD
     if style == 'ghost':
         return PAPER, EDGE, MUTED
     return SURFACE, BRASS, GOLD

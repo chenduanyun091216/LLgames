@@ -38,6 +38,24 @@
     }
     const gameCanvas = document.getElementById('canvas');
     const canvas = document.getElementById('ttgames-ui');
+    const styleKey = 'ttgames-visual-style';
+    window.ttgamesSetVisualStyle = style => {
+        const value = (style === 'vivid' || style === 'fresh') ? style : 'default';
+        if (gameCanvas) gameCanvas.dataset.visualStyle = value;
+        try {
+            window.localStorage.setItem(styleKey, value);
+        } catch {
+            // Keep session visual style when storage is blocked.
+        }
+    };
+    try {
+        const savedStyle = window.localStorage.getItem(styleKey);
+        if (savedStyle === 'vivid' || savedStyle === 'fresh') {
+            window.ttgamesSetVisualStyle(savedStyle);
+        }
+    } catch {
+        // Default style when storage is blocked.
+    }
     // iPadOS can request desktop sites and identify itself as a Mac.
     window.ttgamesIPad = /iPad/.test(navigator.userAgent) ||
         (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);

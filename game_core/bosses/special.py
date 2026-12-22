@@ -3,7 +3,7 @@ import math
 from functools import lru_cache, partial
 import random
 import pygame
-from ..render import Draw, RenderSurface, blit_effect, effect_layer
+from ..render import Draw, RenderSurface, blit_effect, blit_effects, effect_layer
 
 from .. import animation, config
 from ..asset_loader import image_asset, scale_surface_cached
@@ -167,7 +167,7 @@ class CrescentWave(BossProjectile):
     knockback_distance = 64
 
     def __init__(self, x, y, half_width=HALF_WIDTH, angle=0):
-        super().__init__(x, y, angle, 16, damage=1)
+        super().__init__(x, y, angle, 18, damage=1)
         self.r = max(1, round(half_width * .65))
         self.unblockable = True
 
@@ -178,7 +178,7 @@ class CrescentWave(BossProjectile):
             super().draw(surf)
             return
         image = _small_zongzi_art(sprite, self.r, scale)
-        rot_angle = round(((config.game_ticks() - self.spawn_time) * .6 % 360) / 10) * 10 % 360
+        rot_angle = round(((config.game_ticks() - self.spawn_time) * 1.4 % 360) / 10) * 10 % 360
         image = _rotate_cached(image, rot_angle) if rot_angle else image
         center = surf.point((self.x, self.y)) if isinstance(surf, RenderSurface) else (round(self.x), round(self.y))
         position = image.get_rect(center=center).topleft
@@ -290,6 +290,203 @@ class ZongReflectBullet(BossProjectile):
         _circle(surf, (160, 240, 255), center, 11)
         _circle(surf, (250, 255, 255), center, 6)
         Draw.line(surf, (120, 225, 255), (center[0], center[1] - 17), center, 3)
+
+
+class ZongIcicle(BossProjectile):
+    """Telegraphed falling icicle summoned during ZongBoss shield fusion."""
+    FALL_MS = 180
+    HOLD_MS = 360
+
+    def __init__(self, x, y, width, height, warning, *, start_y=None):
+        super().__init__(x, y, 0, 0, damage=2)
+        self.width, self.height = width, height
+        self.warning_ms = warning
+        self.start_y = 0 if start_y is None else start_y
+        self.max_lifetime = warning + self.FALL_MS + self.HOLD_MS
+        self.persistent = self.unblockable = True
+        self._hit_players = set()
+
+    def update(self, target_x=None, target_y=None):
+        self.alive = config.game_ticks() - self.spawn_time < self.max_lifetime
+
+    def fall_progress(self, age):
+        return min(1.0, max(0.0, (age - self.warning_ms) / self.FALL_MS))
+
+    def tip_y(self, age):
+        return self.start_y + (self.y - self.start_y) * self.fall_progress(age)
+
+    def impact_knockback(self, rect):
+        return 0, 1, 72
+
+    def hits_rect(self, rect):
+        age = config.game_ticks() - self.spawn_time
+        if not self.alive or not self.warning_ms <= age < self.max_lifetime:
+            return False
+        tip = self.tip_y(age)
+        top = tip - self.height
+        if rect.bottom <= top or rect.top >= tip:
+            return False
+        overlap_ratio = min(1.0, max(0.0, (tip - rect.top) / max(1, self.height)))
+        widest = self.width / 2 * max(0.28, overlap_ratio)
+        return rect.right > self.x - widest and rect.left < self.x + widest
+
+    def draw(self, surf):
+        age = config.game_ticks() - self.spawn_time
+        if not self.alive or not self.warning_ms - 560 <= age < self.max_lifetime:
+            return
+        x, y = self.x, self.y
+        w = self.width / 2
+        if age < self.warning_ms:
+            urgency = min(1.0, max(0.0, (age - (self.warning_ms - 560)) / 560))
+            pulse = 0.6 + 0.4 * math.sin(age * 0.032)
+            # Layered vertical frost warning beam + drifting ice streaks
+            bw = max(16, round(self.width * 1.7))
+            bh = max(16, round(y - self.start_y + 28))
+            beam = effect_layer(surf, (bw, bh))
+            bx = bw // 2
+            outer_w = max(6, round(self.width * (0.95 - 0.25 * urgency)))
+            inner_w = max(3, round(self.width * 0.36))
+            Draw.rect(beam, (70, 185, 255, round((36 + 38 * urgency) * pulse)),
+                      (bx - outer_w // 2, 0, outer_w, bh - 12))
+            Draw.rect(beam, (165, 238, 255, round((65 + 55 * urgency) * pulse)),
+                      (bx - inner_w // 2, 0, inner_w, bh - 12))
+            Draw.line(beam, (235, 252, 255, round((150 + 95 * urgency) * pulse)),
+                      (bx, 0), (bx, bh - 14), 2)
+            # Top frost fissure + forming icicle teeth
+            crack = [(bx + w * a, 8 + b) for a, b in ((-1.0, -3), (-.5, 4), (0, -2), (.5, 5), (1.0, -3))]
+            Draw.lines(beam, (110, 225, 255, round(210 * pulse)), False, crack, 4)
+            Draw.lines(beam, (240, 253, 255, round(235 * pulse)), False, crack, 2)
+            for idx in range(4):
+                sy = int((age * 0.32 + idx * bh * 0.25) % max(1, bh - 24))
+                sx = bx + round(math.sin(idx * 2.1 + age * 0.01) * w * 0.45)
+                Draw.line(beam, (215, 248, 255, round(165 * pulse)), (sx, sy), (sx, sy + 14), 2)
+            blit_effect(surf, beam, (round(x - bx), round(self.start_y)))
+            # Ground rotating frost rune target ring
+            rw, rh = max(24, round(self.width * 1.9)), max(16, round(self.width * 1.05))
+            ring = effect_layer(surf, (rw, rh))
+            rcx, rcy = rw // 2, rh // 2
+            Draw.ellipse(ring, (85, 200, 255, round((55 + 45 * urgency) * pulse)), (3, 3, rw - 6, rh - 6))
+            Draw.ellipse(ring, (150, 236, 255, round((150 + 85 * urgency) * pulse)), (3, 3, rw - 6, rh - 6), 2)
+            shrink = round((1.0 - urgency) * 10)
+            Draw.ellipse(ring, (235, 253, 255, round(190 * pulse)),
+                         (max(4, rw // 4 - shrink), max(3, rh // 4 - shrink // 2),
+                          max(8, rw // 2 + shrink * 2), max(6, rh // 2 + shrink)), 2)
+            rot = age * 0.006
+            for k in range(6):
+                a = rot + k * math.tau / 6
+                p1 = (rcx + math.cos(a) * (rw * 0.22), rcy + math.sin(a) * (rh * 0.22))
+                p2 = (rcx + math.cos(a) * (rw * 0.47), rcy + math.sin(a) * (rh * 0.47))
+                Draw.line(ring, (220, 250, 255, round(210 * pulse)), p1, p2, 2)
+            blit_effect(surf, ring, (round(x - rcx), round(y - rcy)))
+            return
+
+        progress = self.fall_progress(age)
+        tip = self.tip_y(age)
+        cy = tip - self.height / 2
+        impact_age = max(0, age - self.warning_ms - self.FALL_MS)
+        fade = 1.0 if progress < 1.0 else max(0.0, 1.0 - max(0, impact_age - (self.HOLD_MS - 150)) / 150)
+
+        # Falling cold-air comet trail + speed streaks (tapered teardrop wake, no hard flat edge)
+        if progress < 1.0 or impact_age < 140:
+            trail_fade = 1.0 if progress < 1.0 else max(0.0, 1.0 - impact_age / 140)
+            tail_len = max(56, round(self.height * 1.55))
+            tw = max(32, round(self.width * 2.2))
+            th = max(32, round(self.height + tail_len))
+            trail = effect_layer(surf, (tw, th))
+            tcx = tw // 2
+            mid_y = th - round(self.height * 0.52)
+            tip_local = th - round(self.height * 0.06)
+            for scale_w, start_frac, alpha in ((1.0, 0.0, 42), (0.68, 0.16, 68), (0.36, 0.34, 115)):
+                top_y = round(tail_len * start_frac)
+                hw = w * scale_w
+                Draw.polygon(trail, (110 if scale_w > 0.5 else 210, 225 if scale_w > 0.5 else 248, 255,
+                                     round(alpha * trail_fade)),
+                             ((tcx, top_y), (tcx - hw, mid_y), (tcx, tip_local), (tcx + hw, mid_y)))
+            for offset, length, width_px in ((-0.62, 0.65, 1), (-0.28, 0.88, 2), (0.0, 0.96, 2), (0.28, 0.84, 2), (0.62, 0.62, 1)):
+                sx = tcx + w * offset
+                y0 = round(th * (1.0 - length))
+                y1 = mid_y + round((1.0 - abs(offset)) * self.height * 0.32)
+                Draw.line(trail, (225, 252, 255, round(190 * trail_fade)), (sx, y0), (sx, y1), width_px)
+            for p_idx in range(7):
+                py = round(tail_len * (0.08 + p_idx * 0.14))
+                px = tcx + round(math.sin(p_idx * 2.3 + age * 0.03) * w * 0.78)
+                r = 3 + (p_idx % 3)
+                Draw.polygon(trail, (235, 253, 255, round(215 * trail_fade)),
+                             ((px, py - r * 1.4), (px + r * 0.8, py), (px, py + r * 1.4), (px - r * 0.8, py)))
+            blit_effect(surf, trail, (round(x - tcx), round(tip - th)))
+
+        # Soft multi-layered feathered frost glow (no hard oval boundary)
+        if fade > 0.02:
+            aw, ah = max(32, round(self.width * 2.1)), max(36, round(self.height * 1.35))
+            aura = effect_layer(surf, (aw, ah))
+            acx, acy = aw // 2, ah // 2
+            for frac, col in ((0.96, (70, 190, 255, 18)), (0.76, (95, 212, 255, 28)),
+                              (0.56, (150, 234, 255, 42)), (0.36, (220, 250, 255, 62))):
+                ew, eh = max(4, round(aw * frac)), max(4, round(ah * frac))
+                Draw.ellipse(aura, (*col[:3], round(col[3] * fade)),
+                             (acx - ew // 2, acy - eh // 2, ew, eh))
+            blit_effect(surf, aura, (round(x - acx), round(cy - acy)))
+
+            if not skill_sprite(surf, 'trench-ice-bolt', (x, cy), (self.width, self.height),
+                                opacity=round(255 * fade)):
+                top_y = tip - self.height
+                Draw.polygon(surf, (130, 222, 255), ((x - w, top_y), (x + w, top_y), (x, tip)))
+                Draw.polygon(surf, (70, 162, 230), ((x, top_y), (x + w, top_y), (x, tip)))
+                Draw.line(surf, (235, 252, 255), (x - w * 0.55, top_y), (x, tip), 2)
+
+        # Impact frost-nova: radial ice spikes, glowing core flash, double shockwave & flying shards
+        if progress >= 1.0:
+            t = min(1.0, impact_age / self.HOLD_MS)
+            ring_fade = max(0.0, 1.0 - t)
+            burst_w = max(72, round(self.width * (2.6 + t * 1.8)))
+            burst_h = max(56, round(self.width * (1.7 + t * 1.1)))
+            burst = effect_layer(surf, (burst_w, burst_h))
+            bcx, bcy = burst_w // 2, round(burst_h * 0.62)
+            # Soft frost mist glow at impact center
+            for frac, a_val in ((0.85, 32), (0.55, 58), (0.30, 110)):
+                mw = max(6, round(self.width * (1.6 + t * 1.2) * frac))
+                mh = max(4, round(self.width * (0.75 + t * 0.55) * frac))
+                Draw.ellipse(burst, (150, 235, 255, round(a_val * ring_fade)),
+                             (bcx - mw // 2, bcy - mh // 2, mw, mh))
+            # Expanding double frost shockwave rings
+            ow = round(self.width * (1.25 + t * 1.9))
+            oh = round(self.width * (0.56 + t * 0.85))
+            Draw.ellipse(burst, (110, 222, 255, round(185 * ring_fade)),
+                         (bcx - ow // 2, bcy - oh // 2, max(4, ow), max(4, oh)), 3)
+            iw = round(self.width * (0.72 + t * 1.25))
+            ih = round(self.width * (0.32 + t * 0.56))
+            Draw.ellipse(burst, (235, 253, 255, round(235 * ring_fade)),
+                         (bcx - iw // 2, bcy - ih // 2, max(4, iw), max(4, ih)), 2)
+            # Jagged ice crown spikes flaring out on impact
+            for k in range(6):
+                a = -math.pi * 0.08 - (k / 5) * math.pi * 0.84
+                spike_len = self.width * (0.55 + 0.35 * (k % 2)) * (0.7 + 0.45 * min(1.0, t * 2.5))
+                nx, ny = -math.sin(a), math.cos(a)
+                tip_pt = (bcx + math.cos(a) * spike_len, bcy + math.sin(a) * spike_len * 0.72)
+                base_w = 5 * ring_fade + 2
+                Draw.polygon(burst, (175, 242, 255, round(195 * ring_fade)),
+                             ((bcx - nx * base_w, bcy - ny * base_w * 0.6),
+                              tip_pt,
+                              (bcx + nx * base_w, bcy + ny * base_w * 0.6)))
+            # Initial bright frost starburst flash
+            if impact_age < 140:
+                flash = 1.0 - impact_age / 140
+                for k in range(10):
+                    a = k * math.tau / 10
+                    length = self.width * (0.65 if k % 2 else 1.15) * (0.55 + 0.55 * (1 - flash))
+                    Draw.line(burst, (240, 254, 255, round(245 * flash)),
+                              (bcx, bcy),
+                              (bcx + math.cos(a) * length, bcy + math.sin(a) * length * 0.58), 3)
+            # Flying crystal shards bursting outward
+            for k in range(10):
+                a = -math.pi * 0.08 - (k / 9) * math.pi * 0.84
+                dist = self.width * (0.38 + t * 1.45) * (0.78 + (k % 3) * 0.2)
+                sx = bcx + math.cos(a) * dist
+                sy = bcy + math.sin(a) * dist * 0.72 + (t * t) * 22
+                sr = max(2, round((5.5 - k % 3) * (1.0 - t * 0.4)))
+                Draw.polygon(burst, (215, 249, 255, round(240 * ring_fade)),
+                             ((sx, sy - sr * 1.5), (sx + sr * 0.85, sy), (sx, sy + sr * 1.5), (sx - sr * 0.85, sy)))
+            blit_effect(surf, burst, (round(x - bcx), round(y - bcy)))
 
 
 class NiuFanBullet(BossProjectile):
@@ -718,8 +915,7 @@ class NiuBoss(Boss):
                     px, py = points[i]
                     Draw.circle(beam, (210, 240, 255, 210), (px, py), 5)
                 Draw.circle(beam, (125, 175, 255, 180), (65, height - 18), 32, 4)
-            for x in self.lightning_xs:
-                blit_effect(surf, beam, (int(x - 65), top))
+            blit_effects(surf, beam, ((int(x - 65), top) for x in self.lightning_xs))
         if now < self.shield_until:
             width = max(1, round(self.w * 2.5))
             height = max(1, round(width / 3))
@@ -775,7 +971,7 @@ def _blizzard_flakes(sheet):
 class ZongBoss(Boss):
     SNOW_DURATION_MS = (3000, 4000, 5000)
     CRESCENT_CHARGE_MS = 1500
-    CRESCENT_SHOT_INTERVAL_MS = 225
+    CRESCENT_SHOT_INTERVAL_MS = 200
     CRESCENT_SHOT_COUNT = 5
 
     def __init__(self, bdef, difficulty):
@@ -787,6 +983,7 @@ class ZongBoss(Boss):
         self.fusion_until = 0
         self.fusion_started_at = 0
         self.fusion_end_volley = False
+        self.shield_icicle_waves = 0
         self.snow_until = 0
         self.expression_hit_at = None
         self.pending_projectiles = []
@@ -911,6 +1108,10 @@ class ZongBoss(Boss):
         elif self.fusion_mode == 'rage' and not self.fusion_end_volley and now >= self.fusion_until - 500:
             self.pending_projectiles.extend(self._fireball_fan())
             self.fusion_end_volley = True
+        elif (self.fusion_mode == 'shield' and tier is None and self.shield_icicle_waves == 1
+              and now >= self.fusion_started_at + 2200):
+            self.pending_projectiles.extend(self._icicle_volley(tier))
+            self.shield_icicle_waves = 2
         elif not self.fusion_mode and all(hp > 0 for hp in self.body_hp) and now >= self.next_fusion_time:
             if tier is not None and self.fusion_warning_mode is None:
                 self.fusion_warning_mode = random.choice(('shield', 'rage'))
@@ -922,10 +1123,29 @@ class ZongBoss(Boss):
             self.fusion_until = now + (shield_duration if self.fusion_mode == 'shield' else 5000)
             self.fusion_started_at = now
             self.fusion_end_volley = False
+            self.shield_icicle_waves = 0
             if (tier is None or self.fusion_mode == 'rage') and random.random() < 0.4:
                 self.snow_until = now + (5000 if tier is None else self.SNOW_DURATION_MS[tier])
             if self.fusion_mode == 'rage':
                 self.pending_projectiles.extend(self._fireball_fan())
+            elif self.fusion_mode == 'shield':
+                self.pending_projectiles.extend(self._icicle_volley(tier))
+                self.shield_icicle_waves = 1
+
+    def _icicle_volley(self, tier):
+        left, right = config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT
+        bottom = config.GAME_AREA_BOTTOM
+        span = right - left
+        count = 5 if tier is None else (3, 4, 5)[tier]
+        base_warning = 560 if tier is None else (680, 620, 560)[tier]
+        lanes = random.sample(range(7), count)
+        width = min(span / 8, 56 * self.size_scale)
+        return [ZongIcicle(left + span * (lane + random.uniform(.28, .72)) / 7,
+                           bottom * random.uniform(.66, .95),
+                           width,
+                           bottom * random.uniform(.20, .28),
+                           base_warning + i * 190)
+                for i, lane in enumerate(lanes)]
 
     def _fireball_fan(self):
         shots = [ZongFireball(self.x + (i - 3.5) * 40, self.y + self.h, -63 + i * 18, 4.5,
@@ -948,7 +1168,7 @@ class ZongBoss(Boss):
             return []
         self.attack_phase = 1 if skill == 'bomb' else 2
         if skill == 'bomb':
-            bombs = [ZongBomb(self.body_x(i) + offset, self.y + self.h - 10, angle, 3.8,
+            bombs = [ZongBomb(self.body_x(i) + offset, self.y + self.h - 10, angle, 4.5,
                               homing=True, damage=3, bomb=True, explode_radius=45)
                      for i, offset, angle in ((0, -20, -20), (0, 20, 0), (1, 0, 20))
                      if self.body_hp[i] > 0]
@@ -1115,6 +1335,12 @@ class ZongBoss(Boss):
             sprite = animation.boss_frame(self, now)
             if not self.fusion_mode and self.crescent_started_at is not None:
                 sprite = animation.frame('boss_zongzong_expressions', 3) or sprite
+                charge_age = max(0, now - self.crescent_started_at)
+                if charge_age < self.CRESCENT_CHARGE_MS:
+                    ratio = charge_age / self.CRESCENT_CHARGE_MS
+                    wobble = -(ratio * ratio * 540) % 360
+                else:
+                    wobble = -(540 + (charge_age - self.CRESCENT_CHARGE_MS) * 1.44) % 360
             elif (not self.fusion_mode and self.expression_hit_at is not None
                   and 0 <= now - self.expression_hit_at < 900):
                 sprite = animation.frame('boss_zongzong_expressions', 2) or sprite

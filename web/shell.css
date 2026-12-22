@@ -47,6 +47,8 @@ html, body {
 }
 /* Pygbag can paint its own preloader into the game canvas before the first frame. */
 #canvas:not([data-game-ready]) { opacity: 0; }
+#canvas[data-visual-style="vivid"] { filter: saturate(1.34) contrast(1.07) brightness(1.02); }
+#canvas[data-visual-style="fresh"] { filter: saturate(0.84) brightness(1.10) contrast(0.95) hue-rotate(-6deg); }
 #canvas:focus { outline: none; }
 #ttgames-ui { z-index: 6; pointer-events: none; }
 #ttgames-safe-area {
@@ -296,10 +298,20 @@ html, body {
     cursor: pointer;
     touch-action: manipulation;
 }
-#ttgames-quality label:has(input:checked), #ttgames-quality label:hover {
+#ttgames-quality label:hover {
     background: #18433f;
     color: var(--menu-gold);
     border-color: var(--menu-gold);
+}
+#ttgames-quality label:has(input:checked) {
+    background: #c99c59;
+    color: #051a1f;
+    border-color: var(--menu-gold);
+    font-weight: 700;
+    box-shadow: inset 0 0 0 1px rgba(249, 221, 165, .65);
+}
+#ttgames-quality label:has(input:checked) span {
+    color: #163034;
 }
 #ttgames-quality label:has(input:focus-visible) { outline: 2px solid var(--menu-gold); outline-offset: 2px; }
 #ttgames-quality label span {

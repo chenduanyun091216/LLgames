@@ -626,6 +626,58 @@ class AbyssBossTests(unittest.TestCase):
             self.assertFalse(boss.should_attack(99999))
             self.assertEqual(boss.attack(99999, 480), [])
 
+    def test_pearl_bounces_off_full_screen_edges_in_landscape(self):
+        config.update_mobile_view((960, 720))
+        self.assertGreater(config.GAME_AREA_LEFT, 0)
+        with patch.object(config, 'game_ticks', return_value=1000):
+            shot = AbyssProjectile('ancient_pearl', config.SCREEN_WIDTH / 2, 180,
+                                   angle=90, speed=24, warning_ms=0)
+        now = 1000
+        xs = []
+        while now < 4000 and shot.alive:
+            now += 16
+            before = shot.pearl_bounces
+            with patch.object(config, 'game_ticks', return_value=now):
+                shot.update()
+            if shot.pearl_bounces > before:
+                xs.append(shot.x)
+        self.assertEqual(len(xs), 4)
+        self.assertGreater(xs[0], config.GAME_AREA_RIGHT)
+        self.assertLess(xs[1], config.GAME_AREA_LEFT)
+        self.assertEqual(shot.x, shot.r)
+
+    def test_whale_ember_omits_guide_line_and_fluke_wave_draws(self):
+        from game_core.bosses import abyss as abyss_mod
+        from game_core.bosses.trench import cannon_muzzle
+
+        surf = pygame.Surface((config.SCREEN_WIDTH, config.SCREEN_HEIGHT), pygame.SRCALPHA)
+        with patch.object(config, 'game_ticks', return_value=1000):
+            ember = AbyssProjectile('whale_ember', 300, 120, angle=20, speed=4.8, warning_ms=850)
+            wave = AbyssProjectile('fluke_wave', 300, 140, speed=6, warning_ms=800)
+            wave.width = 110
+        with patch.object(config, 'game_ticks', return_value=1500), \
+                patch.object(abyss_mod.Draw, 'line') as draw_line:
+            ember.draw(surf)
+        draw_line.assert_not_called()
+
+        with patch.object(config, 'game_ticks', return_value=1500), \
+                patch.object(abyss_mod.Draw, 'lines') as draw_lines:
+            wave.draw(surf)
+        draw_lines.assert_not_called()
+        with patch.object(config, 'game_ticks', return_value=2000), \
+                patch.object(abyss_mod.Draw, 'lines') as draw_lines:
+            wave.draw(surf)
+        draw_lines.assert_not_called()
+
+        for size in ((960, 720), (480, 840)):
+            config.update_mobile_view(size)
+            lx, ly = cannon_muzzle(0, whale=True)
+            rx, ry = cannon_muzzle(1, whale=True)
+            self.assertLess(lx, config.SCREEN_WIDTH * .20)
+            self.assertGreater(rx, config.SCREEN_WIDTH * .80)
+            self.assertEqual(ly, ry)
+            self.assertLess(ly, config.SCREEN_HEIGHT * .25)
+
 
 if __name__ == '__main__':
     unittest.main()

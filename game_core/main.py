@@ -347,6 +347,9 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             saved_fx = getattr(browser_window, 'localStorage', None)
             if saved_fx is not None:
                 config.reduced_effects = saved_fx.getItem('ttgames-reduced-effects') == '1'
+                saved_style = saved_fx.getItem('ttgames-visual-style')
+                if saved_style in config.VISUAL_STYLES:
+                    config.set_visual_style(saved_style)
         except Exception:
             pass
         quality = getattr(browser_window, 'ttgamesRenderDensity', 1.75)
@@ -405,7 +408,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                              make_background, set_web_panorama_reduction, trench_boss_art)
     from .bosses.skills import SKILL_IMAGES
     from .ocean_skills import OCEAN_EFFECT_IMAGES
-    from .sounds import advance_music, make_sound, start_music
+    from .sounds import _SOUND_BUILDERS, advance_music, make_sound, music_pending, start_music
 
     start_music()
     mobile_web = browser_window is not None and bool(browser_window.matchMedia('(pointer: coarse)').matches)
@@ -421,7 +424,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
         game.arcade_lan = lan
     player_skill_images = tuple(f'effects/skills/{name}.png' for name in (
         'emp-burst-ring', 'emp-link', 'lightning-chain', 'radiation-hit',
-        'magnetic-vortex', 'purge-wave', 'radiation-beam', 'spinning-dart',
+        'magnetic-vortex', 'purge-wave', 'radiation-beam',
         'fireball', 'fire-rocket', 'fire-wall', 'fire-impact', 'fire-armor-frames', 'fire-armor-ring',
         'ice-orb', 'ice-link', 'ice-wall', 'frozen-shell', 'snowflake', 'thaw-shards',
         'defeat-splash', 'sniper-plasma',
@@ -431,9 +434,10 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
         image_asset(filename)
     for filename in player_skill_images:
         image_asset(filename, shared_art=True)
-    for sound in ('hit', 'boss_appear', 'boss_hit', 'whale_call', 'kill', 'level_up', 'player_hit', 'fire_cast', 'ice_cast',
-                  'water_cast', 'grenade', 'lightning', 'storm', 'laser', 'laser_hit', 'dart_cast', 'dart_burst'):
+    for sound in ('kill', *_SOUND_BUILDERS):
         make_sound(sound)
+    if browser_window is None:
+        advance_music(budget=0.5)
     campaign_preload = _CampaignPreload(submit_preload)
     if lan is not None and submit_preload is not None:
         lan.desktop_level_art = campaign_preload
@@ -508,10 +512,15 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             native_window.opacity = 1
             hide_startup = False
 
-    def advance_frame_music(frame_started):
+    def advance_frame_music(frame_started, *, urgent=False):
         # Synthesize music in the time left before the next frame.
+        # Outside combat, give pending silence enough budget so menu music starts promptly.
         remaining = step - (perf_counter() - frame_started) - 0.001
-        advance_music(max(0.00025, min(0.004, remaining)))
+        if urgent and music_pending():
+            budget = max(0.012, min(0.020, remaining))
+        else:
+            budget = max(0.00025, min(0.004, remaining))
+        advance_music(budget)
 
     def limit_frame_rate(frame_started):
         if presenter is not None:
@@ -694,7 +703,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             if record_frame:
                 record_frame('lan' if lan.ui_state[0] else 'idle', resized)
             if not hidden:
-                advance_frame_music(frame_time)
+                advance_frame_music(frame_time, urgent=not (lan.ui_state[0] and not lan.ui_state[1]))
             limit_frame_rate(frame_time)
             await asyncio.sleep(0)
             continue
@@ -733,7 +742,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             if record_frame:
                 record_frame('single' if playing else 'idle', resized)
             if not hidden:
-                advance_frame_music(frame_time)
+                advance_frame_music(frame_time, urgent=not playing)
             limit_frame_rate(frame_time)
             await asyncio.sleep(0)
             continue
@@ -826,7 +835,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                     draw_ui('[]', *cutscene_ui[1:])
                     previous_ui = cutscene_ui
                 if game.state == GameState.OPENING:
-                    advance_frame_music(frame_time)
+                    advance_frame_music(frame_time, urgent=True)
                 limit_frame_rate(frame_time)
                 await asyncio.sleep(0)
                 continue
@@ -890,7 +899,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 if intro_shade:
                     config.SCR = RenderSurface(window, scene.get_size(), config.VIEW_SIZE, config.VIEW_OFFSET)
                     game._draw_scrim(intro_shade)
-                blit_flags = 0 if native_window is not None and quality == 4 else pygame.BLEND_ALPHA_SDL2
+                blit_flags = 0 if not window.get_masks()[3] else pygame.BLEND_ALPHA_SDL2
                 rendered.composite_onto(window, blit_flags=blit_flags)
                 if fade:
                     brightness = 255 - fade
@@ -985,7 +994,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                                                     busy_band_interval=busy_band_interval)
                 if presenter is not None and panorama is not None:
                     presenter.prepare_background(panorama)
-        advance_frame_music(frame_time)
+        advance_frame_music(frame_time, urgent=game.state not in (GameState.PLAYING, GameState.BOSS_FIGHT))
         limit_frame_rate(frame_time)
         if record_frame:
             record_frame('single' if game.state in advancing_states else 'idle', resized)
