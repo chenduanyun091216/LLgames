@@ -67,7 +67,33 @@ FIELD_TIMER_SIZE = 16
 
 
 def draw_swift_tide(surface, now, until):
-    if now >= until or (image := skill_image('swift-tide')) is None:
+    if now >= until:
+        return
+    if config.reduced_effects:
+        width, height = surface.get_size()
+        fade = min(1, (until - now) / 480)
+        distance = math.hypot(width, height)
+        sweep = math.radians(round(math.degrees(math.atan2(height, width)) * .88))
+        dx, dy = math.cos(sweep), -math.sin(sweep)
+        across = width * -dy + height * dx
+        for lane, delay, opacity in ((-.34, 460, 170), (-.12, 1440, 115), (.14, 210, 115), (.35, 1170, 175)):
+            phase = (now + delay) % 2280 / 2280
+            alpha = round(opacity * fade * min(1, 10 * phase, 10 * (1 - phase)))
+            if not alpha:
+                continue
+            along = distance * (phase - .5) * 1.15
+            cross = across * (lane + .04 * math.sin(phase * math.tau))
+            cx = width / 2 + along * dx - cross * dy
+            cy = height / 2 + along * dy + cross * dx
+            half = distance * .18
+            start = (cx - dx * half, cy - dy * half)
+            end = (cx + dx * half, cy + dy * half)
+            Draw.line(surface, (76, 224, 245, alpha), start, end, 4)
+            Draw.line(surface, (205, 252, 255, alpha),
+                      (cx - dx * half * .6, cy - dy * half * .6),
+                      (cx + dx * half * .6, cy + dy * half * .6), 2)
+        return
+    if (image := skill_image('swift-tide')) is None:
         return
     width, height = surface.get_size()
     rendered = isinstance(surface, RenderSurface)
@@ -162,14 +188,20 @@ def draw_player_fields(surface, player, bounds, scale, now, font, *, ice_until=0
     if swift or 'radiation' in active:
         water_radius = radius + (round(radius * .26) if hits else 0)
         radiation_radius = water_radius + (14 if swift else 0)
-        extent = radiation_radius + 13
-        layer = effect_layer(surface, (extent * 2 + 1, extent * 2 + 1))
-        center = (extent, extent)
-        if 'radiation' in active:
-            _draw_aura(layer, center, radiation_radius, now, 'radiation')
-        if swift:
-            _draw_aura(layer, center, water_radius, now, 'water')
-        blit_effect(surface, layer, (bounds.centerx - extent, bounds.centery - extent))
+        if config.reduced_effects:
+            if 'radiation' in active:
+                Draw.circle(surface, (*_FIELD_COLORS['radiation'], 200), bounds.center, radiation_radius, 2)
+            if swift:
+                Draw.circle(surface, (*_FIELD_COLORS['water'], 200), bounds.center, water_radius, 2)
+        else:
+            extent = radiation_radius + 13
+            layer = effect_layer(surface, (extent * 2 + 1, extent * 2 + 1))
+            center = (extent, extent)
+            if 'radiation' in active:
+                _draw_aura(layer, center, radiation_radius, now, 'radiation')
+            if swift:
+                _draw_aura(layer, center, water_radius, now, 'water')
+            blit_effect(surface, layer, (bounds.centerx - extent, bounds.centery - extent))
     if badge_surface is None:
         badge_surface = surface
     elif isinstance(surface, RenderSurface) and surface is not badge_surface:
@@ -180,6 +212,10 @@ def draw_player_fields(surface, player, bounds, scale, now, font, *, ice_until=0
 
 
 def _draw_fire_armor(surface, center, radius, now):
+    if config.reduced_effects:
+        Draw.circle(surface, (*_FIELD_COLORS['fire'], 220), center, radius, 4)
+        Draw.circle(surface, (255, 232, 165, 190), center, max(2, radius - 4), 2)
+        return
     ring = skill_image('fire-armor-ring')
     atlas = skill_image('fire-armor-frames')
     if atlas is not None:
@@ -191,7 +227,7 @@ def _draw_fire_armor(surface, center, radius, now):
     if ring is not None:
         # The middle of the fire band is one third of a frame width from its center.
         size = 3 * radius
-        angle = now // 36 * 3 % 360
+        angle = now // 48 * 9 % 360
         draw_sprite(surface, ring, center, (size, size), angle=angle, opacity=224)
     elif atlas is None:
         Draw.circle(surface, _FIELD_COLORS['fire'], center, radius, 5)
@@ -329,6 +365,11 @@ def draw_air_wave(surface, wave, now):
     width, height = surface.get_size()
     reach = math.hypot(max(x, width - x), max(y, height - y))
     radius = round(23 + reach * progress ** .86)
+    if config.reduced_effects:
+        alpha = round(240 * (1 - progress) ** .65)
+        Draw.circle(surface, (182, 130, 255, alpha), (x, y), radius, 5)
+        Draw.circle(surface, (240, 248, 255, alpha), (x, y), max(2, radius - 4), 2)
+        return
     image = skill_image('purge-wave')
     if image is not None:
         if not isinstance(surface, RenderSurface):

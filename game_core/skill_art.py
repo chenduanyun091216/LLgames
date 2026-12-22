@@ -1,11 +1,16 @@
 """Texture helpers for skills whose positions and hit areas come from combat state."""
+from collections import OrderedDict
 from functools import lru_cache
 import math
+import sys
 
 import pygame
 
 from .asset_loader import image_asset, scale_surface_cached
 from .render import RenderSurface
+
+
+_BROWSER = sys.platform in ('emscripten', 'wasi')
 
 
 def skill_image(name):
@@ -30,9 +35,97 @@ def _blit(blit, image, position, opacity, area=None):
         image.set_alpha(alpha)
 
 
-@lru_cache(maxsize=96)
-def _small_rotation(image, angle):
-    return pygame.transform.rotate(image, angle)
+_ROTATE_CACHE_LIMIT = (32 if _BROWSER else 128) * 1024 ** 2
+_ROTATED_CACHE = OrderedDict()
+_rotated_cache_bytes = 0
+
+_FADE_CACHE_LIMIT = (32 if _BROWSER else 96) * 1024 ** 2
+_FADED_CACHE = OrderedDict()
+_faded_cache_bytes = 0
+_FADE_SEEN = set()
+_FADE_SEEN_LIMIT = 2048
+
+
+def _quantize_opacity(opacity):
+    if opacity >= 248:
+        return 255
+    return max(0, round(opacity / 16) * 16)
+
+
+def _fade_cached(image, opacity):
+    global _faded_cache_bytes
+    q_opacity = _quantize_opacity(opacity)
+    if q_opacity >= 255:
+        return image, 255
+    if q_opacity <= 0:
+        return None, 0
+    key = (image, q_opacity)
+    cached = _FADED_CACHE.get(key)
+    if cached is not None:
+        _FADED_CACHE.move_to_end(key)
+        return cached, 255
+    faded = _pre_fade(image, q_opacity)
+    cost = faded.get_pitch() * faded.get_height()
+    if cost <= _FADE_CACHE_LIMIT:
+        while _faded_cache_bytes + cost > _FADE_CACHE_LIMIT:
+            _, old = _FADED_CACHE.popitem(last=False)
+            _faded_cache_bytes -= old.get_pitch() * old.get_height()
+        _FADED_CACHE[key] = faded
+        _faded_cache_bytes += cost
+    return faded, 255
+
+
+def _store_rotated(key, value, cost):
+    global _rotated_cache_bytes
+    if cost <= _ROTATE_CACHE_LIMIT:
+        while _rotated_cache_bytes + cost > _ROTATE_CACHE_LIMIT:
+            _, (old_val, old_cost) = _ROTATED_CACHE.popitem(last=False)
+            _rotated_cache_bytes -= old_cost
+        _ROTATED_CACHE[key] = (value, cost)
+        _rotated_cache_bytes += cost
+    return value
+
+
+def _rotate_cached(image, angle):
+    key = ('s', image, angle)
+    entry = _ROTATED_CACHE.get(key)
+    if entry is not None:
+        _ROTATED_CACHE.move_to_end(key)
+        return entry[0]
+    rotated = pygame.transform.rotate(image, angle)
+    cost = rotated.get_pitch() * rotated.get_height()
+    return _store_rotated(key, rotated, cost)
+
+
+def _rotate_strip_slices_cached(image, angle, segments, vertical):
+    key = ('slices', image, angle, segments, vertical)
+    entry = _ROTATED_CACHE.get(key)
+    if entry is not None:
+        _ROTATED_CACHE.move_to_end(key)
+        return entry[0]
+    src_w, src_h = image.get_size()
+    overlap = 2
+    slices = []
+    cost = 0
+    for i in range(segments):
+        if vertical:
+            first = max(0, i * src_h // segments - (overlap if i else 0))
+            last = min(src_h, (i + 1) * src_h // segments + (overlap if i < segments - 1 else 0))
+            slice_surf = image.subsurface((0, first, src_w, max(1, last - first)))
+        else:
+            first = max(0, i * src_w // segments - (overlap if i else 0))
+            last = min(src_w, (i + 1) * src_w // segments + (overlap if i < segments - 1 else 0))
+            slice_surf = image.subsurface((first, 0, max(1, last - first), src_h))
+        rotated = pygame.transform.rotate(slice_surf, angle)
+        cost += rotated.get_pitch() * rotated.get_height()
+        slices.append(rotated)
+    return _store_rotated(key, tuple(slices), cost)
+
+
+def _pre_fade(image, opacity):
+    faded = image.copy()
+    faded.fill((255, 255, 255, opacity), special_flags=pygame.BLEND_RGBA_MULT)
+    return faded
 
 
 def draw_sprite(surface, image, center, size, *, angle=0, opacity=255):
@@ -56,8 +149,10 @@ def draw_sprite(surface, image, center, size, *, angle=0, opacity=255):
         return
     art = scale_surface_cached(image, pixels)
     if angle:
-        rotate = _small_rotation if max(pixels) <= 196 else pygame.transform.rotate
-        art = rotate(art, angle)
+        if max(pixels) <= 1024:
+            art = _rotate_cached(art, angle)
+        else:
+            art = pygame.transform.rotate(art, angle)
     _blit(blit, art, art.get_rect(center=center).topleft, opacity)
 
 
@@ -83,6 +178,7 @@ def draw_radiation_flow(surface, path, width, age, *, opacity=255):
     if image is None:
         return False
     canvas, point, length, blit = _target(surface)
+    rendered = isinstance(surface, RenderSurface)
     knots = [point(position) for position in path]
     bottom = knots[-1][1]
     clip = canvas.get_clip()
@@ -91,22 +187,50 @@ def draw_radiation_flow(surface, path, width, age, *, opacity=255):
     pixels = max(1, length(width))
     period = max(1, length(112))
     tile = scale_surface_cached(_radiation_turn(image), (pixels, period))
+    blit_opacity = 255
+    if opacity < 255:
+        tile, blit_opacity = _fade_cached(tile, opacity)
+        if tile is None:
+            return True
     phase = length(age * .46) - bottom
-    for (x, y), (next_x, next_y) in zip(knots, knots[1:]):
-        row, stop = max(y, clip.top), min(next_y, clip.bottom)
-        if row >= stop:
-            continue
-        dx, dy = next_x - x, next_y - y
-        slope = dx / dy
-        # Reuse the same texture rows. Group only rows that move at most a pixel horizontally.
-        step = max(1, dy // abs(dx)) if dx else period
-        while row < stop:
-            source_y = (row + phase) % period
-            depth = min(step, stop - row, period - source_y)
-            left = round(x + (row + depth / 2 - y) * slope) - pixels // 2
-            if left < clip.right and left + pixels > clip.left:
-                _blit(blit, tile, (left, row), opacity, (0, source_y, pixels, depth))
-            row += depth
+    prev_alpha = tile.get_alpha()
+    if blit_opacity != 255:
+        tile.set_alpha(blit_opacity)
+    blit_flags = surface.blit_flags if rendered else 0
+    raw_blit = canvas.blit
+    try:
+        for (x, y), (next_x, next_y) in zip(knots, knots[1:]):
+            row, stop = max(y, clip.top), min(next_y, clip.bottom)
+            if row >= stop:
+                continue
+            dx, dy = next_x - x, next_y - y
+            slope = dx / dy
+            # Reuse the same texture rows. Group only rows that move at most a pixel horizontally.
+            step = max(1, dy // abs(dx)) if dx else period
+            min_left = clip.right
+            max_right = clip.left
+            seg_top = row
+            while row < stop:
+                source_y = (row + phase) % period
+                depth = min(step, stop - row, period - source_y)
+                left = round(x + (row + depth / 2 - y) * slope) - pixels // 2
+                if left < clip.right and left + pixels > clip.left:
+                    if rendered:
+                        raw_blit(tile, (left, row), (0, source_y, pixels, depth), special_flags=blit_flags)
+                        if left < min_left:
+                            min_left = left
+                        if left + pixels > max_right:
+                            max_right = left + pixels
+                    else:
+                        blit(tile, (left, row), (0, source_y, pixels, depth))
+                row += depth
+            if rendered and min_left < max_right:
+                bounds = pygame.Rect(min_left, seg_top, max_right - min_left, stop - seg_top).clip(clip)
+                if bounds:
+                    surface.mark(bounds)
+    finally:
+        if blit_opacity != 255:
+            tile.set_alpha(prev_alpha)
     return True
 
 
@@ -114,15 +238,35 @@ def draw_region(surface, image, dest, visible, *, opacity=255, clips=None):
     """Sample just the visible portion of a large, axis-aligned image in pixel coordinates."""
     if not visible or opacity <= 0:
         return
-    sx, sy = image.get_width() / dest.w, image.get_height() / dest.h
+    img_w, img_h = image.get_size()
+    sx, sy = img_w / dest.w, img_h / dest.h
+    blit = surface.blit_pixels if isinstance(surface, RenderSurface) else surface.blit
+    # On large 2K/4K waves with ring clips, scale only the clip strips instead of the empty interior.
+    if clips is not None and visible.w * visible.h > 500_000:
+        for clip in clips:
+            if not clip:
+                continue
+            c_left = max(0, int((clip.left - dest.left) * sx))
+            c_top = max(0, int((clip.top - dest.top) * sy))
+            c_right = min(img_w, math.ceil((clip.right - dest.left) * sx))
+            c_bottom = min(img_h, math.ceil((clip.bottom - dest.top) * sy))
+            if c_right <= c_left or c_bottom <= c_top:
+                continue
+            sub = image.subsurface((c_left, c_top, c_right - c_left, c_bottom - c_top))
+            if not sub.get_bounding_rect():
+                continue
+            use_fast = clip.w > sub.get_width() * 1.25 or clip.h > sub.get_height() * 1.25
+            art = (pygame.transform.scale(sub, clip.size) if use_fast
+                   else pygame.transform.smoothscale(sub, clip.size))
+            _blit(blit, art, clip.topleft, opacity)
+        return
     left, top = int((visible.left - dest.left) * sx), int((visible.top - dest.top) * sy)
-    right = min(image.get_width(), math.ceil((visible.right - dest.left) * sx))
-    bottom = min(image.get_height(), math.ceil((visible.bottom - dest.top) * sy))
+    right = min(img_w, math.ceil((visible.right - dest.left) * sx))
+    bottom = min(img_h, math.ceil((visible.bottom - dest.top) * sy))
     patch = image.subsurface((left, top, max(1, right - left), max(1, bottom - top)))
     if not patch.get_bounding_rect():
         return
     art = pygame.transform.smoothscale(patch, visible.size)
-    blit = surface.blit_pixels if isinstance(surface, RenderSurface) else surface.blit
     if clips is None:
         _blit(blit, art, visible.topleft, opacity)
         return
@@ -135,16 +279,102 @@ def draw_region(surface, image, dest, visible, *, opacity=255, clips=None):
                   mask_bounds.move(area.x, area.y))
 
 
+_REPEATABLE_STRIPS = frozenset((
+    'emp-link', 'lightning-chain', 'ice-link', 'mecha-link', 'puffer-link', 'crab-shield', 'dash-trail',
+))
+
+
 def skill_strip(surface, name, start, end, width, *, vertical=False, opacity=255):
     """Place a strip between two world positions. Vertical source images run top to bottom."""
+    if opacity <= 0 or width <= 0:
+        return True
+    image = skill_image(name)
+    if image is None:
+        return False
     dx, dy = end[0] - start[0], end[1] - start[1]
-    length = math.hypot(dx, dy)
-    angle = round(math.degrees(math.atan2(-dy, dx)))
-    size = (width, length) if vertical else (length, width)
+    dist = math.hypot(dx, dy)
+    if dist <= 0:
+        return True
+    angle_step = 2
+    angle = round(math.degrees(math.atan2(-dy, dx)) / angle_step) * angle_step
     if vertical:
         angle += 90
+    angle %= 360
+    dist_step = 16
+    width_step = 6 if width > 16 else 4
+    q_dist = max(8, round(dist / dist_step) * dist_step)
+    q_width = max(4, round(width / width_step) * width_step)
+    size = (q_width, q_dist) if vertical else (q_dist, q_width)
     center = ((start[0] + end[0]) / 2, (start[1] + end[1]) / 2)
-    return skill_sprite(surface, name, center, size, angle=angle % 360, opacity=opacity)
+    # Cache full-opacity rotated tiles independent of opacity and target distance so
+    # bolts track smoothly without angle/opacity popping or rotation cache spikes.
+    if angle and dist > width * 2:
+        canvas, point, length, blit = _target(surface)
+        pixels = tuple(max(1, length(edge)) for edge in size)
+        pos = point(center)
+        radius = math.ceil(math.hypot(*pixels) / 2)
+        bounds = pygame.Rect(pos[0] - radius, pos[1] - radius, 2 * radius, 2 * radius)
+        clip = canvas.get_clip()
+        if not clip.colliderect(bounds):
+            return True
+        major = pixels[1] if vertical else pixels[0]
+        diagonal = abs(math.sin(math.radians(angle * 2))) > 0.18
+        if diagonal and major > 256 and name in _REPEATABLE_STRIPS:
+            tile_len = max(32, round(q_width * 2.0 / 8) * 8)
+            tile_px = (max(1, length(q_width)), max(2, length(tile_len * 2))) if vertical else (max(2, length(tile_len * 2)), max(1, length(q_width)))
+            tile_art = scale_surface_cached(image, tile_px)
+            slices = _rotate_strip_slices_cached(tile_art, angle, 2, vertical)
+            p0, p1 = point(start), point(end)
+            pdx, pdy = p1[0] - p0[0], p1[1] - p0[1]
+            pdist = math.hypot(pdx, pdy)
+            if pdist <= 0:
+                return True
+            ux, uy = pdx / pdist, pdy / pdist
+            stride = max(1, length(tile_len))
+            half = stride * 0.5
+            # Stamp at fixed world stride from start, anchoring the last tile cleanly at end.
+            offset = half
+            index = 0
+            last_center = pdist - half
+            while offset < last_center:
+                rotated = slices[index & 1]
+                cx = round(p0[0] + ux * offset)
+                cy = round(p0[1] + uy * offset)
+                rw, rh = rotated.get_size()
+                left, top = cx - rw // 2, cy - rh // 2
+                if left + rw > clip.left and left < clip.right and top + rh > clip.top and top < clip.bottom:
+                    _blit(blit, rotated, (left, top), opacity)
+                offset += stride
+                index += 1
+            rotated = slices[index & 1]
+            end_offset = max(half, last_center)
+            cx = round(p0[0] + ux * end_offset)
+            cy = round(p0[1] + uy * end_offset)
+            rw, rh = rotated.get_size()
+            left, top = cx - rw // 2, cy - rh // 2
+            if left + rw > clip.left and left < clip.right and top + rh > clip.top and top < clip.bottom:
+                _blit(blit, rotated, (left, top), opacity)
+            return True
+        art = scale_surface_cached(image, pixels)
+        segments = max(2, min(8, math.ceil(dist / 120))) if (diagonal and major > 256) else 1
+        if segments == 1:
+            rotated = _rotate_cached(art, angle)
+            _blit(blit, rotated, rotated.get_rect(center=pos).topleft, opacity)
+            return True
+        p0, p1 = point(start), point(end)
+        ux, uy = (p1[0] - p0[0]) / segments, (p1[1] - p0[1]) / segments
+        slices = _rotate_strip_slices_cached(art, angle, segments, vertical)
+        for i, rotated in enumerate(slices):
+            cx = round(p0[0] + ux * (i + 0.5))
+            cy = round(p0[1] + uy * (i + 0.5))
+            rw, rh = rotated.get_size()
+            left, top = cx - rw // 2, cy - rh // 2
+            if left + rw <= clip.left or left >= clip.right or top + rh <= clip.top or top >= clip.bottom:
+                continue
+            _blit(blit, rotated, (left, top), opacity)
+        return True
+    draw_sprite(surface, image, center, size, angle=angle, opacity=opacity)
+    return True
 
 
 @lru_cache(maxsize=8)

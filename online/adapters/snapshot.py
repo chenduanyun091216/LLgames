@@ -29,7 +29,7 @@ SCHEMA = {
     'FireWall': 'h last_damage_time lifetime spawn_time speed w x y'.split(),
     'IceFloor': 'alive freeze_radius gaps h hits_left speed w x y'.split(),
     'SkillProjectile': 'alive angle damage lifetime owner piercing ptype r skill_type spawn_time speed x y'.split(),
-    'Lightning': 'damage gift lifetime spawn_time start_x start_y targets'.split(),
+    'Lightning': 'damage enhanced gift lifetime owner spawn_time start_x start_y targets'.split(),
     'MagneticStorm': 'explode_time exploded last_damage_time lifetime pull_duration pull_speed radius spawn_time style x y'.split(),
     'RadiationLaser': 'cooldown_ms duration last_whip_time muzzle_effect owner spawn_time swing_power swing_speed'.split(),
     'SpinningDarts': '_fly_discs duration owner release_time released skill_type spawn_time'.split(),
@@ -58,7 +58,7 @@ SCHEMA['OrochiFireball'] = SCHEMA['BossProjectile'] + ['color']
 SCHEMA['OrochiSideOrb'] = SCHEMA['BossProjectile'] + ['ice']
 SCHEMA['OceanSkillShot'] = SCHEMA['BossProjectile'] + (
     'motion shape travel size effect chain_key chain_index'.split())
-SCHEMA['Submarine'] = 'x y pilot boarding boarding_since expires_at hits_left'.split()
+SCHEMA['Submarine'] = 'x y pilot boarding boarding_since expires_at next_sonar hits_left'.split()
 SCHEMA['Torpedo'] = 'x y direction launch_at trail'.split()
 SCHEMA['Sonar'] = 'x y started_at reach'.split()
 SCHEMA['OceanHazard'] = 'angle expires_at radii shape tint x y'.split()
@@ -85,7 +85,7 @@ CLASSES['OceanHazard'] = OceanHazard
 CLASSES.update(Submarine=submarine.Submarine, Torpedo=submarine.Torpedo, Sonar=submarine.Sonar)
 COLLECTIONS = 'enemies bullets coins gift_boxes gift_boats particles explosions fire_walls ice_floors skill_projectiles magnetic_storms radiation_lasers lightnings dart_shields boss_projectiles warned_boss_shots enemy_projectiles ocean_hazards submarine_torpedoes submarine_sonars'.split()
 GAME_FIELDS = 'trench_cannon_at trench_cannon_side background_scroll_ticks bg_transition_until current_level chapter infinite_mode infinite_background_level player_invincible_until level_title_until level_transition_end level_fade_in_until rage_banner_until gift_lightning_icon_until gift_lightning_remaining gift_fire_until gift_ice_until player_hp max_player_hp score infinite_deaths infinite_start_time infinite_music_variant infinite_boss_index victory_end campaign_elapsed_ms campaign_start_level campaign_bosses_defeated campaign_enemies_defeated campaign_deaths campaign_restarts revive_count kill_count level_kills leak_count lives warned_boss_shots_at laser_impacts water_heal_effects muzzle_flashes skill_flash'.split()
-GAME_FIELDS += ['enemy_freeze_until', 'ice_field_slot', 'radiation_wave', 'finale_whale']
+GAME_FIELDS += ['enemy_freeze_until', 'ice_field_slot', 'radiation_wave', 'finale_whale', 'skill_nameplates']
 DATA_KEYS = set('x y vx vy life max_life color size start text until at kind key name is_large zongzong gold base_speed health_mult sprite_asset sprite_key enemy_key base_hp fixed_hp speed attack_interval projectile_count homing_chance laser_chance campaign_tier campaign_level warning duration h w radius released burst_at target_x target_y'.split()) | set(config.WEAPON_DEFS) | set(config.CHARACTER_DEFS) | set('fisher_grenade ice_balls water_heal lightning skill1 skill2 radiation_laser dart_shield fireball fire_wall ice_ball ice_floor magnetic_storm lightning_chain water_boost water_haste'.split())
 DEFINITION_KEYS = 'campaign_hp key name is_large zongzong gold base_speed health_mult sprite_asset sprite_key enemy_key base_hp fixed_hp speed attack_interval projectile_count homing_chance laser_chance campaign_tier campaign_level size damage_cap final_boss easy_campaign laser_offsets shield_thresholds laser_interval_mult head_health_cap'.split()
 DEFINITION_KEYS += ['encounter_hp', 'whale_trial']
@@ -93,7 +93,9 @@ DEFINITION_KEYS += ['encounter_hp', 'whale_trial']
 DEFINITION_KEYS.append('suction_interrupt_hp')
 DATA_KEYS.update(DEFINITION_KEYS)
 DATA_KEYS.update(('rescue_pos', 'chest_pos', 'expires_at', 'hold_since', 'holder_slot',
-                  'result', 'reward_gold', 'healed', 'pearl_positions', 'collected'))
+                  'rescue_hold_since', 'rescue_holder_slot', 'sub_healed', 'sub_extended',
+                  'result', 'reward_gold', 'healed', 'pearl_positions', 'collected',
+                  'char', 'slot', 'sub'))
 
 
 def _particle_fields(effect):
@@ -108,8 +110,8 @@ def _particle_fields(effect):
 def _visual_sparks(explosion):
     # Streak and shard endpoints use the unrounded center. Only streaks also
     # need velocity. The other spark types draw integer-centered circles.
-    if explosion.element in ('fire', 'ice'):
-        keys = ('x', 'y', 'size', 'vx', 'vy') if explosion.element == 'fire' else ('x', 'y', 'size')
+    if explosion.element in ('fire', 'ice', 'magnetic_storm'):
+        keys = ('x', 'y', 'size', 'vx', 'vy') if explosion.element in ('fire', 'magnetic_storm') else ('x', 'y', 'size')
         return [{key: spark[key] for key in keys} for spark in explosion.sparks]
     return [{'x': int(s['x']), 'y': int(s['y']), 'size': s['size']} for s in explosion.sparks]
 

@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 import pygame
 
 from game_core import config
-from game_core.game import Game
+from game_core.game import Game, GameState
 from game_core.render import RenderSurface, trim_transparent
 from game_core.visuals import _glow, draw_glow, draw_water_drift
 
@@ -203,6 +203,46 @@ class RenderTests(unittest.TestCase):
         with patch.object(config, 'SCR', RenderSurface(pixels, logical, view, offset)):
             game._draw_scrim(100)
         self.assertEqual(pygame.image.tobytes(pixels, 'RGBA'), pygame.image.tobytes(expected, 'RGBA'))
+
+    def test_desktop_scrim_preserves_alpha_on_transparent_layer(self):
+        game = Game.__new__(Game)
+        game.web = False
+        pixels = pygame.Surface((64, 48), pygame.SRCALPHA)
+        pixels.fill((0, 0, 0, 0))
+        with patch.object(config, 'SCR', RenderSurface(pixels, (64, 48), (64, 48), (0, 0))):
+            game._draw_scrim(145, (1, 13, 17))
+        self.assertEqual(pixels.get_at((10, 10)), (1, 13, 17, 145))
+
+    def test_background_transition_preserves_alpha_on_transparent_layer(self):
+        pygame.display.set_mode((64, 48))
+        game = Game.__new__(Game)
+        game.web = False
+        game.online_view = False
+        game.state = GameState.PLAYING
+        game.difficulty = None
+        game.finale_whale = None
+        game.player_hit_impact = None
+        game.exit_prompt = None
+        game.bg_transition_prev = pygame.Surface((64, 48)).convert()
+        game.bg_transition_prev.fill((120, 160, 200))
+        game.bg_transition_until = 1900
+        game.level_transition_end = 0
+        game.level_fade_in_until = 0
+        game.level_title_until = 0
+        game.boss_intro_until = 0
+        pixels = pygame.Surface((64, 48), pygame.SRCALPHA)
+        pixels.fill((0, 0, 0, 0))
+        target = RenderSurface(pixels, (64, 48), (64, 48), (0, 0))
+        with patch.object(config, 'SCR', target), \
+                patch.object(config, 'game_ticks', return_value=1450), \
+                patch.object(game, '_draw_game'), \
+                patch.object(game, 'web_level_intro_active', return_value=False), \
+                patch.object(game, 'campaign_boss_intro_active', return_value=False):
+            game._draw_scene(None, draw_background=False, draw_level_fade=False,
+                             draw_intro_scrim=False, draw_whale_motion=False, blank_foreground=False)
+        color = pixels.get_at((10, 10))
+        self.assertGreater(color.a, 0)
+        self.assertLess(color.a, 255)
 
     def test_cached_glow_preserves_changing_opacity(self):
         pixels = pygame.Surface((140, 140), pygame.SRCALPHA)

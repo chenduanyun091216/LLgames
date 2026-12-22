@@ -52,14 +52,14 @@ def cannon_muzzle(side, *, whale=False):
     return x * config.SCREEN_WIDTH, y * config.SCREEN_HEIGHT
 
 
-def cannon_shots(side, *, whale=False):
-    element, damage = ('fire', 2) if side == 0 else ('ice', 1)
+def cannon_shots(side, *, whale=False, fire_damage=2):
+    element, damage = ('fire', fire_damage) if side == 0 else ('ice', 1)
     direction = 1 if side == 0 else -1
     skill = 'pearl_fragment'
     if whale:
         skill = 'whale_frost' if side else 'whale_ember'
     x, y = cannon_muzzle(side, whale=whale)
-    return [TrenchBolt(element, x, y, direction * angle, speed=5.4, damage=damage, skill=skill)
+    return [TrenchBolt(element, x, y, direction * angle, speed=config.TRENCH_CANNON['speed'], damage=damage, skill=skill)
             for angle in config.TRENCH_CANNON['angles'][_cannon_layout()]]
 
 
@@ -289,7 +289,7 @@ class ShieldfishBoss(AbyssBoss):
     SKILLS = ('trench_roll', 'trench_bones', 'trench_spires')
     TIMINGS = {'trench_roll': config.TRENCH_ROLL_TIMING,
                'trench_bones': (480, 1260, 820),
-               'trench_spires': (620, 1280, 920)}
+               'trench_spires': (800, 1280, 920)}
 
     def __init__(self, bdef, difficulty):
         super().__init__(bdef, difficulty)
@@ -316,14 +316,14 @@ class ShieldfishBoss(AbyssBoss):
     def hit_by(self, weapon_name, amount=1.0, source='skill', hit_rect=None):
         now = config.game_ticks()
         previous_hp = self.hp
-        super().hit_by(weapon_name, amount if self.exposed(now) else amount * .60, source, hit_rect)
+        super().hit_by(weapon_name, amount if self.exposed(now) else amount * .78, source, hit_rect)
         if 0 < self.hp < previous_hp:
             while self.armor_threshold > 0 and self.hp <= self.max_hp * self.armor_threshold:
                 self.armor_threshold -= .25
                 self.armor_pending += 1
 
     def armor_shots(self):
-        shots = [TrenchBolt('armor', self.x, self.y, speed=10.5, delay=1000,
+        shots = [TrenchBolt('armor', self.x, self.y, speed=8.2, delay=1000,
                             boss=self, offset=i * 90 + wave * 26, scale=self.size_scale)
                  for wave in range(self.armor_pending) for i in range(4)]
         self.armor_pending = 0
@@ -336,16 +336,19 @@ class ShieldfishBoss(AbyssBoss):
         self.motion_start = self.motion_end = (self.x, self.y)
         bottom = config.GAME_AREA_BOTTOM
         left, right = config.GAME_AREA_LEFT, config.GAME_AREA_RIGHT
+        tier = self.bdef.get('campaign_tier', 1)
         if skill == 'trench_roll':
             self.roll_locked = False
             self._aim_roll(player_x, bottom if player_y is None else player_y)
             return []
         if skill == 'trench_bones':
+            waves = (3, 4, 4)[tier]
             return [TrenchBolt('bone', self.x, self.y, speed=4.7, delay=warning + wave * 420,
                                boss=self, offset=offset, scale=self.size_scale)
-                    for wave in range(4) for offset in (-7, 7)]
+                    for wave in range(waves) for offset in (-7, 7)]
         span = right - left
-        lanes = random.sample(range(7), 5)
+        spire_count = (3, 4, 5)[tier]
+        lanes = random.sample(range(7), spire_count)
         return [TrenchSpire(left + span * (lane + random.uniform(.28, .72)) / 7,
                             bottom - random.uniform(0, bottom * .055),
                             min(span / 8, 74 * self.size_scale),

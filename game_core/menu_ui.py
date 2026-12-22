@@ -285,12 +285,12 @@ def _home_web_rect(frame, entry_qr, web_version):
     landscape = frame.w >= frame.h
     right = min(frame.right, config.SCREEN_WIDTH - config.WEB_SAFE_INSETS[2])
     bottom = config.SCREEN_HEIGHT - config.WEB_SAFE_INSETS[3]
-    width, height = 200, 44
+    width, height = 200, 62 if web_version else 44
     if entry_qr:
         scale = config.VIEW_SIZE[0] / config.SCREEN_WIDTH
         # Keep at least two rendered pixels per QR module on small windows.
         code_size = max(60 if landscape else 76, ceil(2 * entry_qr.index('\n') / scale))
-        width, height = max(code_size, 116 if web_version else 0) + 168, code_size + 12 + (18 if web_version else 0)
+        width, height = code_size + 168, code_size + 12
     width = min(width, frame.w // 2 if landscape else frame.w - 32)
     rect = pygame.Rect(0, 0, width, height)
     rect.bottom = bottom - 10
@@ -470,34 +470,38 @@ def _draw_web_entry(game, rect, url, modules, web_version):
     text = rect.inflate(-12, -8)
     if modules:
         target = config.SCR
-        size = rect.h - 12 - (18 if web_version else 0)
+        size = rect.h - 12
         landscape = config.SCREEN_WIDTH >= config.SCREEN_HEIGHT
-        column = min(text.w, max(size, 116 if web_version else 0))
-        code_left = text.right - column if landscape else text.left
-        box = pygame.Rect(code_left + (column - size) // 2, rect.top + 6, size, size)
-        if web_version:
-            badge = pygame.Rect(code_left, box.bottom + 3, column, 15)
-            game._draw_panel(*badge, accent=(111, 245, 221), fill=(36, 108, 133), r=7, alpha=245)
-            _text(game, f'Web {web_version}', badge.inflate(-6, -2), font=game.font_hold_hint,
-                  color=(228, 255, 249), align='center')
+        code_left = text.right - size if landscape else text.left
+        box = pygame.Rect(code_left, rect.top + 6, size, size)
         if not landscape:
-            text.x += column + 8
-        text.w -= column + 8
+            text.x += size + 8
+        text.w -= size + 8
         rendered = isinstance(target, RenderSurface)
         if rendered:
             box = pygame.Rect(target.rect(box))
         code = _entry_qr_surface(modules, box.w)
         (target.blit_pixels if rendered else target.blit)(code, code.get_rect(center=box.center).topleft)
     align = 'left' if modules else 'center'
-    title = pygame.Rect(text.left, text.centery - 16, text.w, 13)
+    block_h = 13 + 2 + 18 + (20 if web_version else 0)
+    title = pygame.Rect(text.left, text.centery - block_h // 2, text.w, 13)
     _text(game, '手机游戏入口', title, font=game.font_home_hint, color=_HOME_GOLD, align=align)
-    font = game.font_hold_hint
-    width = min(text.w, font.size(url)[0] + 14)
+    font = game.font_web_entry
+    version_text = f'Web {web_version}' if web_version else ''
+    text_width = max(font.size(url)[0], font.size(version_text)[0]) if version_text else font.size(url)[0]
+    width = min(text.w, text_width + 14)
     capsule = pygame.Rect(text.left, title.bottom + 2, width, 18)
     if not modules:
         capsule.centerx = text.centerx
     game._draw_panel(*capsule, accent=accent, fill=(5, 29, 32), r=capsule.h // 2, alpha=234)
-    _text(game, url, capsule.inflate(-14, -4), font=font, color=INK, align='center')
+    _text(game, url, capsule.inflate(-14, -4), font=font, color=INK, align='left')
+    if version_text:
+        badge = pygame.Rect(text.left, capsule.bottom + 4, width, 16)
+        if not modules:
+            badge.centerx = text.centerx
+        game._draw_panel(*badge, accent=(111, 245, 221), fill=(36, 108, 133), r=badge.h // 2, alpha=245)
+        _text(game, version_text, badge.inflate(-14, -2), font=font,
+              color=(228, 255, 249), align='left')
 
 
 def _draw_entrances(game, detail, entry_url, entry_qr, can_create, web_version):
@@ -824,8 +828,17 @@ def shop_rects(game):
         field.height -= detail_h + 8
     close = pygame.Rect(panel.right - 98, panel.y + 9, 85, 35)
     damage_x = panel.x + 178
-    damage = pygame.Rect(damage_x, panel.y + 5, min(172, close.x - damage_x - 8), 42)
-    rects = {'panel': panel, 'feature': feature, 'close': close, 'damage_upgrade': damage}
+    if wide:
+        damage_w = min(176, max(130, (close.x - damage_x - 16) // 2))
+        damage = pygame.Rect(damage_x, panel.y + 5, damage_w, 42)
+        submarine_buy = pygame.Rect(damage.right + 8, panel.y + 5, min(198, close.x - damage.right - 16), 42)
+    else:
+        damage = pygame.Rect(damage_x, panel.y + 5, min(172, close.x - damage_x - 8), 42)
+        submarine_buy = pygame.Rect(field.x, field.y, field.w, 42)
+        field.y += 48
+        field.height -= 48
+    rects = {'panel': panel, 'feature': feature, 'close': close,
+             'damage_upgrade': damage, 'submarine_buy': submarine_buy}
     gap, columns = 6, 4 if wide else 2
     equipment_h = (field.h - 8) * 47 // 100
     shelves = ((field.y, equipment_h), (field.y + equipment_h + 8, field.h - equipment_h - 8))
@@ -912,7 +925,10 @@ def _draw_damage_upgrade(game, rect, coin):
     action_x = rect.centerx - 2
     action = pygame.Rect(action_x, rect.y + 4, rect.right - action_x - 4, rect.h - 8)
     label_x = rect.x + 11
-    label_w = action.x - label_x - 6
+    if game.desktop_controls:
+        keycaps.draw_keycap(config.SCR, 'Q', pygame.Rect(rect.x + 4, rect.y + 4, 18, 17))
+        label_x = rect.x + 25
+    label_w = action.x - label_x - 4
     _text(game, '全伤害', pygame.Rect(label_x, rect.y + 3, label_w, 18), font=game.font_home_hint, color=GOLD)
     _text(game, f'+{game.damage_bonus_percent}%', pygame.Rect(label_x, rect.y + 18, label_w, 22), color=SIGNAL)
 
@@ -929,11 +945,50 @@ def _draw_damage_upgrade(game, rect, coin):
           font=game.font_home_hint, color=color)
 
 
+def _draw_submarine_buy(game, rect, coin):
+    cost = game._submarine_cost()
+    active = game.submarine is not None
+    affordable = (not active) and game.player.gold >= cost
+    hover = affordable and rect.collidepoint(game.cursor_pos)
+    fill, edge, _ = button_colors('normal', highlighted=hover)
+    _panel(game, rect, fill=fill, edge=edge, radius=7, alpha=255)
+
+    action_w = min(84, max(64, rect.w * 42 // 100))
+    action = pygame.Rect(rect.right - action_w - 4, rect.y + 4, action_w, rect.h - 8)
+    icon_x = rect.x + 6
+    if game.desktop_controls:
+        keycaps.draw_keycap(config.SCR, 'E', pygame.Rect(rect.x + 4, rect.y + 4, 18, 17))
+        icon_x = rect.x + 24
+    icon_rect = pygame.Rect(icon_x, rect.y + 5, 20, rect.h - 10)
+    _art(image_asset('ui/submarine.png'), icon_rect)
+    label_x = icon_rect.right + 3
+    label_w = action.x - label_x - 3
+    _text(game, '潜艇', pygame.Rect(label_x, rect.y + 3, label_w, 18), font=game.font_home_hint, color=GOLD)
+    sub_text = '已有' if active else '60s·3盾'
+    _text(game, sub_text, pygame.Rect(label_x, rect.y + 20, label_w, 19),
+          font=game.font_tiny, color=SIGNAL if active else MUTED)
+
+    fill, edge, color = button_colors('selected' if affordable else 'ghost', highlighted=hover)
+    _panel(game, action, fill=fill, edge=edge, radius=5, alpha=255)
+    if active:
+        _text(game, '已部署', pygame.Rect(action.x + 2, action.y, action.w - 4, action.h),
+              font=game.font_home_hint, color=color, align='center')
+    else:
+        _text(game, '购买', pygame.Rect(action.x + 4, action.y + 1, action.w - 8, 17),
+              font=game.font_home_hint, color=color, align='center')
+        amount = str(cost)
+        amount_w = game.font_home_hint.size(amount)[0]
+        price_x = action.centerx - (amount_w + 18) // 2
+        _art(coin, pygame.Rect(price_x, action.bottom - 17, 14, 14))
+        _text(game, amount, pygame.Rect(price_x + 18, action.bottom - 19, amount_w, 18),
+              font=game.font_home_hint, color=color)
+
+
 def draw_shop(game):
     rects = shop_rects(game)
     panel = rects['panel']
     feature = rects['feature']
-    damage, close = rects['damage_upgrade'], rects['close']
+    damage, submarine_buy, close = rects['damage_upgrade'], rects['submarine_buy'], rects['close']
     game._draw_scrim(193)
     _panel(game, panel, fill=PAPER, edge=BRASS, radius=14)
     _text(game, '商店', pygame.Rect(panel.x + 14, panel.y + 6, 61, 36), font=game.font_heading, color=GOLD)
@@ -941,9 +996,11 @@ def draw_shop(game):
     _art(coin, pygame.Rect(panel.x + 87, panel.y + 15, 20, 20))
     _text(game, str(game.player.gold), pygame.Rect(panel.x + 113, panel.y + 6, damage.x - panel.x - 121, 36), color=GOLD)
     _draw_damage_upgrade(game, damage, coin)
+    _draw_submarine_buy(game, submarine_buy, coin)
     if game.desktop_controls:
-        hint = pygame.Rect(damage.right + 12, panel.y + 6, close.x - damage.right - 25, 36)
-        keycaps.draw_key_hints(config.SCR, hint, ('数字购买或切换 ·', ('Shift',), '+数字加强'), align='right')
+        hint = pygame.Rect(submarine_buy.right + 10, panel.y + 6, close.x - submarine_buy.right - 18, 36)
+        if hint.w >= 140:
+            keycaps.draw_key_hints(config.SCR, hint, ('数字购买 ·', ('Shift',), '+数字加强'), align='right')
     _button(game, close, '关闭', hint='B')
     if fisher := rects.get('character:fisher'):
         equipped = game.player.character is None

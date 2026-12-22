@@ -327,10 +327,20 @@ def _snd_orochi_thunder():
 
 
 def _snd_storm():
-    """磁暴：低频电磁呼啸 + 脉冲震颤。"""
+    """磁暴：低频电磁呼啸 + 脉冲震颤 + 高频能量嗡鸣。"""
     return _mix_layers([
         (_gen_fnoise(0.55, 0.26, lp=0.22, attack=0.18, decay=3.5), 0.0, 1.0),
         (_gen_tone(68, 55, 0.55, 'sine', 0.26, attack=0.10, decay=3.5, tremolo=0.55, trem_rate=7), 0.0, 1.0),
+        (_gen_tone(320, 480, 0.48, 'triangle', 0.09, attack=0.14, decay=4.0, tremolo=0.4, trem_rate=14), 0.04, 1.0),
+    ])
+
+
+def _snd_storm_blast():
+    """磁暴爆发：EMP 低音冲击 + 高压电弧炸裂。"""
+    return _mix_layers([
+        (_gen_tone(190, 34, 0.42, 'sine', 0.36, attack=0.004, decay=6.0), 0.0, 1.0),
+        (_gen_fnoise(0.28, 0.24, lp=0.55, attack=0.002, decay=11.0), 0.0, 1.0),
+        (_gen_tone(920, 160, 0.22, 'saw', 0.14, attack=0.003, decay=12.0, tremolo=0.5, trem_rate=32), 0.0, 1.0),
     ])
 
 def _snd_laser():
@@ -427,6 +437,7 @@ _SOUND_BUILDERS = {
     'lightning': _snd_lightning,
     'orochi_thunder': _snd_orochi_thunder,
     'storm': _snd_storm,
+    'storm_blast': _snd_storm_blast,
     'laser': _snd_laser,
     'laser_hit': _snd_laser_hit,
     'dart_cast': _snd_dart_cast,

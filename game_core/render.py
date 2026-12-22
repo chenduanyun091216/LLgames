@@ -207,27 +207,69 @@ class Draw:
         return pygame.draw.aaline(surface, color, start, end)
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=64)
 def _effect_buffer(size):
     return pygame.Surface(size, pygame.SRCALPHA)
+
+
+_clean_effect_buffers = set()
+_active_effect_buffers = set()
+
+
+def _bucket_size(pixels):
+    # Bucket backing dimensions to multiples of 64 px so pulsing/varying effects reuse buffers.
+    return tuple(((max(1, edge) + 63) & ~63) for edge in pixels)
 
 
 def effect_layer(target, size, *, capacity=None):
     """Keep effect coordinates logical while drawing into physical pixels."""
     if not isinstance(target, RenderSurface):
         return pygame.Surface(size, pygame.SRCALPHA)
-    pixels = tuple(target.length(value) for value in size)
+    pixels = tuple(max(1, target.length(value)) for value in size)
     if capacity is None:
-        buffer = _effect_buffer(pixels)
+        bucket = _bucket_size(pixels)
+        backing = _effect_buffer(bucket)
     else:
         # Pulsing effects use only their current rectangle of a stable backing surface.
-        buffer = _effect_buffer(tuple(target.length(value) for value in capacity)).subsurface((0, 0, *pixels))
-    buffer.fill((0, 0, 0, 0))
-    return RenderSurface(buffer, size, pixels, (0, 0))
+        backing = _effect_buffer(tuple(max(1, target.length(value)) for value in capacity))
+    key = id(backing)
+    sparse = pixels[0] * pixels[1] >= 128 * 128
+    if key in _active_effect_buffers:
+        buffer = pygame.Surface(pixels, pygame.SRCALPHA)
+        backing_key = None
+    else:
+        buffer = backing if backing.get_size() == pixels else backing.subsurface((0, 0, *pixels))
+        backing_key = key
+        if sparse:
+            _active_effect_buffers.add(key)
+            if key not in _clean_effect_buffers:
+                backing.fill((0, 0, 0, 0))
+            _clean_effect_buffers.discard(key)
+        else:
+            buffer.fill((0, 0, 0, 0))
+            _clean_effect_buffers.discard(key)
+    layer = RenderSurface(buffer, size, pixels, (0, 0), track_damage=sparse)
+    layer._effect_backing_key = backing_key
+    return layer
 
 
 def blit_effect(target, layer, position):
     if isinstance(layer, RenderSurface):
-        target.blit_pixels(layer.surface, target.point(position))
+        dest_x, dest_y = target.point(position)
+        backing_key = getattr(layer, '_effect_backing_key', None)
+        if layer._dirty_rows is not None:
+            clip = target.surface.get_clip()
+            for area in layer.collect_damage():
+                dx, dy = dest_x + area.x, dest_y + area.y
+                if clip.colliderect(dx, dy, area.w, area.h):
+                    target.blit_pixels(layer.surface, (dx, dy), area)
+                layer.surface.fill((0, 0, 0, 0), area)
+            if backing_key is not None:
+                _active_effect_buffers.discard(backing_key)
+                _clean_effect_buffers.add(backing_key)
+        else:
+            target.blit_pixels(layer.surface, (dest_x, dest_y))
+            if backing_key is not None:
+                _active_effect_buffers.discard(backing_key)
     else:
         target.blit(layer, position)

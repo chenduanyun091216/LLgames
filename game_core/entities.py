@@ -9,7 +9,8 @@ import pygame
 from .render import Draw, RenderSurface, blit_effect, effect_layer, scale_rect, scaled_surface, trim_transparent
 from . import config
 from .combat_stats import attack_credit
-from .skill_art import draw_radiation_flow, draw_sprite, skill_image, skill_sprite, skill_strip, skill_wall
+from .skill_art import (_rotate_cached, draw_radiation_flow, draw_sprite,
+                        skill_image, skill_sprite, skill_strip, skill_wall)
 from .minion_warning_art import draw_bubble, draw_minion_burst, draw_minion_ring, draw_minion_wake
 from .visuals import (blit_label, draw_electric_arc, draw_glow, draw_sniper_wake, draw_player_impact,
                       draw_sniper_blast, draw_sonar_impact, draw_torpedo_blast)
@@ -394,7 +395,7 @@ class Enemy:
         self.factory_link_until = 0
         self.burning = False
         self.burn_start = 0
-        self.burn_duration = 3000
+        self.burn_duration = 1000
         self.last_burn_tick = 0
         self.burn_hits = 0
         self.burn_damage = False
@@ -490,15 +491,15 @@ class Enemy:
             else:
                 return
         if self.burning:
-            if now - self.burn_start >= self.burn_duration:
-                self.burning = False
-                self.burn_damage = False
-            elif self.burn_damage and self.y + self.h > 0 and now - self.last_burn_tick >= 500:
+            if self.burn_damage and self.y + self.h > 0 and now - self.last_burn_tick >= 500:
                 multiplier = self.burn_owner.damage_multiplier(now) if self.burn_owner else 1
                 self.burn_hits += ((0.5 if self.y < self.ENTRY_END_Y else 1) * multiplier * burn_damage_mult
                                    * self._incoming_damage_multiplier(now))
                 self._clamp_factory_health()
                 self.last_burn_tick = now
+            if now - self.burn_start >= self.burn_duration:
+                self.burning = False
+                self.burn_damage = False
         if field_frozen:
             return
         move_mult = self.slow_mult if now < self.slowed_until else 1.0
@@ -960,11 +961,12 @@ def _draw_ice_shell(layer, w, h):
 _ICE_SHELL_OPACITY = 156
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=64)
 def _ice_shell_art(w, h, logical, pixels, image):
     if image is not None:
         art = pygame.transform.smoothscale(image, pixels)
-        art.set_alpha(_ICE_SHELL_OPACITY)
+        # Bake opacity into per-pixel alpha once so SDL2 uses its fast SIMD blitter.
+        art.fill((255, 255, 255, _ICE_SHELL_OPACITY), special_flags=pygame.BLEND_RGBA_MULT)
         return art
     art = pygame.Surface(pixels, pygame.SRCALPHA)
     _draw_ice_shell(RenderSurface(art, logical, pixels, (0, 0)), w, h)
@@ -986,8 +988,9 @@ def draw_ice_status(surf, x, y, width, height, now, *, frozen, frozen_until, sno
         pixels = surf.length(size[0]), surf.length(size[1])
         position = (round(x - w - 2), round(y - h - 2))
         image = skill_image('frozen-shell')
-        # Limit cached shells to 8 MiB in total. Large 4K bosses use scratch space.
-        if pixels[0] * pixels[1] <= 128 * 1024:
+        # Keep cached shells bounded; large 4K bosses use scratch space.
+        max_shell_pixels = 256 * 256 if surf.desktop_ui else 128 * 1024
+        if pixels[0] * pixels[1] <= max_shell_pixels:
             surf.blit_pixels(_ice_shell_art(w, h, size, pixels, image), surf.point(position))
         elif image is not None:
             draw_sprite(surf, image, (x, y), size, opacity=_ICE_SHELL_OPACITY)
@@ -1075,7 +1078,8 @@ class Bullet:
             size = tuple(pixel_length(length * 0.7) for length in size)
             image = image_asset('effects/sniper_upgrade_missile.png', size)
             if image is not None:
-                rotated = pygame.transform.rotozoom(image, 90 - self.angle, 1)
+                rot_angle = round((90 - self.angle) / 3) * 3 % 360
+                rotated = _rotate_cached(image, rot_angle) if rot_angle else image
                 if high_res:
                     surf.blit_pixels(rotated, rotated.get_rect(center=surf.point(head)))
                 else:
@@ -1303,19 +1307,22 @@ class Particle:
             })
 
     def update(self):
-        for p in self.particles[:]:
+        alive = []
+        for p in self.particles:
             p['x'] += p['vx']
             p['y'] += p['vy']
             p['vy'] += 0.1
             p['life'] -= 1
-            if p['life'] <= 0:
-                self.particles.remove(p)
+            if p['life'] > 0:
+                alive.append(p)
+        self.particles = alive
 
     def is_dead(self):
         return len(self.particles) == 0
 
     def draw(self, surf, *, visual_scale=1):
-        for p in self.particles:
+        step = 2 if config.reduced_effects else 1
+        for p in self.particles[::step]:
             alpha = int(255 * (p['life'] / p['max_life']))
             c = (*p['color'][:3], max(0, alpha))
             _circle(surf, c, (p['x'], p['y']), p['size'] * visual_scale)
@@ -1348,6 +1355,18 @@ class DefeatBurst:
         if t >= 1:
             return
         tint = self.COLORS[self.kind]
+        if config.reduced_effects:
+            spread = 1 - (1 - t) ** 5
+            alpha = round(235 * (1 - t))
+            ring_r = max(4, round(self.radius * (.25 + .75 * spread)))
+            Draw.circle(surface, (*tint, alpha), (self.x, self.y), ring_r, 2)
+            phase = self.x * .071 + self.y * .047
+            for index in range(min(8, self.count)):
+                angle = phase + index * self.GOLDEN_ANGLE
+                distance = self.radius * (.35 + .6 * ((index * 37 % 83) / 83)) * spread
+                Draw.circle(surface, (*tint, alpha),
+                            (self.x + math.cos(angle) * distance, self.y + math.sin(angle) * distance), 2)
+            return
         pad = self.radius + 12
         layer = effect_layer(surface, (2 * pad + 1, 2 * pad + 1))
         center = (pad, pad)
@@ -1460,10 +1479,16 @@ class Explosion:
                 skill_sprite(surf, 'fire-impact', (self.x, self.y), (diameter, diameter),
                              opacity=round(250 * (1 - t) ** 2))
             return
-        alpha = max(0, int(210 * (1 - t)))
         if self.element == 'magnetic_storm':
             self._draw_magnetic_blast(surf, t)
-        elif self.heavy:
+            return
+        alpha = max(0, int(210 * (1 - t)))
+        if config.reduced_effects:
+            shockwave_radius = getattr(self, 'shockwave_radius', None)
+            radius = int(10 + ((shockwave_radius or (42 if self.heavy else 24)) - 10) * t)
+            _circle(surf, (*self.color[:3], alpha), (self.x, self.y), radius, 3 if self.heavy else 2)
+            return
+        if self.heavy:
             shockwave_radius = getattr(self, 'shockwave_radius', None)
             radius = int(10 + ((shockwave_radius or 44) - 10) * t)
             draw_glow(surf, (round(self.x), round(self.y)), 38, self.color, alpha)
@@ -1504,25 +1529,77 @@ class Explosion:
 
     def _draw_magnetic_blast(self, surf, progress):
         radius = round(self.shockwave_radius)
+        fade = max(0.0, 1 - progress)
+        alpha = max(0, min(255, round(248 * fade ** 1.25)))
+        wave = max(1, round(radius * (0.24 + 0.76 * (1 - fade ** 3))))
+        if config.reduced_effects:
+            Draw.circle(surf, (192, 132, 255, alpha), (self.x, self.y), wave, 4)
+            Draw.circle(surf, (132, 238, 255, alpha), (self.x, self.y), max(2, round(wave * 0.72)), 2)
+            Draw.circle(surf, (171, 113, 248, alpha // 2), (self.x, self.y), radius, 2)
+            return
         pad = radius + 5
         layer = effect_layer(surf, (2 * pad + 1, 2 * pad + 1))
         center = pad, pad
-        alpha = round(248 * (1 - progress) ** 1.3)
-        wave = round(radius * (.33 + .67 * min(1, progress * 1.65)))
-        flash = round(alpha * max(0, 1 - progress * 3))
-        Draw.circle(layer, (130, 82, 238, alpha // 5), center, wave)
-        Draw.circle(layer, (171, 113, 248, alpha // 2), center, radius, 2)
-        Draw.circle(layer, (186, 134, 255, alpha), center, wave, 7)
-        Draw.circle(layer, (245, 226, 255, alpha), center, wave, 2)
-        draw_glow(layer, center, 52, (220, 156, 255), flash)
-        Draw.circle(layer, (255, 239, 252, flash), center, round(13 + 28 * progress))
-        for index in range(10):
-            direction = index * math.tau / 10 + .22
+        emp_wave = max(1, round(radius * (0.12 + 0.84 * min(1.0, progress * 1.35))))
+        # Faint electromagnetic pressure fill & outer containment trace (drawn first so sprites stay intact)
+        Draw.circle(layer, (82, 42, 188, max(0, min(255, round(72 * fade ** 1.35)))), center, wave)
+        Draw.circle(layer, (171, 113, 248, max(0, min(255, alpha // 3))), center, radius, 2)
+        # 12 tapered radial plasma streaks (under shockwave rings)
+        for index in range(12):
+            direction = index * math.tau / 12 + 0.22
             dx, dy = math.cos(direction), math.sin(direction)
-            length = wave * (.68 + .12 * (index % 3))
-            tail = length * (.52 + .28 * progress)
-            Draw.line(layer, (229, 203, 255, alpha), (pad + dx * tail, pad + dy * tail),
+            length = min(radius, wave * (0.68 + 0.14 * (index % 3)))
+            tail = length * (0.44 + 0.34 * progress)
+            streak_color = (132, 238, 255, alpha) if index % 3 == 0 else (232, 204, 255, alpha)
+            Draw.line(layer, streak_color, (pad + dx * tail, pad + dy * tail),
                       (pad + dx * length, pad + dy * length), 2)
+        # Radial EMP lightning bolts shooting from core to expanding wave (under ring sprites)
+        if progress < 0.75:
+            bolt_alpha = max(0, min(255, round(245 * (1 - progress / 0.75) ** 0.85)))
+            bolt_reach = max(8, min(radius - 2, wave))
+            for index in range(6):
+                angle = index * math.tau / 6 + progress * 0.35 + 0.18
+                start = (pad + math.cos(angle) * 8, pad + math.sin(angle) * 8)
+                end = (pad + math.cos(angle) * bolt_reach, pad + math.sin(angle) * bolt_reach)
+                bolt_color = (118, 236, 255) if index % 2 == 0 else (222, 168, 255)
+                draw_electric_arc(layer, start, end, bolt_color, bolt_alpha, round(progress * 600),
+                                  index + 40, thickness=2)
+        # Glowing cyan/violet spark streaks contained inside layer
+        limit = radius
+        for index, spark in enumerate(self.sparks):
+            sx, sy = spark['x'] - self.x, spark['y'] - self.y
+            dist = math.hypot(sx, sy)
+            if dist > limit:
+                scale = limit / dist
+                sx, sy = sx * scale, sy * scale
+            tail_x = sx - spark['vx'] * 1.9
+            tail_y = sy - spark['vy'] * 1.9
+            spark_color = (118, 240, 255) if index % 2 == 0 else (226, 168, 255)
+            Draw.line(layer, (*spark_color, alpha),
+                      (pad + tail_x, pad + tail_y), (pad + sx, pad + sy),
+                      max(1, round(spark['size'] * fade * 0.75)))
+        # Dual textured shockwave rings (blitted cleanly ON TOP of vector energy)
+        wave_size = max(24, round(wave * 2 / 24) * 24)
+        emp_size = max(24, round(emp_wave * 2 / 24) * 24)
+        skill_sprite(layer, 'purge-wave', center, (wave_size, wave_size),
+                     angle=0,
+                     opacity=max(0, min(255, round(255 * fade ** 1.05))))
+        skill_sprite(layer, 'emp-burst-ring', center, (emp_size, emp_size),
+                     angle=0,
+                     opacity=max(0, min(255, round(225 * fade ** 1.35))))
+        # Initial singularity flash + 4-point cross lens flare (using draw_glow for smooth blending)
+        if progress < 0.28:
+            flash_t = 1 - progress / 0.28
+            flash = max(0, min(255, round(255 * flash_t ** 1.1)))
+            draw_glow(layer, center, 56, (216, 148, 255), flash)
+            draw_glow(layer, center, 36, (118, 240, 255), max(0, min(255, round(flash * 0.9))))
+            Draw.circle(layer, (255, 250, 255, flash), center, max(1, round(10 + 22 * progress)))
+            flare = min(radius - 2, round(24 + radius * 0.62 * flash_t))
+            Draw.line(layer, (250, 252, 255, flash), (pad - flare, pad), (pad + flare, pad), 3)
+            Draw.line(layer, (250, 252, 255, flash), (pad, pad - flare), (pad, pad + flare), 3)
+            diag = round(flare * 0.54)
+            Draw.line(layer, (186, 242, 255, flash), (pad - diag, pad - diag), (pad + diag, pad + diag), 2)
+            Draw.line(layer, (186, 242, 255, flash), (pad - diag, pad + diag), (pad + diag, pad - diag), 2)
         blit_effect(surf, layer, (self.x - pad, self.y - pad))
 
 
@@ -1801,13 +1878,14 @@ class SkillProjectile:
 class Lightning:
     TRAVEL_MS = 55
 
-    def __init__(self, src_x, src_y, targets, damage, *, gift=False):
+    def __init__(self, src_x, src_y, targets, damage, *, gift=False, enhanced=False):
         self.start_x = src_x
         self.start_y = src_y
         self.targets = targets
         self.damage = damage
         self.gift = gift
-        self.lifetime = 430
+        self.enhanced = enhanced
+        self.lifetime = 660 if enhanced else 500
         self.spawn_time = config.game_ticks()
 
     def is_expired(self):
@@ -1815,18 +1893,176 @@ class Lightning:
 
     def draw(self, surf, *, visual_scale=1):
         now = config.game_ticks()
-        age = now - self.spawn_time
+        age = max(0, now - self.spawn_time)
         travel = min(1, max(0, age / self.TRAVEL_MS))
         alpha = round(255 * max(0, 1 - max(0, age - self.TRAVEL_MS) / (self.lifetime - self.TRAVEL_MS)))
+        if alpha <= 0:
+            return
+        if getattr(self, 'enhanced', False):
+            self._draw_enhanced(surf, now, age, travel, alpha, visual_scale)
+            return
+        progress = min(1, age / max(1, self.lifetime))
+        fade = max(0, 1 - progress)
+        start = (self.start_x, self.start_y)
+        if not config.reduced_effects:
+            draw_glow(surf, start, round(38 * visual_scale), (255, 214, 96), round(185 * fade))
+            draw_glow(surf, start, round(20 * visual_scale), (210, 244, 255), round(225 * fade))
+            origin_r = max(2, round((16 + 42 * (1 - fade ** 1.8)) * visual_scale))
+            Draw.circle(surf, (255, 232, 132, round(190 * fade)), start, origin_r, max(1, round(2 * visual_scale)))
+        flicker_tick = now // 40
         for index, target in enumerate(self.targets):
-            start = (self.start_x, self.start_y)
             target_point = getattr(target, 'lightning_target', None)
             tx, ty = target_point(*start) if target_point else (target.x, target.y + target.h // 2)
             end = (self.start_x + (tx - self.start_x) * travel,
                    self.start_y + (ty - self.start_y) * travel)
-            width = min(23, 6 + math.dist(start, end) * .12) * visual_scale
+            dx, dy = end[0] - start[0], end[1] - start[1]
+            dist = math.hypot(dx, dy)
+            width = min(22, 7 + dist * .095) * visual_scale
+            if not config.reduced_effects and dist >= 3:
+                skill_strip(surf, 'lightning-chain', start, end, width * 1.35, opacity=round(alpha * 0.55))
             if not skill_strip(surf, 'lightning-chain', start, end, width, opacity=alpha):
                 draw_electric_arc(surf, start, end, (255, 202, 58), alpha, now, index, 3, visual_scale=visual_scale)
+            if not config.reduced_effects and dist >= 3 and progress < 0.78:
+                arc_fade = max(0.0, 1.0 - progress / 0.78)
+                arc_alpha = round(255 * arc_fade)
+                draw_electric_arc(surf, start, end, (255, 232, 128), arc_alpha,
+                                  now, index * 19 + 5, max(1, round(2.2 * arc_fade)), visual_scale=visual_scale)
+                draw_electric_arc(surf, start, end, (186, 240, 255), round(arc_alpha * 0.92),
+                                  now, index * 37 + 13, max(1, round(1.5 * arc_fade)), visual_scale=visual_scale)
+                nx, ny = -dy / dist, dx / dist
+                for fork_i, frac in enumerate((0.32, 0.66)):
+                    side = 1 if (flicker_tick + index + fork_i) % 2 == 0 else -1
+                    fork_len = min(40, dist * 0.22) * visual_scale
+                    base = (start[0] + dx * frac, start[1] + dy * frac)
+                    tip = (base[0] + dx * 0.08 + nx * side * fork_len,
+                           base[1] + dy * 0.08 + ny * side * fork_len)
+                    draw_electric_arc(surf, base, tip, (255, 224, 118), round(arc_alpha * 0.85),
+                                      now, index * 47 + fork_i * 17, 1, visual_scale=visual_scale)
+            if travel >= 0.85:
+                hit_pos = (tx, ty)
+                hit_spread = 1 - fade ** 1.8
+                if config.reduced_effects:
+                    hit_r = max(5, round((14 + 18 * hit_spread) * visual_scale))
+                    Draw.circle(surf, (255, 226, 112, round(220 * fade)), hit_pos, hit_r, 2)
+                else:
+                    draw_glow(surf, hit_pos, round(26 * visual_scale), (255, 206, 86), round(215 * fade))
+                    draw_glow(surf, hit_pos, round(14 * visual_scale), (235, 250, 255), round(250 * fade))
+                    hit_r = max(6, round((14 + 26 * hit_spread) * visual_scale))
+                    Draw.circle(surf, (255, 232, 130, round(220 * fade)), hit_pos, hit_r, max(1, round(2 * visual_scale)))
+                    spark_base = 8 * visual_scale
+                    spark_reach = (18 + 24 * hit_spread) * visual_scale
+                    for ray in range(6):
+                        ang = ray * math.tau / 6 + index * 0.6 + progress * 0.5
+                        rx, ry = math.cos(ang), math.sin(ang)
+                        color = (255, 236, 138) if ray % 2 == 0 else (188, 244, 255)
+                        Draw.line(surf, (*color, round(235 * fade)),
+                                  (tx + rx * spark_base, ty + ry * spark_base),
+                                  (tx + rx * spark_reach, ty + ry * spark_reach),
+                                  max(1, round(2 * visual_scale)))
+
+    def _draw_enhanced(self, surf, now, age, travel, alpha, visual_scale):
+        progress = min(1, age / max(1, self.lifetime))
+        fade = max(0, 1 - progress)
+        pulse = 1.0
+        # Caster discharge halo & shockwave ring centered on the radiation engineer
+        owner = getattr(self, 'owner', None)
+        start = (owner.x, owner.y) if owner is not None else (self.start_x, self.start_y)
+        if config.reduced_effects:
+            expand_r = max(2, round((24 + 54 * (1 - fade ** 1.8)) * visual_scale))
+            Draw.circle(surf, (186, 132, 255, round(220 * fade)), start, expand_r, max(1, round(2 * visual_scale)))
+            for index, target in enumerate(self.targets):
+                target_point = getattr(target, 'lightning_target', None)
+                tx, ty = target_point(*start) if target_point else (target.x, target.y + target.h // 2)
+                end = (start[0] + (tx - start[0]) * travel, start[1] + (ty - start[1]) * travel)
+                draw_electric_arc(surf, start, end, (150, 232, 255), alpha, now, index * 17 + 3,
+                                  max(1, round(2 * fade + 1)), visual_scale=visual_scale)
+                if travel >= 0.85:
+                    hit_r = max(6, round((18 + 20 * (1 - fade ** 1.8)) * visual_scale))
+                    Draw.circle(surf, (215, 165, 255, round(235 * fade)), (tx, ty), hit_r, 2)
+            return
+        ring_size = max(16, round((64 + 132 * (1 - fade ** 2.2)) * visual_scale / 6) * 6)
+        ring_alpha = round(alpha * max(0, 1 - progress * 1.15))
+        if ring_alpha > 0:
+            skill_sprite(surf, 'emp-burst-ring', start, (ring_size, ring_size),
+                         angle=0, opacity=ring_alpha)
+        halo_radius = round(78 * visual_scale)
+        if halo_radius > 4:
+            draw_glow(surf, start, round(52 * visual_scale), (172, 92, 255), round(210 * fade))
+            draw_glow(surf, start, round(30 * visual_scale), (120, 232, 255), round(235 * fade))
+            if progress < 0.28:
+                flash = round(255 * (1 - progress / 0.28))
+                draw_glow(surf, start, round(26 * visual_scale), (245, 252, 255), flash)
+            expand_r = max(2, round((24 + 54 * (1 - fade ** 1.8)) * visual_scale))
+            Draw.circle(surf, (198, 128, 255, round(215 * fade)), start, expand_r,
+                        max(1, round(3 * visual_scale)))
+            Draw.circle(surf, (165, 244, 255, round(235 * fade)), start, max(2, expand_r - 3),
+                        max(1, round(2 * visual_scale)))
+            orbit_r = max(6, round(36 * visual_scale))
+            orbit_rect = (start[0] - orbit_r, start[1] - orbit_r, orbit_r * 2, orbit_r * 2)
+            for k in range(3):
+                ang = age * 0.012 + k * math.tau / 3
+                Draw.arc(surf, (238, 248, 255, round(235 * fade)), orbit_rect, ang, ang + 0.9,
+                         max(1, round(2 * visual_scale)))
+
+        # Multi-layered bolts with crackling arcs, side forks, and target impact bursts
+        flicker_tick = now // 42
+        for index, target in enumerate(self.targets):
+            target_point = getattr(target, 'lightning_target', None)
+            tx, ty = target_point(*start) if target_point else (target.x, target.y + target.h // 2)
+            end = (start[0] + (tx - start[0]) * travel,
+                   start[1] + (ty - start[1]) * travel)
+            dx, dy = end[0] - start[0], end[1] - start[1]
+            dist = math.hypot(dx, dy)
+            if dist < 3:
+                continue
+            outer_w = max(6, round(min(28, (10 + dist * 0.042) * pulse) * visual_scale / 6) * 6)
+            inner_w = max(4, round(min(20, (7 + dist * 0.03) * pulse) * visual_scale / 4) * 4)
+            skill_strip(surf, 'emp-link', start, end, outer_w, opacity=round(alpha * 0.92))
+            if not skill_strip(surf, 'lightning-chain', start, end, inner_w, opacity=alpha):
+                draw_electric_arc(surf, start, end, (255, 224, 92), alpha, now, index, 3, visual_scale=visual_scale)
+            if progress < 0.72:
+                arc_fade = max(0.0, 1.0 - progress / 0.72)
+                arc_alpha = round(255 * arc_fade)
+                draw_electric_arc(surf, start, end, (196, 112, 255), round(arc_alpha * 0.9),
+                                  now, index * 17 + 3, max(1, round(2 * arc_fade)), visual_scale=visual_scale)
+                draw_electric_arc(surf, start, end, (132, 242, 255), arc_alpha,
+                                  now, index * 31 + 11, max(1, round(2 * arc_fade)), visual_scale=visual_scale)
+                draw_electric_arc(surf, start, end, (240, 252, 255), round(arc_alpha * 0.92),
+                                  now, index * 43 + 7, 1, visual_scale=visual_scale)
+
+                # Side fork branches along the bolt
+                nx, ny = -dy / dist, dx / dist
+                for fork_i, frac in enumerate((0.36, 0.68)):
+                    side = 1 if (flicker_tick + index + fork_i) % 2 == 0 else -1
+                    fork_len = min(46, dist * 0.24) * visual_scale
+                    base = (start[0] + dx * frac, start[1] + dy * frac)
+                    tip = (base[0] + dx * 0.09 + nx * side * fork_len,
+                           base[1] + dy * 0.09 + ny * side * fork_len)
+                    draw_electric_arc(surf, base, tip, (150, 220, 255), round(arc_alpha * 0.88),
+                                      now, index * 53 + fork_i * 19, 1, visual_scale=visual_scale)
+
+            # Target impact burst once the bolt reaches the enemy
+            if travel >= 0.85:
+                hit_pos = (tx, ty)
+                hit_spread = 1 - fade ** 1.8
+                hit_size = max(16, round((56 + 68 * hit_spread) * visual_scale / 6) * 6)
+                skill_sprite(surf, 'radiation-hit', hit_pos, (hit_size, hit_size),
+                             angle=(index % 2) * 90, opacity=round(alpha * 0.9))
+                burst_size = max(16, round((44 + 62 * hit_spread) * visual_scale / 6) * 6)
+                skill_sprite(surf, 'emp-burst-ring', hit_pos, (burst_size, burst_size),
+                             angle=0, opacity=round(alpha * 0.82))
+                draw_glow(surf, hit_pos, round(30 * visual_scale), (178, 108, 255), round(220 * fade))
+                draw_glow(surf, hit_pos, round(18 * visual_scale), (225, 250, 255), round(255 * fade))
+                spark_base = 12 * visual_scale
+                spark_reach = (28 + 32 * hit_spread) * visual_scale
+                for ray in range(8):
+                    ang = ray * math.tau / 8 + index * 0.55 + progress * 0.45
+                    rx, ry = math.cos(ang), math.sin(ang)
+                    color = (255, 232, 128) if ray % 2 == 0 else (155, 244, 255)
+                    Draw.line(surf, (*color, round(240 * fade)),
+                              (tx + rx * spark_base, ty + ry * spark_base),
+                              (tx + rx * spark_reach, ty + ry * spark_reach),
+                              max(1, round(2 * visual_scale)))
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -1858,7 +2094,7 @@ class MagneticStorm:
         return (not self.exploded) and now - self.spawn_time >= self.explode_time
 
     def can_damage(self, now):
-        if now - self.last_damage_time >= 300:
+        if now - self.last_damage_time >= 250:
             self.last_damage_time = now
             return True
         return False
@@ -1902,58 +2138,196 @@ class MagneticStorm:
             return
         charge = max(0, min(1, (age - self.pull_duration) / (self.explode_time - self.pull_duration)))
         spread = .97 + .025 * math.sin(age / 130) - .12 * charge
-        diameter = 4 * round(self.radius * spread / 2)
-        rotation = age // 28 * 4
+        diameter = max(16, 16 * round(self.radius * spread / 8))
+        rot_deg = int(age / 78 + charge * charge * 8.7) * 12
         radius = round(self.radius)
+        if config.reduced_effects:
+            center_pos = (self.x, self.y)
+            skill_sprite(surf, 'magnetic-vortex', center_pos, (diameter, diameter),
+                         angle=-rot_deg % 360, opacity=max(0, min(255, round(215 * fade))))
+            Draw.circle(surf, (192, 152, 255, max(0, min(255, round((185 + 65 * charge) * fade)))),
+                        center_pos, radius, 3)
+            if charge > 0:
+                collapse_r = max(14, round(radius * (0.96 - 0.84 * charge ** 1.35)))
+                Draw.circle(surf, (230, 245, 255, max(0, min(255, round((160 + 95 * charge) * fade)))),
+                            center_pos, collapse_r, 2)
+            Draw.circle(surf, (242, 246, 255, max(0, min(255, round(240 * fade)))), center_pos, max(3, round(6 + 4 * charge)))
+            return
         pad = radius + 5
         layer = effect_layer(surf, (2 * pad + 1, 2 * pad + 1))
         center = pad, pad
-        Draw.circle(layer, (49, 25, 91, round(52 * fade)), center, radius)
-        if not skill_sprite(layer, 'magnetic-vortex', center, (diameter, diameter),
-                            angle=-rotation % 360, opacity=round(239 * fade)):
-            self._draw_spiral(layer, pad, diameter / 2, math.radians(rotation), fade)
-
-        draw_glow(layer, center, 22, self.COLOR, round((118 + 122 * charge) * fade))
         opacity = min(1, fade * 1.25)
-        self._draw_field_energy(layer, pad, age, opacity)
-        Draw.circle(layer, (124, 82, 251, round((74 + 38 * charge) * opacity)), center, radius + 3, 9)
-        Draw.circle(layer, (208, 186, 255, round((208 + 47 * charge) * opacity)), center, radius, 2)
-        outline = (pad - radius, pad - radius, 2 * radius, 2 * radius)
-        for index in range(4):
-            angle = (age * .004 + index * math.tau / 4) % math.tau
-            Draw.arc(layer, (237, 229, 255, round(248 * opacity)), outline, angle, angle + .34, 3)
+
+        # Deep singularity gravity well (3 translucent concentric discs for contrast)
+        Draw.circle(layer, (34, 16, 76, max(0, min(255, round((62 + 24 * charge) * fade)))), center, radius)
+        Draw.circle(layer, (76, 36, 152, max(0, min(255, round((42 + 28 * charge) * fade)))), center, max(1, round(radius * 0.72)))
+        Draw.circle(layer, (18, 8, 44, max(0, min(255, round((96 + 44 * charge) * fade)))), center, max(1, round(radius * 0.34)))
+
+        # Deployment snap-in lock-on ring (age < 260)
+        if age < 260:
+            deploy = age / 260
+            snap_r = max(1, round(radius * (0.25 + 0.75 * deploy)))
+            snap_alpha = max(0, min(255, round(240 * (1 - deploy) * opacity)))
+            Draw.circle(layer, (132, 238, 255, snap_alpha), center, snap_r, 3)
+
+        # Inward gravity-pull flux streaks (under vortex sprites so sprites aren't overwritten)
+        self._draw_flux_streams(layer, pad, age, charge, opacity)
+        # Critical overload implosion telegraph (charge > 0)
+        if charge > 0:
+            collapse_r = max(14, round(radius * (0.96 - 0.84 * charge ** 1.35)))
+            c_alpha = max(0, min(255, round((150 + 105 * charge) * opacity)))
+            Draw.circle(layer, (192, 118, 255, max(0, min(255, round(c_alpha * 0.85)))), center, collapse_r, 4)
+            Draw.circle(layer, (242, 250, 255, c_alpha), center, collapse_r, 2)
+            line_outer = max(collapse_r, round(radius * 0.94))
+            line_inner = max(10, round(collapse_r * 0.72))
+            for index in range(6):
+                angle = index * math.tau / 6 - age * 0.006
+                dx, dy = math.cos(angle), math.sin(angle)
+                Draw.line(layer, (198, 224, 255, max(0, min(255, round(c_alpha * 0.85)))),
+                          (pad + dx * line_outer, pad + dy * line_outer),
+                          (pad + dx * line_inner, pad + dy * line_inner), 2)
+
+        # Dual-layer accelerating vortex (with dual-arm spiral fallback)
+        if skill_sprite(layer, 'magnetic-vortex', center, (diameter, diameter),
+                        angle=-rot_deg % 360, opacity=max(0, min(255, round(240 * fade)))):
+            inner_d = max(16, 16 * round(self.radius * (0.52 - 0.10 * charge) / 8))
+            skill_sprite(layer, 'magnetic-vortex', center, (inner_d, inner_d),
+                         angle=(rot_deg * 2) % 360,
+                         opacity=max(0, min(255, round((135 + 85 * charge) * fade))))
+        else:
+            self._draw_spiral(layer, pad, diameter / 2, math.radians(rot_deg), fade)
+
+        # Crackling electric arcs (exactly 3 draw_electric_arc calls) + plasma nodes
+        self._draw_field_energy(layer, pad, age, charge, opacity)
+        # Singularity core
+        self._draw_core(layer, pad, age, charge, fade)
+        # Magnetic containment perimeter
+        self._draw_perimeter(layer, pad, radius, age, charge, opacity)
         blit_effect(surf, layer, (self.x - pad, self.y - pad))
 
-    def _draw_field_energy(self, layer, center, age, opacity):
+    def _draw_flux_streams(self, layer, center, age, charge, opacity):
+        speed = 0.0012 + 0.0014 * charge
+        for index in range(12):
+            phase = (age * speed + index / 12) % 1.0
+            base_angle = index * math.tau / 12 + phase * 1.45 + age * 0.0015
+            head_r = self.radius * (0.94 - 0.78 * phase)
+            tail_r = min(self.radius * 0.96, head_r + self.radius * (0.14 + 0.06 * charge))
+            head_angle = base_angle + 0.14
+            tail_angle = base_angle
+            hx = center + math.cos(head_angle) * head_r
+            hy = center + math.sin(head_angle) * head_r
+            tx = center + math.cos(tail_angle) * tail_r
+            ty = center + math.sin(tail_angle) * tail_r
+            fade_curve = math.sin(phase * math.pi)
+            alpha = max(0, min(255, round((115 + 90 * charge) * fade_curve * opacity)))
+            if alpha <= 0:
+                continue
+            color = (108, 232, 255) if index % 2 == 0 else (228, 174, 255)
+            Draw.line(layer, (*color, alpha), (tx, ty), (hx, hy), 2)
+
+    def _draw_perimeter(self, layer, center, radius, age, charge, opacity):
+        pos = (center, center)
+        # Mid rotating segmented cyan harmonic ring
+        r_mid = max(1, round(radius * (0.64 - 0.10 * charge)))
+        mid_box = (center - r_mid, center - r_mid, 2 * r_mid, 2 * r_mid)
+        mid_alpha = max(0, min(255, round((115 + 85 * charge) * opacity)))
         for index in range(3):
-            angle = index * math.tau / 3 + age * .005
-            inner = self.radius * (.20 + index * .09)
-            surge = .5 + .5 * math.sin(age * .024 + index * 2.1)
-            reach = self.radius * (.67 + .15 * surge)
-            tip = angle + .48
+            angle = (-age * 0.0032 + index * math.tau / 3) % math.tau
+            Draw.arc(layer, (112, 228, 255, mid_alpha), mid_box, angle, angle + 0.52, 2)
+
+        # Outer neon violet halo + crisp bright boundary ring
+        Draw.circle(layer, (124, 82, 251, max(0, min(255, round((82 + 46 * charge) * opacity)))), pos, radius + 3, 8)
+        Draw.circle(layer, (216, 192, 255, max(0, min(255, round((215 + 40 * charge) * opacity)))), pos, radius, 2)
+
+        # 4 outer fast-spinning lavender-white arcs
+        outline = (center - radius, center - radius, 2 * radius, 2 * radius)
+        arc_alpha = max(0, min(255, round(248 * opacity)))
+        for index in range(4):
+            angle = (age * (0.0042 + 0.003 * charge) + index * math.tau / 4) % math.tau
+            Draw.arc(layer, (242, 234, 255, arc_alpha), outline, angle, angle + 0.36, 3)
+
+        # 4 counter-rotating electric-cyan accent arcs inset at radius - 4
+        r_in = max(1, radius - 4)
+        inner_box = (center - r_in, center - r_in, 2 * r_in, 2 * r_in)
+        in_alpha = max(0, min(255, round((168 + 62 * charge) * opacity)))
+        for index in range(4):
+            angle = (-age * (0.0036 + 0.002 * charge) + index * math.tau / 4 + 0.35) % math.tau
+            Draw.arc(layer, (108, 234, 255, in_alpha), inner_box, angle, angle + 0.28, 2)
+
+        # 4 orbiting beacon diamonds along radius - 2
+        beacon_r = radius - 2
+        for index in range(4):
+            angle = (age * 0.003 + index * math.tau / 4 + math.pi / 4) % math.tau
+            bx = center + math.cos(angle) * beacon_r
+            by = center + math.sin(angle) * beacon_r
+            d = 4 if charge < 0.5 else 5
+            points = ((bx, by - d), (bx + d, by), (bx, by + d), (bx - d, by))
+            Draw.polygon(layer, (230, 248, 255, arc_alpha), points)
+
+    def _draw_core(self, layer, center, age, charge, fade):
+        pos = (center, center)
+        pulse = 0.5 + 0.5 * math.sin(age * (0.014 + 0.018 * charge))
+        draw_glow(layer, pos, 28, self.COLOR, max(0, min(255, round((145 + 105 * charge) * fade))))
+        draw_glow(layer, pos, 16, (112, 236, 255), max(0, min(255, round((125 + 95 * charge + 30 * pulse) * fade))))
+        core_r = max(2, round(6 + 4 * charge + 2 * pulse))
+        Draw.circle(layer, (248, 244, 255, max(0, min(255, round(250 * fade)))), pos, core_r)
+        # Rotating 4-point star flare
+        spin = age * (0.004 + 0.006 * charge)
+        flare_len = round(14 + 9 * charge + 3 * pulse)
+        flare_alpha = max(0, min(255, round((215 + 40 * charge) * fade)))
+        for index in range(2):
+            angle = spin + index * (math.pi / 2)
+            dx, dy = math.cos(angle) * flare_len, math.sin(angle) * flare_len
+            Draw.line(layer, (236, 248, 255, flare_alpha),
+                      (center - dx, center - dy), (center + dx, center + dy), 2)
+
+    def _draw_field_energy(self, layer, center, age, charge, opacity):
+        # Shift arc color from electric cyan-blue during pull to hot lavender-magenta during charge
+        arc_color = (
+            round(115 + (238 - 115) * charge),
+            round(212 + (176 - 212) * charge),
+            255,
+        )
+        arc_thickness = 3 if charge > 0.45 else 2
+        for index in range(3):
+            angle = index * math.tau / 3 + age * (0.005 + 0.003 * charge)
+            inner = self.radius * 0.18
+            surge = 0.5 + 0.5 * math.sin(age * 0.024 + index * 2.1)
+            reach = self.radius * (0.72 + 0.18 * surge)
+            tip = angle + 0.52
             start = (center + math.cos(angle) * inner, center + math.sin(angle) * inner)
             end = (center + math.cos(tip) * reach, center + math.sin(tip) * reach)
-            draw_electric_arc(layer, start, end, (147, 177, 255), round((162 + 84 * surge) * opacity),
-                              age, index, thickness=2)
+            arc_alpha = max(0, min(255, round((172 + 80 * surge) * opacity)))
+            draw_electric_arc(layer, start, end, arc_color, arc_alpha, age, index, thickness=arc_thickness)
 
         for index in range(3):
             cycle, elapsed = divmod(age + index * 116, 350)
             progress = elapsed / 350
-            angle = index * math.tau / 3 + cycle * 1.13 + .45
-            distance = self.radius * (.35 + .09 * ((index + cycle) % 3))
+            angle = index * math.tau / 3 + cycle * 1.13 + 0.45
+            distance = self.radius * (0.36 + 0.10 * ((index + cycle) % 3))
             x = center + math.cos(angle) * distance
             y = center + math.sin(angle) * distance
-            reach = round(7 + progress * self.radius * .18)
-            alpha = round(245 * opacity * (1 - progress) ** .85)
-            Draw.circle(layer, (251, 151, 228, alpha // 2), (x, y), reach)
-            Draw.circle(layer, (255, 210, 243, alpha), (x, y), reach, 2)
-            Draw.circle(layer, (255, 247, 232, alpha), (x, y), max(2, round(9 * (1 - progress))))
-            for ray in range(6):
-                direction = angle + ray * math.tau / 6
-                dx, dy = math.cos(direction), math.sin(direction)
-                tip = reach * (1.28 if ray % 2 else 1.02)
-                Draw.line(layer, (250, 211, 255, alpha), (x + dx * reach * .68, y + dy * reach * .68),
-                          (x + dx * tip, y + dy * tip), 2)
+            reach = max(2, round(6 + progress * self.radius * 0.14))
+            alpha = max(0, min(255, round(245 * opacity * (1 - progress) ** 0.85)))
+            if index % 2 == 0:
+                glow_c, inner_c = (86, 224, 255), (192, 248, 255)
+            else:
+                glow_c, inner_c = (248, 128, 228), (255, 212, 246)
+            node = (round(x), round(y))
+            outer_glow_r = max(8, round((reach + 7) / 4) * 4)
+            inner_glow_r = max(4, round((reach * 0.72) / 4) * 4)
+            draw_glow(layer, node, outer_glow_r, glow_c, max(0, min(255, round(alpha * 0.82))))
+            draw_glow(layer, node, inner_glow_r, inner_c, max(0, min(255, round(alpha * 0.9))))
+            if progress < 0.45:
+                peak = 1 - progress / 0.45
+                core_r = max(1, round(5 * peak + 1))
+                flare = max(2, round((reach + 4) * peak))
+                peak_alpha = max(195, min(255, round(220 + 35 * peak)))
+                Draw.circle(layer, (255, 252, 248, peak_alpha), (x, y), core_r)
+                for ray in range(2):
+                    direction = angle + ray * (math.pi / 2)
+                    dx, dy = math.cos(direction) * flare, math.sin(direction) * flare
+                    Draw.line(layer, (245, 250, 255, peak_alpha), (x - dx, y - dy), (x + dx, y + dy), 2)
 
     def _draw_spiral(self, layer, center, radius, rotation, fade):
         for arm in range(3):
@@ -1962,11 +2336,22 @@ class MagneticStorm:
             for step in range(18):
                 progress = step / 17
                 turn = angle + 2.7 * progress
-                distance = (radius - 7) * (1 - .9 * progress)
+                distance = (radius - 7) * (1 - 0.9 * progress)
                 points.append((center + math.cos(turn) * distance, center + math.sin(turn) * distance))
-            Draw.lines(layer, (*self.COLOR, round(64 * fade)), False, points, 12)
-            Draw.lines(layer, (*self.COLOR, round(148 * fade)), False, points, 5)
-            Draw.lines(layer, (226, 196, 255, round(205 * fade)), False, points, 2)
+            Draw.lines(layer, (*self.COLOR, max(0, min(255, round(64 * fade)))), False, points, 12)
+            Draw.lines(layer, (*self.COLOR, max(0, min(255, round(148 * fade)))), False, points, 5)
+            Draw.lines(layer, (226, 196, 255, max(0, min(255, round(205 * fade)))), False, points, 2)
+        inner_radius = radius * 0.54
+        for arm in range(3):
+            angle = -rotation * 1.85 + arm * math.tau / 3 + 0.5
+            points = []
+            for step in range(12):
+                progress = step / 11
+                turn = angle - 2.3 * progress
+                distance = max(3.0, (inner_radius - 4) * (1 - 0.85 * progress))
+                points.append((center + math.cos(turn) * distance, center + math.sin(turn) * distance))
+            Draw.lines(layer, (96, 224, 255, max(0, min(255, round(92 * fade)))), False, points, 6)
+            Draw.lines(layer, (218, 248, 255, max(0, min(255, round(205 * fade)))), False, points, 2)
 
 
 class RadiationLaser:
@@ -2096,6 +2481,10 @@ class RadiationLaser:
         age = max(0, now - self.spawn_time)
         pulse = 0.72 + 0.28 * math.sin(age * 0.034) ** 2
         color = self.MUZZLE_COLORS[self.muzzle_effect]
+        if config.reduced_effects:
+            _circle(surf, (*color, 220), head, round(13 * pulse))
+            _circle(surf, (255, 248, 231), head, round(6 * pulse))
+            return
         layer = effect_layer(surf, (144, 112))
         cx, cy = 72, 72
         draw_glow(layer, (cx, cy), 32, color, round(215 * pulse))
@@ -2159,12 +2548,13 @@ class SpinningDarts:
     RADIUS = 170             # 环绕半径
     ANGULAR_SPEED = 0.0045   # rad/ms，公转速度
     DART_HIT = 26            # 飞盘碰撞半径
-    DAMAGE_INTERVAL = 180    # 对同一目标的持续伤害间隔
-    FLY_SPEED = 9.0          # 飞出速度 px/帧
-    # 深红 / 深紫 交替配色：(暗色, 亮色)
+    DAMAGE_INTERVAL = 500    # 对同一目标的持续伤害间隔
+    FLY_SPEED = 4.6          # 飞出速度 px/帧（放缓便于观赏飞出轨迹与拖尾）
+    TRAIL_LENGTH = 26        # 飞出拖尾记录点数
+    # 绯红 / 幽紫 交替配色：(暗色, 亮色, 辉光色, 高光色)
     _DART_COLORS = [
-        ((125, 20, 30), (205, 60, 70)),   # 深红
-        ((72, 16, 115), (155, 60, 205)),  # 深紫
+        ((86, 12, 34), (255, 72, 110), (255, 64, 98), (255, 228, 202)),    # 绯红等离子刃
+        ((50, 14, 102), (192, 92, 255), (160, 82, 255), (238, 222, 255)),  # 幽紫辐射刃
     ]
 
     def __init__(self, owner, duration=5000):
@@ -2176,6 +2566,7 @@ class SpinningDarts:
         self.released = False          # 是否已结束环绕、向外飞出
         self.release_time = 0
         self._fly_discs = []           # 飞出阶段: [[x, y, vx, vy], ...]
+        self._fly_trails = []          # 飞出拖尾: [[(x, y), ...], ...]
         self._hitbox_frame = None
         self._hitboxes = ()
 
@@ -2194,23 +2585,34 @@ class SpinningDarts:
         cx, cy = self.center()
         positions = list(self.dart_positions(now))  # 先取环绕位置，再置 released
         self.released = True
+        self._fly_trails = []
         for (dx, dy), _ang in positions:
             vx, vy = dx - cx, dy - cy
             dist = max(1, math.hypot(vx, vy))
             self._fly_discs.append([float(dx), float(dy),
                                     vx / dist * self.FLY_SPEED, vy / dist * self.FLY_SPEED])
+            self._fly_trails.append([(float(dx), float(dy))])
 
     def update(self, *, bounds=None):
-        """飞出阶段：移动飞盘并移除出屏的。"""
+        """飞出阶段：移动飞盘、记录拖尾并移除出屏的。"""
         if not self.released:
             return
         self._hitbox_frame = None
         width, height = bounds or (config.SCREEN_WIDTH, config.SCREEN_HEIGHT)
-        for d in self._fly_discs[:]:
+        keep_discs = []
+        keep_trails = []
+        for idx, d in enumerate(self._fly_discs):
             d[0] += d[2]
             d[1] += d[3]
-            if d[0] < -70 or d[0] > width + 70 or d[1] < -70 or d[1] > height + 70:
-                self._fly_discs.remove(d)
+            trail = self._fly_trails[idx] if idx < len(self._fly_trails) else []
+            trail.append((d[0], d[1]))
+            if len(trail) > self.TRAIL_LENGTH:
+                del trail[:-self.TRAIL_LENGTH]
+            if not (d[0] < -90 or d[0] > width + 90 or d[1] < -90 or d[1] > height + 90):
+                keep_discs.append(d)
+                keep_trails.append(trail)
+        self._fly_discs = keep_discs
+        self._fly_trails = keep_trails
 
     def center(self):
         return int(self.owner.x), int(self.owner.y - Player.SIZE[1] // 2 + 12)
@@ -2246,78 +2648,224 @@ class SpinningDarts:
             return True
         return False
 
-    def _draw_disc(self, surf, dx, dy, spin, dark, light, flash):
-        glow = (255, 190, 125) if flash else (149, 94, 245)
-        draw_glow(surf, (dx, dy), 28, glow, 180 if flash else 90)
-        diameter = self.DART_HIT * 2
-        if skill_sprite(surf, 'spinning-dart', (dx, dy), (diameter, diameter),
-                        angle=round(math.degrees(spin) / 6) % 15 * 6):
-            return
+    def _draw_disc(self, surf, dx, dy, spin, dark, light, glow_color, ring_color, flash, pulse=1.0):
+        if not config.reduced_effects:
+            aura_color = (255, 206, 132) if flash else glow_color
+            aura_alpha = round((190 if flash else 120) * pulse)
+            draw_glow(surf, (dx, dy), 32, aura_color, aura_alpha)
+            draw_glow(surf, (dx, dy), 17, (255, 248, 224) if flash else light, round((118 if flash else 78) * pulse))
+        # The 3-fold core and 8/12 swept blades repeat smoothly every turn via supersampled cache.
+        phase = round(spin * 48 / math.tau) % 24
         if isinstance(surf, RenderSurface):
-            # The three spokes and alternating twelve teeth repeat every third turn.
-            phase = round(spin * 48 / math.tau) % 16
-            art = self._disc_frame(surf.length(50), phase, dark, light)
-            surf.blit_pixels(art, surf.point((dx - 25, dy - 25)))
+            art = self._disc_frame(surf.length(56), phase, dark, light, ring_color)
+            surf.blit_pixels(art, surf.point((dx - 28, dy - 28)))
         else:
-            self._draw_disc_core(surf, dx, dy, spin, dark, light)
+            art = self._disc_frame(56, phase, dark, light, ring_color)
+            surf.blit(art, (round(dx - 28), round(dy - 28)))
 
     @staticmethod
-    @lru_cache(maxsize=128)
-    def _disc_frame(size, phase, dark, light):
-        pixels = pygame.Surface((size, size), pygame.SRCALPHA)
-        target = RenderSurface(pixels, (50, 50), (size, size), (0, 0))
-        SpinningDarts._draw_disc_core(target, 25, 25, phase * math.tau / 48, dark, light)
-        return pixels
+    @lru_cache(maxsize=160)
+    def _disc_frame(size, phase, dark, light, ring_color=(255, 245, 200)):
+        # 3x supersampling produces silky anti-aliased curved plasma blades with zero per-frame cost.
+        hi_scale = 3
+        hi_size = max(56, size * hi_scale)
+        hi = pygame.Surface((hi_size, hi_size), pygame.SRCALPHA)
+        center = hi_size / 2.0
+        scale = hi_size / 56.0
+        SpinningDarts._draw_disc_core(hi, center, center, phase * math.tau / 48, dark, light, ring_color, scale)
+        return pygame.transform.smoothscale(hi, (size, size))
 
     @staticmethod
-    def _draw_disc_core(surf, dx, dy, spin, dark, light):
-        # 齿纹：12 个锐利旋转锯齿
-        teeth = 12
-        for i in range(teeth):
-            a = spin + i * math.tau / teeth
-            p1 = (dx + math.cos(a - 0.10) * 15, dy + math.sin(a - 0.10) * 15)
-            mid = (dx + math.cos(a) * 17, dy + math.sin(a) * 17)
-            tip = (dx + math.cos(a) * 24, dy + math.sin(a) * 24)
-            p2 = (dx + math.cos(a + 0.10) * 15, dy + math.sin(a + 0.10) * 15)
-            _polygon(surf, dark, [p1, tip, p2])
-            if i % 2 == 0:
-                _line(surf, (*light, 140), mid, tip, 2)
-        # 盘体
-        _circle(surf, dark, (dx, dy), 16)
-        body = tuple(min(255, int(c * 1.25 + 12)) for c in dark)
-        _circle(surf, body, (dx, dy), 13)
-        # 轮圈 + 内环
-        _circle(surf, light, (dx, dy), 15, 2)
-        _circle(surf, (255, 245, 200), (dx, dy), 12, 1)
-        _circle(surf, tuple(int(c * 0.6) for c in dark), (dx, dy), 8)
-        # 旋辐（体现旋转）
+    def _draw_disc_core(surf, cx, cy, spin, dark, light, ring_color=(255, 245, 200), s=1.0):
+        rim_dark = tuple(max(0, int(c * 0.45)) for c in dark)
+        body = tuple(min(255, int(c * 1.45 + 18)) for c in dark)
+        well = tuple(max(0, int(c * 0.36)) for c in dark)
+
+        def pt(a, r):
+            return (cx + math.cos(a) * r * s, cy + math.sin(a) * r * s)
+
+        def w(px):
+            return max(1, round(px * s))
+
+        # 柔和外圈光晕环
+        pygame.draw.circle(surf, (*light, 44), (round(cx), round(cy)), round(21.5 * s), w(1.8))
+
+        # 8 片流线型弯月等离子旋刃（顺时针后掠，刀锋带亮边）
+        blades = 8
+        for i in range(blades):
+            a = spin + i * math.tau / blades
+            outer_pts = [
+                pt(a - 0.14, 15.0),
+                pt(a - 0.28, 20.5),
+                pt(a - 0.48, 25.4),  # 锋利刀尖
+                pt(a - 0.18, 21.8),
+                pt(a + 0.10, 17.8),
+                pt(a + 0.22, 14.8),
+            ]
+            pygame.draw.polygon(surf, (*rim_dark, 255), outer_pts)
+            inner_pts = [
+                pt(a - 0.12, 15.4),
+                pt(a - 0.26, 20.0),
+                pt(a - 0.45, 24.4),
+                pt(a - 0.15, 21.0),
+                pt(a + 0.09, 17.2),
+                pt(a + 0.17, 15.2),
+            ]
+            pygame.draw.polygon(surf, (*dark, 255), inner_pts)
+            # 迎刃高光弧
+            edge_pts = [pt(a - 0.14, 15.6), pt(a - 0.28, 20.2), pt(a - 0.45, 24.6)]
+            pygame.draw.lines(surf, (*light, 240), False, edge_pts, w(1.6))
+            pygame.draw.lines(surf, (*ring_color, 220), False, edge_pts[1:], w(0.9))
+            # 刀尖微光点
+            tip = pt(a - 0.45, 24.6)
+            pygame.draw.circle(surf, (*ring_color, 235), (round(tip[0]), round(tip[1])), max(1, round(1.1 * s)))
+
+        # 多层金属 + 能量环盘体
+        pygame.draw.circle(surf, (*rim_dark, 255), (round(cx), round(cy)), round(16.6 * s))
+        pygame.draw.circle(surf, (*dark, 255), (round(cx), round(cy)), round(15.4 * s))
+        pygame.draw.circle(surf, (*body, 255), (round(cx), round(cy)), round(13.6 * s))
+        pygame.draw.circle(surf, (*light, 250), (round(cx), round(cy)), round(15.2 * s), w(1.7))
+        pygame.draw.circle(surf, (*ring_color, 235), (round(cx), round(cy)), round(12.2 * s), w(0.9))
+
+        # 深色能量内舱（高对比烘托涡轮与核心）
+        pygame.draw.circle(surf, (*well, 255), (round(cx), round(cy)), round(10.0 * s))
+        pygame.draw.circle(surf, (*light, 125), (round(cx), round(cy)), round(9.8 * s), w(0.9))
+
+        # 三叶弧形辐射涡轮叶片（呼应辐射工程师标识）
         for i in range(3):
-            a = spin + i * math.tau / 3
-            _line(surf, light, (dx + math.cos(a) * 4, dy + math.sin(a) * 4),
-                  (dx + math.cos(a) * 11, dy + math.sin(a) * 11), 2)
-            _line(surf, (255, 235, 190, 150), (dx + math.cos(a + 0.16) * 5, dy + math.sin(a + 0.16) * 5),
-                  (dx + math.cos(a + 0.16) * 9, dy + math.sin(a + 0.16) * 9), 1)
-        # 轴心
-        _circle(surf, (25, 22, 30), (dx, dy), 3)
-        _circle(surf, (255, 250, 235), (dx, dy), 2)
-        _circle(surf, light, (dx, dy), 1)
+            a = -spin * 0.5 + i * math.tau / 3
+            fan = [
+                pt(a - 0.24, 3.8),
+                pt(a - 0.36, 9.4),
+                pt(a + 0.02, 10.2),
+                pt(a + 0.34, 8.9),
+                pt(a + 0.24, 3.8),
+            ]
+            pygame.draw.polygon(surf, (*light, 245), fan)
+            inner_fan = [
+                pt(a - 0.16, 4.4),
+                pt(a - 0.24, 8.4),
+                pt(a + 0.02, 9.1),
+                pt(a + 0.22, 8.1),
+                pt(a + 0.16, 4.4),
+            ]
+            pygame.draw.polygon(surf, (*ring_color, 175), inner_fan)
+
+        # 能量宝石轴心（柔和光晕 + 锐利星芒菱心）
+        pygame.draw.circle(surf, (18, 12, 28, 255), (round(cx), round(cy)), round(4.5 * s))
+        pygame.draw.circle(surf, (*light, 235), (round(cx), round(cy)), round(3.6 * s))
+        star = []
+        for k in range(8):
+            ang = spin + k * math.pi / 4
+            r = 4.6 if k % 2 == 0 else 1.8
+            star.append(pt(ang, r))
+        pygame.draw.polygon(surf, (255, 253, 246, 255), star)
+        pygame.draw.circle(surf, (*light, 220), (round(cx), round(cy)), max(1, round(1.2 * s)))
+
+    def _draw_inner_ring(self, surf, cx, cy, now, warning, visual_scale):
+        if config.reduced_effects:
+            return
+        r = round(38 * visual_scale)
+        ring_color = (182, 134, 255) if warning < 0.5 else (255, 202, 126)
+        pip_color = (172, 248, 204) if warning < 0.5 else (255, 222, 138)
+        Draw.circle(surf, (*ring_color, round(58 + 30 * warning)), (cx, cy), r, 1)
+        Draw.circle(surf, (*pip_color, round(32 + 24 * warning)), (cx, cy), r + 6, 1)
+        for i in range(3):
+            a = now * -0.0026 + i * math.tau / 3
+            nx = cx + math.cos(a) * r
+            ny = cy + math.sin(a) * r
+            Draw.circle(surf, (*pip_color, 135), (nx, ny), max(2, round(4 * visual_scale)))
+            Draw.circle(surf, (255, 255, 244, 235), (nx, ny), max(1, round(1.8 * visual_scale)))
 
     def _draw_orbit_arcs(self, surf, positions, now, warning, visual_scale):
+        # 柔美青绿/紫蓝能量护盾环 + 精致闪电链（预警时渐变为暖琥珀橙）
+        arc_color = (round(172 + 83 * warning), round(248 - 50 * warning), round(204 - 92 * warning))
+        track_color = (round(156 + 90 * warning), round(112 + 64 * warning), round(252 - 122 * warning))
+        if config.reduced_effects:
+            Draw.lines(surf, (*arc_color, 195), True, [point for point, _ in positions], max(1, round(2 * visual_scale)))
+            return
         cx, cy = self.center()
         rx, ry = self.RADIUS, self.RADIUS * .70
         margin = math.ceil(20 * max(1, visual_scale))
         side, top = rx + margin, round(ry) + margin
         left, upper = cx - side, cy - top
         layer = effect_layer(surf, (side * 2, top * 2))
-        color = (round(125 + 116 * warning), round(191 + 15 * warning), round(255 - 105 * warning))
+        local_center = (side, top)
+        # 多层柔和护盾能量椭圆环
+        track_rect = (side - rx, top - round(ry), rx * 2, round(ry) * 2)
+        Draw.ellipse(layer, (*track_color, round(38 + 24 * warning)), track_rect, max(2, round(10 * visual_scale)))
+        Draw.ellipse(layer, (*track_color, round(86 + 34 * warning)), track_rect, max(1, round(4 * visual_scale)))
+        Draw.ellipse(layer, (*arc_color, round(140 + 36 * warning)), track_rect, max(1, round(1.5 * visual_scale)))
+        # 内圈微光能量节点环
+        self._draw_inner_ring(layer, *local_center, now, warning, visual_scale)
         points = [(x - left, y - upper) for (x, y), _ in positions]
+        # 每个飞盘后方的渐变弧形流光彗尾
+        for index, (_pt, ang) in enumerate(positions):
+            _, light, glow_color, ring_color = self._DART_COLORS[index % 2]
+            trail_pts = [(side + math.cos(ang - step * 0.068) * rx, top + math.sin(ang - step * 0.068) * ry)
+                         for step in range(8)]
+            for step in range(len(trail_pts) - 1):
+                fade = (1.0 - step / (len(trail_pts) - 1)) ** 1.35
+                Draw.line(layer, (*glow_color, round(68 * fade)), trail_pts[step], trail_pts[step + 1],
+                          max(1, round((11 - step * 1.1) * visual_scale)))
+                Draw.line(layer, (*light, round(148 * fade)), trail_pts[step], trail_pts[step + 1],
+                          max(1, round((6 - step * 0.65) * visual_scale)))
+                if step < 4:
+                    Draw.line(layer, (*ring_color, round(185 * fade)), trail_pts[step], trail_pts[step + 1],
+                              max(1, round((2.5 - step * 0.4) * visual_scale)))
         # Keep the entire circuit connected while a brighter pulse travels around it.
         for index, (start, end) in enumerate(zip(points, points[1:] + points[:1])):
             pulse = .5 + .5 * math.sin(now * .014 - index * math.tau / self.DART_COUNT)
-            alpha = round(205 + 30 * pulse + 20 * warning)
-            draw_electric_arc(layer, start, end, color, alpha, now, index,
-                              thickness=3, visual_scale=max(.85, visual_scale))
+            alpha = round(202 + 34 * pulse + 18 * warning)
+            draw_electric_arc(layer, start, end, arc_color, alpha, now, index,
+                              thickness=1 + (1 if pulse > 0.72 else 0), visual_scale=max(.8, visual_scale))
+            if pulse > 0.58:
+                mx = (start[0] + end[0]) * 0.5 + math.sin(now * 0.009 + index * 2.1) * 9
+                my = (start[1] + end[1]) * 0.5 + math.cos(now * 0.011 + index * 1.7) * 7
+                Draw.circle(layer, (*arc_color, round(135 * pulse)), (mx, my), max(1, round(2.5 * visual_scale)))
         blit_effect(surf, layer, (left, upper))
+
+    def _draw_release_trail(self, surf, idx, dx, dy, vx, vy, visual_scale, fade):
+        light, glow_color, ring_color = self._DART_COLORS[idx % 2][1:]
+        raw = self._fly_trails[idx] if idx < len(self._fly_trails) else []
+        if len(raw) < 2:
+            # 兜底：若尚无历史轨迹（如快照渲染），按速度方向生成平滑尾迹
+            steps = 9
+            raw = [(dx - vx * (steps - s) * 1.6, dy - vy * (steps - s) * 1.6) for s in range(steps)] + [(dx, dy)]
+        if config.reduced_effects:
+            Draw.lines(surf, (*light, round(185 * fade)), False, raw, max(1, round(3 * visual_scale)))
+            return
+        xs = [p[0] for p in raw]
+        ys = [p[1] for p in raw]
+        pad = math.ceil(18 * max(1, visual_scale))
+        left, top = int(min(xs)) - pad, int(min(ys)) - pad
+        w = max(4, int(max(xs)) + pad - left)
+        h = max(4, int(max(ys)) + pad - top)
+        layer = effect_layer(surf, (w, h))
+        pts = [(x - left, y - top) for x, y in raw]
+        count = max(1, len(pts) - 1)
+        for i in range(count):
+            t = (i + 1) / count
+            alpha_k = (t ** 0.95) * fade
+            p0, p1 = pts[i], pts[i + 1]
+            # 宽外层辉光带
+            Draw.line(layer, (*glow_color, round(155 * alpha_k)), p0, p1,
+                      max(1, round((2 + 22 * t) * visual_scale)))
+            # 中层高饱和能量带
+            Draw.line(layer, (*light, round(235 * alpha_k)), p0, p1,
+                      max(1, round((1 + 12 * t) * visual_scale)))
+            # 纤细亮白内芯
+            if t > 0.15:
+                Draw.line(layer, (*ring_color, round(252 * alpha_k)), p0, p1,
+                          max(1, round((1 + 4.2 * t) * visual_scale)))
+        # 尾迹中的微小余烬星粒
+        for i in range(0, len(pts) - 2, 3):
+            t = (i + 1) / count
+            ox = math.sin(i * 2.7 + idx * 1.9) * 6 * visual_scale
+            oy = math.cos(i * 3.1 + idx * 1.3) * 6 * visual_scale
+            Draw.circle(layer, (*ring_color, round(200 * t * fade)), (pts[i][0] + ox, pts[i][1] + oy),
+                        max(1, round((1.4 + 2.2 * t) * visual_scale)))
+        blit_effect(surf, layer, (left, top))
 
     def draw(self, surf, *, visual_scale=1, now=None):
         now = config.game_ticks() if now is None else now
@@ -2329,25 +2877,36 @@ class SpinningDarts:
             warning = max(0.0, min(1.0, (0.28 - remaining) / 0.28))
             self._draw_orbit_arcs(surf, positions, now, warning, visual_scale)
         else:
-            # 释放阶段：中心能量爆发快速扩散淡出
-            t = min(1.0, (now - self.release_time) / 900.0)
+            # 释放阶段：多层柔和能量冲击波扩散淡出
+            t = min(1.0, (now - self.release_time) / 950.0)
             if t < 1:
-                _circle(surf, (195, 135, 255, int(90 * (1 - t))), self.center(), int(36 + 102 * t), 3)
-                _circle(surf, (255, 200, 132, int(55 * (1 - t))), self.center(), int(54 + 72 * t), 1)
+                center = self.center()
+                if config.reduced_effects:
+                    Draw.circle(surf, (195, 135, 255, int(115 * (1 - t))), center, int(34 + 118 * t), 3)
+                else:
+                    outer = int(48 + 128 * t)
+                    pad = outer + 10
+                    layer = effect_layer(surf, (pad * 2, pad * 2))
+                    Draw.circle(layer, (186, 118, 255, int(145 * (1 - t))), (pad, pad), int(34 + 128 * t), 5)
+                    Draw.circle(layer, (172, 248, 204, int(122 * (1 - t))), (pad, pad), int(48 + 104 * t), 2)
+                    Draw.circle(layer, (255, 250, 232, int(105 * (1 - t) ** 2)), (pad, pad), int(24 + 74 * t), 2)
+                    blit_effect(surf, layer, (center[0] - pad, center[1] - pad))
 
         for idx, ((dx, dy), ang) in enumerate(positions):
-            dark, light = self._DART_COLORS[idx % 2]
+            dark, light, glow_color, ring_color = self._DART_COLORS[idx % 2]
+            pulse = 0.88 + 0.12 * math.sin(now * 0.012 + idx * 0.9)
             if flash:  # 即将飞出：提亮闪烁预警
-                dark = tuple(int(a + (255 - a) * 0.4) for a in dark)
-                light = tuple(int(a + (255 - a) * 0.4) for a in light)
+                dark = tuple(int(a + (255 - a) * 0.42) for a in dark)
+                light = tuple(int(a + (255 - a) * 0.45) for a in light)
+                ring_color = (255, 252, 235)
             spin = now * 0.014 + ang * 2
             if self.released:
                 d = self._fly_discs[idx]
-                tail = dx - d[2] * 8, dy - d[3] * 8
-                alpha = round(190 - 112 * t)
-                if not skill_strip(surf, 'lightning-chain', tail, (dx, dy), 9, opacity=alpha):
-                    draw_electric_arc(surf, tail, (dx, dy), (255, 225, 135), alpha, now, idx)
-            self._draw_disc(scaled_surface(surf, (dx, dy), visual_scale), dx, dy, spin, dark, light, flash)
+                t = min(1.0, (now - self.release_time) / 1400.0)
+                fade = max(0.35, 1.0 - t * 0.55)
+                self._draw_release_trail(surf, idx, dx, dy, d[2], d[3], visual_scale, fade)
+            self._draw_disc(scaled_surface(surf, (dx, dy), visual_scale), dx, dy, spin,
+                            dark, light, glow_color, ring_color, flash, pulse)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -2564,7 +3123,7 @@ class DragonFireball(BossProjectile):
 
 class Boss:
     _uses_sprite = True
-    ENTRY_TOP = 16
+    ENTRY_TOP = 28
 
     def __init__(self, bdef, difficulty):
         self.bdef = bdef

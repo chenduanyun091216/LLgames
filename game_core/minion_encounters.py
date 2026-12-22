@@ -64,7 +64,7 @@ def spawn_hermit_partner(enemy, now, *, player_bounds=None):
     center = max(left + gap / 2, min(right - gap / 2, enemy.x))
     enemy.x, partner.x = center - gap / 2, center + gap / 2
     partner.y = enemy.y
-    enemy.trench_guard_until = partner.trench_guard_until = now + 5000
+    enemy.trench_guard_until = partner.trench_guard_until = now + 3600
     enemy.trench_partner, partner.trench_partner = partner, enemy
     return partner
 

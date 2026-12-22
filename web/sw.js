@@ -23,16 +23,35 @@ self.addEventListener('activate', event => {
     })());
 });
 
+const NAVIGATION_TIMEOUT_MS = 2500;
+
 async function loadShell(request) {
-    let response, failure;
+    const cache = await caches.open(version);
+    const cached = await cache.match(shell);
+    const canTimeout = Boolean(cached && typeof AbortController === 'function' && typeof setTimeout === 'function');
+    const controller = canTimeout ? new AbortController() : null;
+    const init = controller ? {cache: 'no-cache', signal: controller.signal} : {cache: 'no-cache'};
+    const fetchPromise = fetch(request, init);
+    if (canTimeout) fetchPromise.catch(() => {});
+    let response, failure, timer;
     try {
-        response = await fetch(request, {cache: 'no-cache'});
+        response = canTimeout
+            ? await Promise.race([
+                fetchPromise,
+                new Promise((_, reject) => {
+                    timer = setTimeout(() => {
+                        controller.abort();
+                        reject(new Error('timeout'));
+                    }, NAVIGATION_TIMEOUT_MS);
+                }),
+            ])
+            : await fetchPromise;
         if (response.status < 500) return response;
     } catch (error) {
         failure = error;
+    } finally {
+        if (timer !== undefined) clearTimeout(timer);
     }
-    const cache = await caches.open(version);
-    const cached = await cache.match(shell);
     if (cached || response) return cached || response;
     throw failure;
 }

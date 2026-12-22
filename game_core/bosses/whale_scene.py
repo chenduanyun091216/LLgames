@@ -206,12 +206,103 @@ def draw_suction_currents(surface, mouth, strength, *, travel=0.):
     if image is None:
         return False
     width, height = surface.get_size()
-    span, reach = round(width * 1.12), round(height * .83)
-    # The art converges at its lower edge. Turn the flow so the mouth is at its upper end.
+    # Gently pull the backing current sheet inward and narrow it toward the throat.
+    zoom = 1.08 - .36 * travel
+    span, reach = round(width * zoom), round(height * .82 * (1 - .28 * travel))
     x, y = mouth
-    draw_sprite(surface, _inward_currents(image), (x, y + reach * (.43 - .32 * travel)), (span, reach),
-                opacity=round(228 * strength))
+    draw_sprite(surface, _inward_currents(image), (x, y + reach * (.42 - .26 * travel)), (span, reach),
+                opacity=round(168 * strength))
     return True
+
+
+def _draw_suction_bubble(surface, center, radius, alpha):
+    if radius < 1.5 or alpha <= 0:
+        return
+    r = round(radius)
+    cx, cy = center
+    Draw.circle(surface, (118, 224, 242, round(alpha * .26)), (cx, cy), r)
+    Draw.circle(surface, (195, 248, 255, round(alpha * .82)), (cx, cy), r, 1)
+    if r >= 4:
+        hx, hy = cx - r * .33, cy - r * .33
+        Draw.circle(surface, (242, 254, 255, round(alpha * .92)), (hx, hy), max(1, round(r * .28)))
+
+
+def _draw_inward_vortex(surface, mouth, w, h, progress, strength, now):
+    mx, my = mouth
+    max_r = math.hypot(w, h) * .62
+    reduced = config.reduced_effects
+
+    # Pulsing mouth funnel glow and contracting rings rushing into the throat.
+    draw_glow(surface, mouth, max(12, round(w * (.11 + .05 * strength))),
+              (86, 224, 246), round(140 * strength))
+    draw_glow(surface, mouth, max(8, round(w * (.055 + .02 * strength))),
+              (205, 250, 255), round(155 * strength))
+    ring_count = 3 if reduced else 5
+    for i in range(ring_count):
+        phase = (now / 620 + progress * 1.4 + i / ring_count) % 1.0
+        dist = (1.0 - phase) ** 1.35
+        rx = max(4, round(w * (.04 + .46 * dist)))
+        ry = max(3, round(rx * .42))
+        alpha = round(145 * strength * math.sin(phase * math.pi))
+        if alpha > 2:
+            rect = (round(mx - rx), round(my - ry), rx * 2, ry * 2)
+            Draw.ellipse(surface, (132, 232, 250, alpha), rect, 2 if dist > .2 else 1)
+
+    # Spiraling curved water current ribbons accelerating toward the mouth.
+    def swirl_point(base_angle, dist):
+        spiral = base_angle + (dist ** 1.08) * (.85 if int(base_angle * 10) % 2 == 0 else -.72)
+        return mx + math.cos(spiral) * w * dist * .86, my + math.sin(spiral) * h * dist * .95
+
+    stream_count = 12 if reduced else 26
+    for i in range(stream_count):
+        lane = i / stream_count
+        # Concentrate currents below and around the whale's open jaw.
+        base_angle = math.radians(-20 + 220 * lane) + .18 * math.sin(i * 3.7)
+        speed = 1.0 + (i % 4) * .24
+        head = (i * .137 - progress * 2.2 * speed - now / (920 / speed)) % 1.0
+        head_d = max(.02, head ** 1.12)
+        tail_d = min(1.05, head_d + (.085 + .115 * head_d) * strength)
+        if tail_d <= head_d + .01:
+            continue
+        fade = math.sin(min(1.0, head) * math.pi) ** .65
+        alpha = round((125 + (i % 3) * 32) * strength * fade)
+        if alpha <= 4:
+            continue
+        pts = [swirl_point(base_angle, head_d + (tail_d - head_d) * t / 4) for t in range(5)]
+        outer_color = (72 + i % 34, 194 + i % 36, 224 + i % 26, round(alpha * .45))
+        core_color = (188 + i % 42, 244 + i % 11, 255, alpha)
+        Draw.lines(surface, outer_color, False, pts, 3 if (i % 3 == 0 and not reduced) else 2)
+        if not reduced:
+            Draw.lines(surface, core_color, False, pts[:4], 1)
+
+    # Inward-rushing translucent bubbles spiraling and shrinking into the throat.
+    bubble_count = 14 if reduced else 34
+    for i in range(bubble_count):
+        seed = i * 2.39996
+        base_angle = math.radians(-12 + 204 * ((i * .618034) % 1.0))
+        speed = .85 + (i % 5) * .17
+        phase = (i * .193 - progress * 2.5 * speed - now / (1100 / speed)) % 1.0
+        d = max(.015, phase ** 1.18)
+        angle = base_angle + (d ** 1.15) * (.68 if i % 2 == 0 else -.68)
+        bx = mx + math.cos(angle) * w * d * .82 + math.sin(now / 160 + seed) * 6 * d
+        by = my + math.sin(angle) * h * d * .92
+        radius = (2.5 + (i % 5) * 1.9) * (.32 + .92 * d) * strength
+        alpha = round(215 * strength * min(1.0, phase * 4.5, (1.0 - phase) * 5.0))
+        _draw_suction_bubble(surface, (bx, by), radius, alpha)
+
+    # Fine spray droplets accelerating straight into the opening.
+    if not reduced:
+        for i in range(22):
+            base_angle = math.radians(-8 + 196 * ((i * .381966) % 1.0))
+            phase = (i * .271 - progress * 3.1 - now / 640) % 1.0
+            d = max(.02, phase ** 1.25)
+            p1 = (mx + math.cos(base_angle) * max_r * d * .78,
+                  my + math.sin(base_angle) * max_r * d * .78)
+            p2 = (mx + math.cos(base_angle) * max_r * (d + .035) * .78,
+                  my + math.sin(base_angle) * max_r * (d + .035) * .78)
+            alpha = round(165 * strength * min(1.0, phase * 5.0, (1.0 - phase) * 4.0))
+            if alpha > 4:
+                Draw.line(surface, (214, 250, 255, alpha), p1, p2, 1)
 
 
 def draw_water(surface, whale, now):
@@ -228,18 +319,10 @@ def draw_water(surface, whale, now):
         strength = whale_motion.jaw_open(progress)
         if not strength:
             return
-        x, y = arena_point(MOUTH)
+        mouth = arena_point(MOUTH)
         travel = whale_motion.suction(progress)
-        textured = draw_suction_currents(surface, (x, y), strength, travel=travel)
-        def point(angle, distance):
-            a = angle + distance * .58
-            return x + math.cos(a) * w * distance, y + math.sin(a) * h * distance
-        for i in range(round((16 if textured else 36) * strength)):
-            angle = i * 2.4
-            d = (i * .127 - progress * progress * 2.4) % 1
-            Draw.lines(surface, (87 + i % 47, 160 + i % 36, 174 + i % 39), False,
-                       (point(angle, d), point(angle, d + .025 * strength),
-                        point(angle, d + .075 * strength)), 1 + (i % 5 == 0))
+        draw_suction_currents(surface, mouth, strength, travel=travel)
+        _draw_inward_vortex(surface, mouth, w, h, progress, strength, now)
     else:
         beat = (.5 + .5 * math.sin(now / 420)) ** 3
         for side in (-1, 1):

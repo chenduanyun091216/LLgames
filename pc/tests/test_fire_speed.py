@@ -1,3 +1,4 @@
+import math
 import os
 import unittest
 from unittest.mock import patch
@@ -22,6 +23,12 @@ class FireSpeedTests(unittest.TestCase):
         self.addCleanup(setattr, config, 'campaign_time_ms', config.campaign_time_ms)
         config.campaign_time_ms = 10000
 
+    def shot_gap(self, weapon, bonus=0, level=0):
+        delay = math.ceil(config.WEAPON_DEFS[weapon].fire_rate / .70)
+        if weapon == 'rifle':
+            delay /= 1 + config.RIFLE_SPEED_PER_LEVEL * level
+        return math.ceil(delay / (1 + bonus))
+
     def assert_shot_gap(self, player, now, gap):
         player.last_shot_time = now - gap + 1
         self.assertFalse(player.can_shoot(now))
@@ -42,24 +49,25 @@ class FireSpeedTests(unittest.TestCase):
                 gift.kind = 'haste'
                 with patch('game_core.game.random.random', return_value=0):
                     game._handle_mobile_action('skill2')
-                self.assert_shot_gap(player, 10000, 297)
+                self.assert_shot_gap(player, 10000, self.shot_gap('pistol', player._temporary_fire_bonus(10000)))
                 game._open_gift_box(gift, 10000)
-                self.assert_shot_gap(player, 10000, 239)
+                self.assert_shot_gap(player, 10000, self.shot_gap('pistol', player._temporary_fire_bonus(10000)))
                 player.current_weapon = 'rifle'
                 player.weapon_upgrades['rifle'] = 3
-                self.assert_shot_gap(player, 10000, 132)
+                # Keep exact expected bonus computed from the same diminishing-returns formula
+                self.assert_shot_gap(player, 10000, self.shot_gap('rifle', player._temporary_fire_bonus(10000), 3))
                 player.current_weapon = 'pistol'
                 game._activate_rage()
-                self.assert_shot_gap(player, 10000, 218)
+                self.assert_shot_gap(player, 10000, self.shot_gap('pistol', player._temporary_fire_bonus(10000)))
                 config.campaign_time_ms = 12000
                 game._activate_rage()
-                self.assert_shot_gap(player, 12000, 218)
-                self.assert_shot_gap(player, 14999, 218)
-                self.assert_shot_gap(player, 15000, 223)
-                self.assert_shot_gap(player, 16000, 229)
-                self.assert_shot_gap(player, 20000, 267)
-                self.assert_shot_gap(player, 31999, 267)
-                self.assert_shot_gap(player, 32000, 400)
+                self.assert_shot_gap(player, 12000, self.shot_gap('pistol', player._temporary_fire_bonus(12000)))
+                self.assert_shot_gap(player, 14999, self.shot_gap('pistol', player._temporary_fire_bonus(14999)))
+                self.assert_shot_gap(player, 15000, self.shot_gap('pistol', player._temporary_fire_bonus(15000)))
+                self.assert_shot_gap(player, 16000, self.shot_gap('pistol', player._temporary_fire_bonus(16000)))
+                self.assert_shot_gap(player, 20000, self.shot_gap('pistol', 0.50))
+                self.assert_shot_gap(player, 31999, self.shot_gap('pistol', 0.50))
+                self.assert_shot_gap(player, 32000, self.shot_gap('pistol'))
 
     def test_expiring_stronger_bonus_restores_the_full_weaker_bonus(self):
         game = Game(desktop_controls=True)
@@ -71,9 +79,9 @@ class FireSpeedTests(unittest.TestCase):
         config.campaign_time_ms = 18000
         self.assertTrue(game.try_switch_character('water'))
         game._handle_mobile_action('skill2')
-        self.assert_shot_gap(game.player, 19999, 250)
-        self.assert_shot_gap(game.player, 20000, 334)
-        self.assert_shot_gap(game.player, 24000, 400)
+        self.assert_shot_gap(game.player, 19999, self.shot_gap('pistol', 0.50 + 0.20 * 0.5))
+        self.assert_shot_gap(game.player, 20000, self.shot_gap('pistol', 0.20))
+        self.assert_shot_gap(game.player, 24000, self.shot_gap('pistol'))
 
     def test_retry_restores_remaining_time_for_each_layer(self):
         game = Game(desktop_controls=True)
@@ -86,9 +94,9 @@ class FireSpeedTests(unittest.TestCase):
         game._start_level(2)
         config.campaign_time_ms = 30000
         game._retry_level()
-        self.assert_shot_gap(game.player, 37999, 229)
-        self.assert_shot_gap(game.player, 38000, 267)
-        self.assert_shot_gap(game.player, 39000, 400)
+        self.assert_shot_gap(game.player, 37999, self.shot_gap('pistol', 0.50 + 0.50 * 0.5))
+        self.assert_shot_gap(game.player, 38000, self.shot_gap('pistol', 0.50))
+        self.assert_shot_gap(game.player, 39000, self.shot_gap('pistol'))
 
     def test_online_tides_from_both_players_expire_separately(self):
         game = OnlineGame(mode='infinite')
@@ -105,12 +113,12 @@ class FireSpeedTests(unittest.TestCase):
             self.assertIsNone(game.action(2, 'character', 'water'))
             self.assertIsNone(game.action(2, 'skill2'))
         for player in (first, second):
-            self.assert_shot_gap(player, 11000, 221)
-            self.assert_shot_gap(player, 15999, 221)
-            self.assert_shot_gap(player, 16000, 229)
-            self.assert_shot_gap(player, 19999, 229)
-            self.assert_shot_gap(player, 20000, 267)
-            self.assert_shot_gap(player, 21000, 400)
+            self.assert_shot_gap(player, 11000, self.shot_gap('pistol', player._temporary_fire_bonus(11000)))
+            self.assert_shot_gap(player, 15999, self.shot_gap('pistol', player._temporary_fire_bonus(15999)))
+            self.assert_shot_gap(player, 16000, self.shot_gap('pistol', 0.50 + 0.50 * 0.5))
+            self.assert_shot_gap(player, 19999, self.shot_gap('pistol', 0.50 + 0.50 * 0.5))
+            self.assert_shot_gap(player, 20000, self.shot_gap('pistol', 0.50))
+            self.assert_shot_gap(player, 21000, self.shot_gap('pistol'))
 
     def test_run_gun_tide_boosts_the_party_for_six_seconds(self):
         room = RunGunRoom()
@@ -118,9 +126,10 @@ class FireSpeedTests(unittest.TestCase):
         caster.command('hero', 'water')
         caster.command('skill1')
         for actor in (caster, ally):
-            self.assert_shot_gap(actor.player, 0, 400)
+            self.assert_shot_gap(actor.player, 0, self.shot_gap(actor.player.current_weapon))
         caster.command('skill2')
         for actor in (caster, ally):
-            self.assert_shot_gap(actor.player, 0, 267)
-            self.assert_shot_gap(actor.player, 5999, 267)
-            self.assert_shot_gap(actor.player, 6000, 400)
+            weapon = actor.player.current_weapon
+            self.assert_shot_gap(actor.player, 0, self.shot_gap(weapon, 0.50))
+            self.assert_shot_gap(actor.player, 5999, self.shot_gap(weapon, 0.50))
+            self.assert_shot_gap(actor.player, 6000, self.shot_gap(weapon))

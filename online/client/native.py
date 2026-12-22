@@ -4,6 +4,7 @@ import contextlib
 import errno
 import json
 import os
+import re
 import secrets
 import ssl
 import subprocess
@@ -46,6 +47,37 @@ class NativeTransport:
     @property
     def ready(self):
         return self.socket is not None and not self.socket.closed
+
+    def prime_entry_preview(self):
+        """Populate the LAN URL, QR matrix, and Web version before the host process starts."""
+        from online.server.host import entry_qr
+        from web.run_web import SETUP_PORT, TLS_DIR, WEBROOT, certificate_addresses, lan_addresses
+
+        try:
+            cert = TLS_DIR / 'cert.pem'
+            addresses = lan_addresses(cert if cert.is_file() else None)
+            if cert.is_file():
+                signed = certificate_addresses(cert)
+                covered = [address for address in addresses if address in signed]
+                if covered:
+                    addresses = covered
+            if not addresses:
+                return
+            name = addresses[0]
+            host = name if ':' not in name else f'[{name}]'
+            url = f'http://{host}:{SETUP_PORT}/'
+            qr = entry_qr(url)
+            if not qr:
+                return
+            self.entry_url = url
+            self.entry_qr = qr
+            index = WEBROOT / 'index.html'
+            if index.is_file():
+                match = re.search(rb'id="ttgames-version"[^>]*>Web (\d{14})</small>', index.read_bytes())
+                if match:
+                    self.web_version = match.group(1).decode('ascii')
+        except (OSError, ValueError):
+            pass
 
     async def start_host(self):
         from web.run_web import GAME_PORT, TLS_DIR, lan_addresses

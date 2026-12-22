@@ -10,7 +10,7 @@ import pygame
 
 from game_core import config
 from game_core.entities import Enemy
-from game_core.game import Game
+from game_core.game import Game, GameState
 from game_core.render import RenderSurface
 
 
@@ -62,12 +62,18 @@ class FactoryEnemiesTests(unittest.TestCase):
         game._begin_infinite_run(9)
         game._trigger_infinite_boss()
         game._kill_boss()
+        self.assertEqual(game.state, GameState.LEVEL_TRANSITION)
+        config.campaign_time_ms = game.level_transition_end
+        game.update()
         game.spawn_enemy()
         self.assertIn(game.enemies[0].edef['key'], config.TEMPLE_ENEMY_KEYS)
         game._trigger_infinite_boss()
         game.spawn_enemy()
         self.assertIn(game.enemies[0].edef['key'], config.TEMPLE_ENEMY_KEYS)
         game._kill_boss()
+        self.assertEqual(game.state, GameState.LEVEL_TRANSITION)
+        config.campaign_time_ms = game.level_transition_end
+        game.update()
         game.spawn_enemy()
         self.assertIn(game.enemies[0].edef['key'], config.TRENCH_ENEMY_KEYS)
 

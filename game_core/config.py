@@ -30,6 +30,22 @@ EXIT_HOLD_MS = 1000
 
 # 游戏入口以固定步长推进战斗时钟；单独运行游戏对象时使用实时时钟。
 campaign_time_ms = None
+# 本地渲染选项：开启后简化粒子、光晕和全屏叠加特效，不改变任何碰撞或玩法规则。
+reduced_effects = False
+
+
+def set_reduced_effects(enabled):
+    global reduced_effects
+    reduced_effects = bool(enabled)
+    try:
+        import platform
+        browser_window = getattr(platform, 'window', None)
+        storage = getattr(browser_window, 'localStorage', None) if browser_window is not None else None
+        if storage is not None:
+            storage.setItem('ttgames-reduced-effects', '1' if reduced_effects else '0')
+    except Exception:
+        pass
+    return reduced_effects
 
 
 def game_ticks():
@@ -138,10 +154,10 @@ class WeaponDef:
         self.speed = speed
 
 WEAPON_DEFS = {
-    'pistol':  WeaponDef('手枪',  0,  3, 10, '手枪', (255, 220, 80),  280, 10),
-    'rifle':   WeaponDef('步枪', 10,  2,  5, '步枪', (100, 180, 255), 200, 14),
-    'shotgun': WeaponDef('散弹枪', 15, 2, 5, '散弹', (110, 235, 180), 294, 12),
-    'sniper':  WeaponDef('狙击枪', 20,  1,  3, '狙击枪', (255, 100, 100), 392, 20),
+    'pistol':  WeaponDef('手枪',  0,  3, 10, '手枪', (255, 220, 80),  329, 10),
+    'rifle':   WeaponDef('步枪', 10,  2,  5, '步枪', (100, 180, 255), 235, 14),
+    'shotgun': WeaponDef('散弹枪', 15, 2, 5, '散弹', (110, 235, 180), 346, 12),
+    'sniper':  WeaponDef('狙击枪', 20,  1,  3, '狙击枪', (255, 100, 100), 461, 20),
 }
 _WEAPON_KEYS_ORDERED = ['pistol', 'rifle', 'shotgun', 'sniper']
 
@@ -216,9 +232,13 @@ TRENCH_WAVES = (
     ('trench_worm', 'trench_anomalocaris', 'trench_urchin', 'trench_dragon'),
     ('trench_clam', 'trench_brittle', 'trench_jelly', 'trench_ammonite'),
 )
-TRENCH_CANNON = {'opening': 2700, 'interval': 3250, 'warning': 550, 'freeze': 2000,
-                 'campaign_trench_interval': 3500,
-                 'whale_outside_opening': 4800, 'whale_outside_interval': 4800,
+TRENCH_CANNON = {'opening': 3100, 'interval': 4100, 'warning': 750, 'freeze': 1350,
+                 'speed': 4.7,
+                 'campaign_trench_interval': (5200, 4400, 3800),
+                 'campaign_whale_outside_interval': (6400, 5600, 5000),
+                 'campaign_whale_inside_interval': (5000, 4200, 3650),
+                 'whale_outside_opening': 5200, 'whale_outside_interval': 5400,
+                 'infinite_min_interval': 3400, 'infinite_whale_outside_min_interval': 4400,
                  'angles': {'portrait': (2, 9, 16, 23, 30, 37),
                             'wide': (14, 24, 34, 44, 54, 64)},
                  'colors': {'fire': (255, 48, 42), 'ice': (57, 155, 255)},
@@ -496,16 +516,16 @@ CAMPAIGN_KILLS = ((12, 14, 15), (15, 17, 18), (17, 20, 21), (19, 22, 24),
 CAMPAIGN_SPAWN_MS = ((2700, 2300, 2050), (2550, 2150, 1925), (2450, 2050, 1825),
                      (2400, 1950, 1725), (2300, 1850, 1650), (0, 0, 0),
                      (2250, 1800, 1600), (2150, 1700, 1500), (2250, 1825, 1625),
-                     (2200, 1775, 1575), (2150, 1725, 1525), (0, 0, 0))
+                     (2200, 1775, 1575), (2225, 1800, 1600), (0, 0, 0))
 CAMPAIGN_ENEMY_CAP = ((4, 5, 6), (4, 6, 7), (5, 6, 7), (5, 7, 8),
                       (5, 7, 8), (0, 0, 0), (6, 7, 9), (6, 8, 10),
-                      (5, 6, 7), (5, 6, 7), (5, 6, 8), (0, 0, 0))
+                      (5, 6, 7), (5, 6, 7), (5, 6, 7), (0, 0, 0))
 WAVE_ENEMY_HP = {'normal': 3, 'large': 7, 'zongzong': 6}
 # Add to species HP. The dense whale waves use the same HP as the trench's light enemies.
 CAMPAIGN_ENEMY_HP_BONUS = (
-    (-1, 0, 1), (-1, 0, 1), (0, 1, 2), (0, 1, 3),
-    (1, 2, 3), (1, 2, 4), (1, 3, 5), (2, 4, 6),
-    (3, 5, 7), (4, 6, 8), (5, 7, 9), (5, 7, 9),
+    (-1, 0, 1), (-1, 0, 1), (0, 1, 2), (1, 2, 3),
+    (1, 2, 4), (2, 3, 5), (2, 4, 6), (3, 5, 7),
+    (4, 6, 8), (5, 7, 10), (6, 9, 12), (6, 9, 12),
 )
 CAMPAIGN_MOVE_MULT = (1.05, 1.20, 1.38)
 CAMPAIGN_ENEMY_MOVE_BOOST = {'lobster': 1.12, 'seahorse': 1.15, 'mantis_shrimp': 1.18,
@@ -615,33 +635,33 @@ CAMPAIGN_TEMPLE_FAN_ENEMIES = ('ancient_ray', 'ancient_seahorse')
 CAMPAIGN_TEMPLE_FAN_ANGLES = ((0,), (-9, 9), (-16, 0, 16))
 TEMPLE_RIFT_HP_RATIO = 2
 TEMPLE_WORM_HP_RATIO = .30
-TRENCH_FAN_ANGLES = ((-24, 0, 24), (-24, -8, 8, 24), (-28, -14, 0, 14, 28))
+TRENCH_FAN_ANGLES = ((-16, 16), (-20, 0, 20), (-24, -8, 8, 24))
 CAMPAIGN_BOSS_SKILL_DAMAGE = {'abyss_rush': (2, 3, 4), 'niu_slam': (1, 1, 2),
                               'orochi_hazard': (1, 2, 2)}
 CAMPAIGN_OROCHI_SIDE_INTERVAL_MS = (22000, 15000, 9500)
-CAMPAIGN_BOSS_HP = ((16, 24, 32), (26, 38, 50), (38, 54, 72), (52, 72, 96),
-                    (66, 92, 124), (82, 116, 154), (96, 138, 182), (108, 156, 208),
-                    (120, 174, 232), (132, 190, 252), (144, 206, 274), (180, 260, 340))
+CAMPAIGN_BOSS_HP = ((20, 30, 40), (30, 40, 60), (40, 60, 80), (60, 80, 110),
+                    (80, 110, 140), (100, 140, 180), (120, 170, 220), (140, 200, 260),
+                    (160, 230, 300), (180, 260, 340), (200, 280, 360), (220, 320, 420))
 WHALE_MINIONS = {
-    'damage_ratio': (1.0, .75, .50),
+    'damage_ratio': (1.0, .85, .70),
     'infinite_damage_ratio': 1.25,
-    'spawn_ms': (2100, 1800, 1550),
-    'batch_steps_ms': (1800, 11000, 26000),
-    'alive_cap': (6, 8, 11),
+    'spawn_ms': (2300, 2000, 1750),
+    'batch_steps_ms': (2000, 14000, 30000),
+    'alive_cap': (5, 7, 9),
     'crossing_ms': (6700, 6200, 6300),
     'campaign_speed_mult': .64,
-    'opening_ms': (1300, 1050, 850),
-    'attack_ms': ((2050, 2750), (1700, 2300), (1450, 1950)),
-    'skill_gap_ms': (1050, 800, 650),
+    'opening_ms': (1650, 1350, 1100),
+    'attack_ms': ((2800, 3600), (2350, 3100), (1950, 2650)),
+    'skill_gap_ms': (1450, 1150, 900),
     'volley_cap': (1, 1, 2),
-    'trial_spawn_ms': 2500,
-    'trial_alive_cap': 3,
+    'trial_spawn_ms': 3400,
+    'trial_alive_cap': 2,
 }
 CAMPAIGN_WHALE_INTERRUPT_CAP = (8, 10, 12)
 CAMPAIGN_BOSS_ATTACK_MS = ((5400, 4500, 3900), (5200, 4300, 3700), (5000, 4100, 3500),
                            (4800, 3900, 3300), (4600, 3700, 3100), (4400, 3500, 2950),
                            (6800, 5500, 4500), (4950, 3900, 3050), (5900, 4700, 3600),
-                           (6100, 4900, 3850), (5600, 4450, 3450), (4950, 3800, 2850))
+                           (6100, 4900, 3850), (5900, 4750, 3750), (5600, 4450, 3450))
 CAMPAIGN_REINFORCEMENT_MS = ((0, 0, 0), (5500, 5000, 4600), (5100, 4600, 4100),
                              (4800, 4300, 3900), (4500, 4000, 3600), (4800, 4200, 3700),
                              (4800, 4300, 3800), (5200, 4600, 4000), (6800, 5800, 4800), (7200, 6200, 5100), (0, 0, 0), (0, 0, 0))
@@ -656,11 +676,14 @@ CAMPAIGN_CHARACTER_PRICES = {'ice': (22, 26, 30), 'fire': (26, 30, 34),
                              'water': (28, 32, 36), 'radiation': (30, 34, 38)}
 # 所有模式共用裸装武器伤害，散弹为每颗伤害。射击间隔为 ceil(WEAPON_DEFS.fire_rate / 0.70)。
 CAMPAIGN_BULLET_DAMAGE = {'pistol': 1.0, 'rifle': 1.5, 'shotgun': 1.0, 'sniper': 3.0}
-SKILL_DAMAGE = {'grenade': 3.5, 'grenade_boss': 3.0, 'fireball': 1.75, 'fire_rocket': 1.5,
-                'ice_ball': 1.25, 'lightning': 2.5, 'magnetic_storm': 3.5, 'infinite_storm': 2.5}
-CAMPAIGN_CAST_DAMAGE_CAP = {'fireball': 4.5, 'ice_ball': 2.5}
+CAMPAIGN_BULLET_SPEED_MULT = 0.9
+SKILL_DAMAGE = {'grenade': 3.0, 'grenade_boss': 3.0, 'fireball': 3.0, 'fire_rocket': 2.0,
+                'ice_ball': 2.0, 'lightning': 2.0, 'magnetic_storm': 3.0, 'infinite_storm': 3.0}
+CAMPAIGN_CAST_DAMAGE_CAP = {'fireball': 5.0, 'ice_ball': 5.0}
 DAMAGE_UPGRADE_COST = 200
 DAMAGE_UPGRADE_PERCENT = 10
+SUBMARINE_BASE_COST = 20
+CHARACTER_SKILL_DAMAGE_PER_LEVEL = 0.20
 WEAPON_UPGRADE_LIMIT = 3
 PISTOL_SPEED_BONUS = 0.20
 PISTOL_DAMAGE_BONUS = 0.20
@@ -706,8 +729,8 @@ WEAPON_UPGRADE_DESCRIPTIONS = {
 }
 
 # 无限模式首轮首领参数，按关卡顺序排列。巨鲸的数值为外场本体的最大生命。
-INFINITE_BOSS_HP = (40, 58, 90, 122, 156, 204, 237, 268, 358, 408, 455, 489)
-INFINITE_BOSS_ATTACK_MS = (4200, 3975, 3775, 3600, 3510, 3460, 3400, 3340, 3275, 3200, 3040, 2700)
+INFINITE_BOSS_HP = (70, 100, 150, 200, 260, 340, 400, 460, 540, 620, 700, 780)
+INFINITE_BOSS_ATTACK_MS = (4200, 3975, 3775, 3600, 3510, 3460, 3400, 3340, 3275, 3200, 3100, 3000)
 # 补偿首领体型、可持续命中的时间与回轮招式的差异。
 INFINITE_BOSS_DAMAGE_TAKEN = {
     'boss_zongzong': .96, 'boss_mecha_lizard': .79,
@@ -726,11 +749,11 @@ INFINITE_BOSS_AIMED_FANS = {
     'boss_dragon': (5.1, (-22, 0, 22)),
     'boss_niu': (4.8, (-19, 0, 19)),
 }
-INFINITE_REINFORCEMENT_MS = (5400, 5110, 4700, 4450, 4200, 4200, 4225, 4325, 4750, 0, 0, 0)
-INFINITE_REINFORCEMENT_CAP = (1, 1, 1, 2, 2, 2, 2, 2, 1, 0, 0, 0)
+INFINITE_REINFORCEMENT_MS = (4400, 4150, 3850, 3650, 3450, 3450, 3500, 3600, 4000, 0, 0, 0)
+INFINITE_REINFORCEMENT_CAP = (2, 2, 2, 3, 3, 3, 3, 3, 2, 0, 0, 0)
 INFINITE_PROGRESSION = {
-    'boss_hp_repeat_bonus': 40,
-    'boss_hp_per_chapter': 24,
+    'boss_hp_repeat_bonus': 80,
+    'boss_hp_per_chapter': 45,
     'boss_attack_step_ms': 20,
     'boss_attack_min_ms': 1950,
     'boss_signature_repeat_ms': 9400,
@@ -739,12 +762,12 @@ INFINITE_PROGRESSION = {
     'classic_boss_move_start': 0.58,
     'classic_boss_move_per_chapter': 0.025,
     'classic_boss_move_max': 0.96,
-    'orochi_head_health_cap': 280,
-    'orochi_head_health_per_round': 30,
-    'orochi_head_health_max': 360,
+    'orochi_head_health_cap': 420,
+    'orochi_head_health_per_round': 50,
+    'orochi_head_health_max': 560,
     'reinforcement_step_ms': 30,
-    'reinforcement_repeat_ms': 4300,
-    'reinforcement_min_ms': 2600,
+    'reinforcement_repeat_ms': 3600,
+    'reinforcement_min_ms': 2100,
     'reinforcement_extra_cap': 2,
     'enemy_hp_start_bonus': 0.5,
     'enemy_hp_first_round_step': 0.5,
@@ -758,7 +781,7 @@ INFINITE_PROGRESSION = {
     'zong_spawn_chance': 0.05,
     'large_spawn_chance': 0.16,
     'fast_spawn_chance': 0.12,
-    'wave_spawn_start_ms': 1490,
-    'wave_spawn_step_ms': 32,
-    'wave_spawn_min_ms': 830,
+    'wave_spawn_start_ms': 1150,
+    'wave_spawn_step_ms': 28,
+    'wave_spawn_min_ms': 600,
 }

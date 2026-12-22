@@ -8,7 +8,7 @@ const source = fs.readFileSync('web/sw.js', 'utf8')
     .replace('__BUILD_VERSION__', 'new')
     .replace('__PRECACHE__', JSON.stringify(['./', 'shell-new.js']));
 
-function worker(fetch, addAll = async () => {}) {
+function worker(fetch, addAll = async () => {}, extra = {}) {
     const listeners = new Map(), events = [];
     const cachedPage = {status: 200, body: 'cached page'};
     const cachedScript = {status: 200, body: 'cached script'};
@@ -25,6 +25,7 @@ function worker(fetch, addAll = async () => {}) {
                 return {addAll, async match(url) { return cached.get(url); }};
             },
         },
+        ...extra,
     });
     return {
         cachedPage, cachedScript, events,
@@ -65,6 +66,26 @@ test('offline navigation and temporary server failure use the complete cached pa
         assert.equal(await instance.request('/play.html'), instance.cachedPage);
         assert.equal(instance.request('/latest.html'), undefined);
     }
+});
+
+test('hanging server navigation times out and falls back to the cached page', async () => {
+    let aborted = false;
+    const instance = worker(
+        (_request, init) => new Promise((_, reject) => {
+            init.signal.addEventListener('abort', () => {
+                aborted = true;
+                reject(Error('aborted'));
+            });
+        }),
+        undefined,
+        {
+            AbortController,
+            setTimeout: callback => { queueMicrotask(callback); return 1; },
+            clearTimeout: () => {},
+        },
+    );
+    assert.equal(await instance.request('/'), instance.cachedPage);
+    assert.equal(aborted, true);
 });
 
 test('the replacement worker activates only after the offline package is cached', async () => {

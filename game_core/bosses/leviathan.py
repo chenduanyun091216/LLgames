@@ -11,8 +11,9 @@ class LeviathanBoss(AncientWhaleBoss):
     _uses_sprite = False
 
     THRESHOLDS = (.75, .50, .25, .01)
-    TRIAL_HP_PERCENT = (60, 70, 80, 90)
-    TRIAL_HP_MULTIPLIER = 1.40
+    TRIAL_HP_PERCENT = (50, 60, 70, 80)
+    TRIAL_HP_MULTIPLIER = 1.0
+    CAMPAIGN_TRIAL_BASE_SCALE = 1.0
     TRIAL_MS = 30000
     HEAL_FRACTION = .08
     COMBAT_PHASES = ('outside', 'inside')
@@ -23,7 +24,7 @@ class LeviathanBoss(AncientWhaleBoss):
 
     def __init__(self, bdef, difficulty):
         super().__init__(bdef, difficulty)
-        trial_base_hp = self.max_hp
+        trial_base_hp = self.max_hp * self.CAMPAIGN_TRIAL_BASE_SCALE
         if 'encounter_hp' in bdef:
             # Endless trials scale from a quarter of the chapter's boss health.
             trial_base_hp = bdef['encounter_hp'] / 4
@@ -173,7 +174,7 @@ class LeviathanBoss(AncientWhaleBoss):
         game.last_spawn_time = now
         game._reset_trench_cannons(now)
         self.place_players(game)
-        damage = 2 if game.infinite_mode else (0, 1, 2)[game._campaign_tier()]
+        damage = 1 if game.infinite_mode else (0, 0, 1)[game._campaign_tier()]
         self.swallow_hp_to_restore = 0
         if damage:
             game.player_hp = max(0, game.player_hp - damage)

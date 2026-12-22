@@ -449,10 +449,15 @@ class CampaignAdapterTests(unittest.TestCase):
                 before = [p.hp for p in game.all_players]
                 initial = game.gold
                 game.step()
-                game.step()
+                self.assertEqual(game.salvage['result'], '')
+                self.assertEqual(game.salvage['rescue_holder_slot'], 1)
+                for _ in range(60):
+                    game.step()
                 self.assertEqual(game.salvage['result'], 'rescue')
                 self.assertEqual([p.hp for p in game.all_players], [
-                    before[0] + int(not full_health), before[1] + int(not full_health), before[2], 0])
+                    before[0] if full_health else min(first.max_hp, before[0] + 2),
+                    before[1] if full_health else min(second.max_hp, before[1] + 2),
+                    before[2], 0])
                 self.assertEqual(game.gold - initial, 4 if full_health else 0)
                 self.assertEqual([p for p, _ in game.water_heal_effects], [] if full_health else [first, second])
 

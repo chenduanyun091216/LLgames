@@ -13,7 +13,7 @@ from .. import animation, config
 from ..asset_loader import image_asset, scale_surface_cached
 from ..entities import Boss, BossProjectile
 from ..render import Draw, RenderSurface, blit_effect, effect_layer
-from ..skill_art import skill_ribbon, skill_sprite
+from ..skill_art import _rotate_cached, skill_ribbon, skill_sprite
 from ..visuals import draw_glow, draw_missile_trail
 from .skills import lash_knockback
 from .whale_scene import draw_suction_currents
@@ -394,7 +394,7 @@ class AbyssProjectile(BossProjectile):
                   self.y - math.cos(rad) * height * .40)
         image = scale_surface_cached(image, (round(width * scale), round(height * scale)))
         if self.angle:
-            image = pygame.transform.rotate(image, self.angle)
+            image = _rotate_cached(image, self.angle)
         return image, center
 
     def draw(self, surf):

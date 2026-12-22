@@ -103,6 +103,8 @@ class _IntegratedView(_View):
     def draw_local_overlay(self, player):
         if self.state in (GameState.PAUSED, GameState.PAID_REVIVE):
             self._draw_pause_overlay(shade=82 if self.state == GameState.PAUSED else 145)
+        elif self.state in (GameState.PLAYING, GameState.BOSS_FIGHT) and getattr(self, 'stats_peek', False):
+            self._draw_pause_overlay(shade=90, peek=True)
         elif self.state == GameState.SHOP:
             self._draw_shop_overlay()
         elif self.state == GameState.INFINITE_CONTINUE:

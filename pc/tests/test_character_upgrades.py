@@ -253,6 +253,7 @@ class CharacterUpgradeTests(unittest.TestCase):
         enemy.y, enemy.max_hp = 210, 100
         enemy.burning = enemy.burn_damage = True
         enemy.burn_start = enemy.last_burn_tick = self.now
+        enemy.burn_duration = 3000
         game.enemies = [enemy]
         config.campaign_time_ms = self.now + 500
         game._update_enemies(config.game_ticks(), [])

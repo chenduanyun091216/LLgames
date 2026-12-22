@@ -9,7 +9,7 @@ import pygame
 from game_core.main import main as run_game
 
 
-async def run_native(*, start_fullscreen=False):
+async def run_native(*, start_fullscreen=True):
     open_desktop_presenter = None
     if sys.platform == 'win32':
         # Request physical window pixels before pygame initializes SDL video.
@@ -17,6 +17,7 @@ async def run_native(*, start_fullscreen=False):
         from .presenter import open_windows_presenter as open_desktop_presenter
     from online.client.native import NativeTransport
     transport = NativeTransport()
+    transport.prime_entry_preview()
     transport.host_task = asyncio.create_task(transport.start_host())
     try:
         with ThreadPoolExecutor(max_workers=1) as preload:
@@ -26,7 +27,7 @@ async def run_native(*, start_fullscreen=False):
         await transport.close()
 
 
-def main(*, start_fullscreen=False):
+def main(*, start_fullscreen=True):
     try:
         asyncio.run(run_native(start_fullscreen=start_fullscreen))
     finally:

@@ -927,7 +927,7 @@ class LAN:
         moving = positions != self.render_positions or scroll != self.render_scroll
         self.render_positions, self.render_scroll = positions, scroll
         show_labels = active and self.browser_viewport is not None and window is not None
-        direct = window is not None and view.web and self.predicting
+        direct = window is not None and self.predicting
         layout = None if window is None else (window.get_size(), local_surface.get_size(), config.VIEW_SIZE,
                                               config.VIEW_OFFSET, show_labels, self.browser_viewport,
                                               self.render_density, view.actor_scale_percent, config.WEB_SAFE_INSETS,
@@ -990,10 +990,12 @@ class LAN:
         if projected:
             world_target = getattr(self, 'world_target', None)
             if (world_target is None or world_target.get_size() != size
-                    or self.projected.get_size() != rect.size):
+                    or self.projected.get_size() != rect.size
+                    or world_target.desktop_ui != view.desktop_controls):
                 self.projected = pygame.Surface(rect.size, pygame.SRCALPHA)
                 world_target = self.world_target = RenderSurface(
-                    self.projected, size, rect.size, (0, 0), track_damage=True)
+                    self.projected, size, rect.size, (0, 0), track_damage=True,
+                    desktop_ui=view.desktop_controls)
         try:
             # Map the local buttons onto the fitted room canvas used by the actors.
             if self.browser_viewport is not None:

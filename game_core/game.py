@@ -53,6 +53,7 @@ from .bosses.trench import (ShieldfishBoss, TrenchBolt, TrenchSpire, cannon_shot
 from .bosses.special import CrescentWave, NiuBoss, NiuShieldShard, ReturningAxe, ZongBomb, ZongBoss, ZongReflectBullet
 from .character_fields import (FIELD_TIMER_SIZE, delay_boss_actions, draw_air_wave, draw_player_fields,
                                draw_player_fire_armor, draw_swift_tide, is_flying_enemy_shot)
+from .nameplate_hud import draw_nameplate, record_nameplate
 from . import minion_encounters, submarine
 from .minion_warning_art import draw_leak_warning, draw_minion_link
 from .ocean_skills import (OCEAN_BLIND_MS, OCEAN_GRIP_GRACE_MS, OCEAN_GRIP_MS, OceanSkillShot,
@@ -111,6 +112,8 @@ TEMPLE_RIFT = {'key': 'ancient_rift', 'name': '裂隙之眼', 'is_large': False,
                'sprite_asset': 'enemies/enemy_ancient_rift.png'}
 
 CONTACT_DAMAGE_COOLDOWN = 1000
+HIT_INVINCIBILITY_MS = 1000
+INVINCIBLE_BLINK_MS = 80
 REVIVE_INVINCIBILITY_MS = 1500
 INFINITE_CONTINUE_MS = 5000
 INFINITE_REVIVE_MS = 1000
@@ -118,13 +121,14 @@ INFINITE_REVIVE_PROTECTION_MS = 1000
 RAGE_DURATION_MS = 20000
 INFINITE_RAGE_COOLDOWN_MS = 40000
 WINDOW_INPUT_INTERRUPTED = (pygame.WINDOWFOCUSLOST, pygame.WINDOWHIDDEN, pygame.WINDOWMINIMIZED)
-FISHER_GRENADE_COOLDOWN = 3000
+FISHER_GRENADE_COOLDOWN = 2000
 FISHER_GRENADE_RADIUS = 90
 GIFT_DROP_MIN_MS = 15000
 GIFT_DROP_MAX_MS = 15000
 GIFT_BUFF_MS = 10000
 GIFT_LIGHTNING_DAMAGE = 5.0
 BG_FADE_MS = 900
+BOSS_CLEAR_DELAY_MS = 2000
 LEVEL_FADE_MS = 450
 BACKGROUND_SCROLL_TICKS = 40 * config.FPS
 SHOP_KEYPAD_KEYS = (pygame.K_KP1, pygame.K_KP2, pygame.K_KP3, pygame.K_KP4,
@@ -144,7 +148,7 @@ class ExitHold:
 class Game:
     _projected_field_badge_obstacles = None
     _status_badge_scale = 1
-    project_boss_arena = True
+    project_boss_arena = False
     enemy_hp_mult = 1
     online_view = False
     presentation_scale = 1
@@ -176,6 +180,7 @@ class Game:
         self.font_tiny = self._ui_font(16)
         self.font_home_hint = self._ui_font(13)
         self.font_hold_hint = self._ui_font(11, 'medium')
+        self.font_web_entry = self._ui_font(9, 'medium')
         self.font_countdown = self._ui_font(FIELD_TIMER_SIZE, 'number')
         self.font_number = self._ui_font(20, 'number')
         self.font_stat = self._ui_font(28, 'number')
@@ -258,6 +263,7 @@ class Game:
         self.explosions = []
         self.fire_walls = []; self.ice_floors = []; self.skill_projectiles = []
         self.magnetic_storms = []; self.radiation_lasers = []; self.lightnings = []
+        self.radiation_lightning_bursts = []
         self.dart_shields = []
         self.laser_impacts = []; self.last_laser_hit_sound = -220; self.last_skill_hit_sound = -80
         self.water_heal_effects = []
@@ -833,6 +839,7 @@ class Game:
         if target != current:
             if self.infinite_mode:
                 now = config.game_ticks()
+                self.level_transition_end = self.level_fade_in_until = 0
                 self.chapter = target
                 self.infinite_boss_index = target - 1
                 self._set_infinite_background((target - 1) % len(config.INFINITE_BOSS_HP) + 1, now)
@@ -934,7 +941,12 @@ class Game:
             return
         if k == DESKTOP_BATTLE_KEYS['pause'] and s in (GameState.PLAYING, GameState.BOSS_FIGHT, GameState.PAUSED):
             if not getattr(event, 'repeat', False):
+                self.stats_peek = False
                 self._handle_mobile_action('pause')
+            return
+        if k == pygame.K_TAB and self.desktop_controls and s in (GameState.PLAYING, GameState.BOSS_FIGHT):
+            if not getattr(event, 'repeat', False):
+                self.stats_peek = not getattr(self, 'stats_peek', False)
             return
         if s == GameState.PAUSED:
             if k in (pygame.K_RETURN, pygame.K_KP_ENTER) and not getattr(event, 'repeat', False):
@@ -1027,6 +1039,10 @@ class Game:
                     self._buy_or_equip_shop_item('character', character)
                 elif not getattr(event, 'repeat', False):
                     self._upgrade_character(character)
+            elif self.desktop_controls and k == pygame.K_q and not getattr(event, 'repeat', False):
+                self._upgrade_damage()
+            elif self.desktop_controls and k == pygame.K_e and not getattr(event, 'repeat', False):
+                self._buy_submarine()
 
     def _handle_click(self, pos):
         mx, my = pos; s = self.state
@@ -1293,6 +1309,7 @@ class Game:
         self.leak_count = 0
         self.fire_walls.clear(); self.ice_floors.clear(); self.skill_projectiles.clear()
         self.magnetic_storms.clear(); self.radiation_lasers.clear(); self.lightnings.clear()
+        self.radiation_lightning_bursts.clear()
         self.dart_shields.clear(); self.laser_impacts.clear()
         self.gift_fire_until = 0; self.gift_ice_until = 0; self.gift_lightning_remaining = 0; self.gift_lightning_next = 0; self.gift_lightning_icon_until = 0
         self.rage_banner_until = 0
@@ -1309,6 +1326,7 @@ class Game:
         self.level_enemy_defs = get_level_enemy_defs(LEVEL_CONFIGS[7])
         self.bg_transition_until = 0
         self.bg_transition_prev = None
+        self.level_transition_end = self.level_fade_in_until = 0
         self._start_infinite_chapter(now)
 
     def _start_infinite_chapter(self, now):
@@ -1437,6 +1455,7 @@ class Game:
         self.boss = None; self.boss_projectiles.clear()
         self.fire_walls.clear(); self.ice_floors.clear()
         self.skill_projectiles.clear(); self.magnetic_storms.clear(); self.radiation_lasers.clear(); self.lightnings.clear()
+        self.radiation_lightning_bursts.clear()
         self.dart_shields.clear(); self.laser_impacts.clear()
         self.enemies.clear(); self.bullets.clear(); self.gift_boxes.clear(); self.explosions.clear(); self.muzzle_flashes.clear()
         self.gift_boats.clear()
@@ -1766,7 +1785,7 @@ class Game:
             self.victory_end = now + 4000
         else:
             self.state = GameState.LEVEL_TRANSITION
-            self.level_transition_end = config.game_ticks() + LEVEL_FADE_MS
+            self.level_transition_end = config.game_ticks() + BOSS_CLEAR_DELAY_MS + LEVEL_FADE_MS
 
     # ═══ Weapons & Skills ═════════════════════════════════════════════════════
     def _equipped_by_other(self, player, attr, key):
@@ -1974,6 +1993,8 @@ class Game:
         self._radiation_wave_at = 0
         self._radiation_wave_source = None
         self.radiation_wave = None
+        self.skill_nameplates = []
+        self.stats_peek = False
         for player in self.players:
             player.swift_field_until = player.fire_shield_until = player.radiation_field_until = 0
             player.fire_shield_hits = 0
@@ -1994,6 +2015,7 @@ class Game:
             self.enemy_freeze_until = until
             self._ice_field_damage_multiplier = field['damage'][level - 1]
             self.ice_field_slot = getattr(player, 'slot', 1)
+            record_nameplate(self.skill_nameplates, 'ice', player, now)
         elif key == 'water':
             for target in self.players:
                 target.swift_field_until = max(target.swift_field_until, until)
@@ -2002,6 +2024,7 @@ class Game:
             for target in self.players:
                 target.fire_shield_until = until
                 target.fire_shield_hits = hits
+            record_nameplate(self.skill_nameplates, 'fire', player, now)
         elif key == 'radiation':
             multiplier = field['damage'][level - 1]
             for target in self.players:
@@ -2107,10 +2130,23 @@ class Game:
         self.salvage = None
         self.salvage_at = None if self._boss_starts_immediately() else now + salvage.SPAWN_DELAY_MS
 
+    def _heal_submarine(self, amount, now):
+        hull = self.submarine
+        if hull is None or (hull.pilot is not None and now >= hull.expires_at):
+            return 0, 0
+        if hull.hits_left < submarine.HULL_HITS:
+            before = hull.hits_left
+            hull.hits_left = min(submarine.HULL_HITS, hull.hits_left + amount)
+            return hull.hits_left - before, 0
+        if hull.pilot is not None:
+            hull.expires_at += salvage.SUBMARINE_EXTEND_MS
+            return 0, salvage.SUBMARINE_EXTEND_MS // 1000
+        return 0, 0
+
     def _heal_salvage_team(self, now):
         if self.player_hp >= self.max_player_hp:
             return 0
-        self._heal_player(1)
+        self._heal_player(salvage.RESCUE_HEAL)
         self.water_heal_effects.append((self.player, now))
         return 1
 
@@ -2139,11 +2175,13 @@ class Game:
             return
         if choice == 'rescue':
             event['healed'] = self._heal_salvage_team(now)
-            coins = 0 if event['healed'] else salvage.FULL_HEALTH_GOLD
+            event['sub_healed'], event['sub_extended'] = self._heal_submarine(salvage.SUBMARINE_HEAL, now)
+            coins = 0 if (event['healed'] or event['sub_healed'] or event['sub_extended']) else salvage.FULL_HEALTH_GOLD
         else:
             coins = event['gold']
         self.player.gold += coins
-        event.update(reward_gold=coins, hold_since=None, holder_slot=0)
+        event.update(reward_gold=coins, hold_since=None, holder_slot=0,
+                     rescue_hold_since=None, rescue_holder_slot=0)
         play_sound('coin' if coins else 'water_cast')
 
     def _schedule_next_gift(self, now):
@@ -2154,11 +2192,6 @@ class Game:
             boat = self.gift_boats[0]
             box = boat.release(now)
             if box is not None:
-                if not self.infinite_mode:
-                    weights = {'fire': 25, 'ice': 25, 'heal': 20, 'haste': 15, 'lightning': 15}
-                    weights.pop(self.last_attack_gift, None)
-                    box.kind = random.choices(list(weights), weights=list(weights.values()))[0]
-                    self.last_attack_gift = box.kind if box.kind in ('fire', 'ice', 'lightning') else None
                 self.gift_boxes.append(box)
             if boat.advance(now):
                 self.gift_boats.clear()
@@ -2166,12 +2199,8 @@ class Game:
             self._schedule_next_gift(now)
         if self.gift_boats or now < self.next_gift_time:
             return
-        if self.infinite_mode or not self.gift_boxes:
-            self.gift_boats.append(GiftBoat(now))
-        if self.infinite_mode:
-            self._schedule_next_gift(now)
-        else:
-            self.next_gift_time = now + 22000
+        self.gift_boats.append(GiftBoat(now))
+        self._schedule_next_gift(now)
 
     def _is_zongzong(self, e):
         return getattr(e, 'is_zongzong', False)
@@ -2256,43 +2285,71 @@ class Game:
             pilot = hull.pilot
             if pilot is not None and (now >= hull.expires_at or pilot not in self.players):
                 self._break_submarine(pilot)
+                hull = None
             else:
                 hull.update(self.players, now)
                 if hull.pilot is not None:
                     x, y = hull.pilot.rect().center
                     origin = (x, y - submarine.HULL_SIZE[1] // 2)
                     credit = attack_credit(hull.pilot, hull.pilot.character)
-                    if now >= hull.next_torpedo and not self.submarine_torpedoes:
-                        launch = (origin[0], max(20, origin[1] - 23))
-                        self.submarine_torpedoes.append(submarine.Torpedo(launch, now, credit))
+                    if now >= hull.next_torpedo:
+                        for offset in submarine.TORPEDO_OFFSETS:
+                            launch = (x + offset[0], max(20, y + offset[1]))
+                            self.submarine_torpedoes.append(
+                                submarine.Torpedo(launch, now, credit, offset=offset, owner=hull.pilot)
+                            )
+                        hull.next_torpedo = now + submarine.TORPEDO_INTERVAL_MS
                     if now >= hull.next_sonar:
                         self.submarine_sonars.append(submarine.Sonar(origin, now, credit))
                         hull.next_sonar = now + submarine.SONAR_INTERVAL_MS
                         play_sound('water_cast')
         if not self.submarine_torpedoes and not self.submarine_sonars:
             return False
+        claimed_targets = set()
         for shot in self.submarine_torpedoes[:]:
             if now < shot.launch_at:
+                if hull is not None and hull.pilot is not None:
+                    shot.follow(hull.pilot.rect().center)
                 continue
             if now >= shot.launch_at + shot.LIFE_MS:
                 self.submarine_torpedoes.remove(shot)
-                if hull is not None and hull.pilot is not None:
-                    hull.next_torpedo = now + submarine.TORPEDO_INTERVAL_MS
-                if self._explode_submarine_torpedo(shot):
+                if self._explode_submarine_torpedo(shot, now):
                     return True
                 continue
-            targets = [enemy.rect() for enemy in self.enemies if enemy.y + enemy.h > 0]
+            units = [(enemy, (enemy.rect(),)) for enemy in self.enemies if enemy.y + enemy.h > 0]
             if self.boss:
-                targets.extend(self.boss.hitboxes())
-            if shot.advance(targets):
+                boss_rects = tuple(self.boss.hitboxes())
+                if boss_rects:
+                    units.append((self.boss, boss_rects))
+            targets = [rect for _, rects in units for rect in rects]
+            if units:
+                available = [(unit, rects) for unit, rects in units if unit not in claimed_targets]
+                if not available:
+                    claimed_targets.clear()
+                    available = units
+                locked = next(((unit, rects) for unit, rects in available if unit is shot.target), None)
+                if locked is not None:
+                    chosen_unit, chosen_rects = locked
+                else:
+                    chosen_unit, chosen_rects = min(
+                        available,
+                        key=lambda item: min(math.dist(rect.center, (shot.x, shot.y)) for rect in item[1]),
+                    )
+                shot.target = chosen_unit
+                claimed_targets.add(chosen_unit)
+                aim_targets = chosen_rects
+            else:
+                shot.target = None
+                aim_targets = targets
+            if shot.advance(targets, aim_hitboxes=aim_targets):
                 self.submarine_torpedoes.remove(shot)
-                if hull is not None and hull.pilot is not None:
-                    hull.next_torpedo = now + submarine.TORPEDO_INTERVAL_MS
-                if self._explode_submarine_torpedo(shot):
+                if self._explode_submarine_torpedo(shot, now):
                     return True
         for wave in self.submarine_sonars[:]:
             if now <= wave.started_at:
                 continue
+            if hull is not None and hull.pilot is not None:
+                wave.follow(hull.pilot.rect().center)
             if now >= wave.started_at + wave.TRAVEL_MS:
                 self.submarine_sonars.remove(wave)
             sector = [(wave.x, wave.y), *wave.outline(now)]
@@ -2304,7 +2361,7 @@ class Game:
                 hitbox = next((rect for rect in self.boss.hitboxes() if wave.intersects(rect, sector)), None)
                 if hitbox is not None:
                     wave.hit.add(self.boss)
-                    damage = self._hit_target(self.boss, wave.credit, 'pistol', self.boss.max_hp * .40,
+                    damage = self._hit_target(self.boss, wave.credit, 'pistol', 10 + self.boss.max_hp * .15,
                                               hit_rect=pygame.Rect(*hitbox.center, 1, 1))
                     if damage > 0:
                         self.explosions.append(Explosion(*hitbox.center, (115, 251, 239), 22,
@@ -2313,15 +2370,16 @@ class Game:
                 return True
         return False
 
-    def _explode_submarine_torpedo(self, shot):
+    def _explode_submarine_torpedo(self, shot, now=None):
+        now = config.game_ticks() if now is None else now
         radius = shot.BLAST_RADIUS
+        damage = shot.BASE_DAMAGE * self._attack_damage_mult(getattr(shot, 'owner', None), now)
         explosion = Explosion(shot.x, shot.y, (255, 159, 61), 36, element='torpedo')
         explosion.shockwave_radius = radius
         self.particles.append(Particle(shot.x, shot.y, (255, 211, 112), 26))
         play_sound('grenade')
         for enemy in self.enemies[:]:
             if circle_hits_rect(enemy.rect(), shot.x, shot.y, radius):
-                damage = max(12, (enemy.max_hp or 0) * .85)
                 self._hit_target(enemy, shot.credit, 'pistol', damage)
                 if enemy.is_killed('pistol'):
                     self._kill_enemy(enemy)
@@ -2329,7 +2387,7 @@ class Game:
             hitbox = next((rect for rect in self.boss.hitboxes()
                            if circle_hits_rect(rect, shot.x, shot.y, radius)), None)
             if hitbox is not None:
-                self._hit_target(self.boss, shot.credit, 'pistol', self.boss.max_hp * .25,
+                self._hit_target(self.boss, shot.credit, 'pistol', damage,
                                  hit_rect=pygame.Rect(*hitbox.center, 1, 1))
         self.explosions.append(explosion)
         return self._settle_boss_if_killed()
@@ -2339,11 +2397,12 @@ class Game:
             player.apply_fire_speed_buff('gift_speed_until', now, duration)
         play_sound('level_up')
 
-    def _nearby_lightning_targets(self, x, y):
+    def _nearby_lightning_targets(self, x, y, *, reach=None):
         targets = self.enemies[:]
         if self.boss and self.boss.entered:
             targets.append(self.boss)
-        reach = min(280, config.SCREEN_HEIGHT * .55)
+        if reach is None:
+            reach = min(280, config.SCREEN_HEIGHT * .55)
         def point(target):
             if isinstance(target, OrochiBoss):
                 return target.lightning_target(x, y)
@@ -2351,6 +2410,34 @@ class Game:
         targets = [e for e in targets if e.y + e.h > 0 and math.dist(point(e), (x, y)) <= reach
                    and (not isinstance(e, OrochiBoss) or e.hitboxes())]
         return sorted(targets, key=lambda e: math.dist(point(e), (x, y)))
+
+    def _fire_radiation_lightning(self, player, now):
+        targets = self._nearby_lightning_targets(player.x, player.y, reach=math.inf)[:3]
+        if not targets:
+            return None
+        bolt = Lightning(player.x, player.y, targets,
+                         config.SKILL_DAMAGE['lightning'] * self._gift_damage_mult(now)
+                         * self._character_skill_damage_mult(player, 'radiation'),
+                         enhanced=True)
+        bolt.owner = player
+        self.lightnings.append(bolt)
+        play_sound('lightning')
+        return bolt
+
+    def _update_radiation_lightnings(self, now):
+        for burst in self.radiation_lightning_bursts[:]:
+            owner = burst['owner']
+            if (burst['remaining'] <= 0 or owner not in self.players
+                    or not getattr(owner, 'alive', True) or owner.character != 'radiation'):
+                self.radiation_lightning_bursts.remove(burst)
+                continue
+            if now < burst['next_at']:
+                continue
+            burst['remaining'] -= 1
+            burst['next_at'] = now + 800
+            self._fire_radiation_lightning(owner, now)
+            if burst['remaining'] <= 0:
+                self.radiation_lightning_bursts.remove(burst)
 
     def _maybe_fire_gift_lightning(self, now):
         if (self.gift_lightning_remaining <= 0 or now < self.gift_lightning_next
@@ -2465,6 +2552,13 @@ class Game:
             multiplier *= self._ice_field_damage_multiplier
         return multiplier
 
+    def _character_skill_damage_mult(self, player, character_key=None):
+        if not player:
+            return 1.0
+        key = character_key or getattr(player, 'character', None)
+        level = getattr(player, 'character_upgrades', {}).get(key, 0) if key else 0
+        return 1.0 + config.CHARACTER_SKILL_DAMAGE_PER_LEVEL * level
+
     def _attack_damage_mult(self, player, now):
         return self._field_damage_mult(player, now) * self._gift_damage_mult(now)
 
@@ -2524,13 +2618,14 @@ class Game:
         now = config.game_ticks()
         damage = config.SKILL_DAMAGE['infinite_storm' if self.infinite_mode else 'magnetic_storm']
         owner = getattr(ms, 'owner', None)
-        damage *= self._attack_damage_mult(owner, now)
+        damage *= self._attack_damage_mult(owner, now) * self._character_skill_damage_mult(owner, 'radiation')
         credit = attack_credit(owner, 'radiation')
         color = MagneticStorm.COLOR
         explosion = Explosion(ms.x, ms.y, color, 34, element='magnetic_storm')
         explosion.shockwave_radius = ms.radius
         self.explosions.append(explosion)
         self.particles.append(Particle(ms.x, ms.y, color, 30))
+        self.particles.append(Particle(ms.x, ms.y, (120, 235, 255), 14))
         player_bounds = self._player_horizontal_limits(self.player)
         for e in self.enemies[:]:
             ex, ey = e.x, e.y + e.h // 2
@@ -2557,7 +2652,7 @@ class Game:
             if e.is_killed('pistol'):
                 self._kill_enemy(e)
         hitbox = self._boss_hitbox_in_radius(ms.x, ms.y, ms.radius) if include_boss and self.boss else None
-        play_sound('storm')
+        play_sound('storm_blast')
         if hitbox:
             self._hit_target(self.boss, credit, 'pistol', damage, hit_rect=hitbox)
             self._settle_boss_if_killed()
@@ -2577,11 +2672,11 @@ class Game:
                 continue
             damage_now = ms.can_damage(now)
             owner = getattr(ms, 'owner', None)
-            multiplier = self._attack_damage_mult(owner, now)
+            multiplier = self._attack_damage_mult(owner, now) * self._character_skill_damage_mult(owner, 'radiation')
             credit = attack_credit(owner, 'radiation')
             hitbox = self._boss_hitbox_in_radius(ms.x, ms.y, ms.radius) if include_boss and damage_now and self.boss else None
             if hitbox:
-                self._hit_target(self.boss, credit, 'pistol', 0.75 * multiplier, hit_rect=hitbox)
+                self._hit_target(self.boss, credit, 'pistol', 1.0 * multiplier, hit_rect=hitbox)
                 if self._settle_boss_if_killed():
                     return
             for e in self.enemies[:]:
@@ -2594,7 +2689,7 @@ class Game:
                         if (e.x, e.y) != previous:
                             self._interrupt_ocean_skill(e, now)
                     if damage_now:
-                        self._hit_target(e, credit, 'pistol', 0.5 * multiplier)
+                        self._hit_target(e, credit, 'pistol', 1.0 * multiplier)
                         self._spawn_hit_effect(*e.rect().center, MagneticStorm.COLOR, e.is_large)
                         self._play_skill_hit_sound(now)
                         if e.is_killed('pistol'):
@@ -2611,21 +2706,23 @@ class Game:
                 return br
         return None
 
-    def _skill_cooldown(self, campaign_ms, legacy_ms):
+    def _skill_cooldown(self, campaign_ms, infinite_ms):
         if self.infinite_mode:
-            return legacy_ms // 2
-        factor = (0.90, 1.00, 1.15)[self._campaign_tier()]
+            return infinite_ms
         if self.difficulty and self.difficulty.name == '自定义':
-            factor = self.difficulty.skill_cd_mult
-        return round(campaign_ms * factor)
+            return round(campaign_ms * self.difficulty.skill_cd_mult)
+        return campaign_ms + (-1000, 0, 1000)[self._campaign_tier()]
 
     def _activate_skill(self, sk, player=None):
         player = player or self.player
         now = config.game_ticks()
-        base_cooldowns = {'fire_wall': 7000, 'fireball': 9000, 'ice_floor': 6000, 'ice_balls': 9000,
-                          'lightning': 7000, 'magnetic_storm': 12000, 'water_heal': 12000,
-                          'water_boost': 12000}
-        cd_ms = self._skill_cooldown(base_cooldowns[sk.skill_type], sk.cooldown_ms)
+        base_cooldowns = {'fire_wall': 6000, 'fireball': 8000, 'ice_floor': 6000, 'ice_balls': 8000,
+                          'lightning': 7000, 'magnetic_storm': 10000, 'water_heal': 10000,
+                          'water_boost': 10000}
+        infinite_cooldowns = {'fire_wall': 3000, 'fireball': 4000, 'ice_floor': 3000, 'ice_balls': 4000,
+                              'lightning': 3000, 'magnetic_storm': 5000, 'water_heal': 6000,
+                              'water_boost': 5000}
+        cd_ms = self._skill_cooldown(base_cooldowns[sk.skill_type], infinite_cooldowns[sk.skill_type])
         if not self._skill_ready(player, sk.skill_type, now): return
         px, py = player.x, player.y - 28
         st = sk.skill_type
@@ -2638,7 +2735,7 @@ class Game:
             play_sound('fire_cast')
         elif st == 'fireball':
             self._start_skill_effect(player, st, cd_ms, 2500, now)
-            cast_damage = {} if not self.infinite_mode else None
+            cast_damage = {}
             shot_speed = 7
             for angle in (-32, 0, 32):
                 shot = SkillProjectile(px, py, angle, shot_speed, 'fireball', piercing=True, owner=player, skill_type=st)
@@ -2656,20 +2753,21 @@ class Game:
             play_sound('ice_cast')
         elif st == 'ice_balls':
             self._start_skill_effect(player, st, cd_ms, 2500, now)
-            cast_damage = {} if not self.infinite_mode else None
+            cast_damage = {}
             for angle in (-56, -40, -24, -8, 8, 24, 40, 56):
                 shot = SkillProjectile(px, py, angle, 6, 'ice_ball', owner=player, skill_type=st)
                 shot.cast_damage = cast_damage
                 self.skill_projectiles.append(shot)
             play_sound('ice_cast')
         elif st == 'lightning':
-            targets = self._nearby_lightning_targets(px, py)[:5 if self.infinite_mode else 4]
-            if targets:
-                bolt = Lightning(px, py, targets, config.SKILL_DAMAGE['lightning'] * self._gift_damage_mult(now))
-                bolt.owner = player
-                self._start_skill_effect(player, st, cd_ms, bolt.lifetime, now)
-                self.lightnings.append(bolt)
-                play_sound('lightning')
+            bolt = self._fire_radiation_lightning(player, now)
+            if bolt:
+                self._start_skill_effect(player, st, cd_ms, 3200 + bolt.lifetime, now)
+                self.radiation_lightning_bursts.append({
+                    'owner': player,
+                    'remaining': 4,
+                    'next_at': now + 800,
+                })
         elif st == 'magnetic_storm':
             ms = MagneticStorm(px, max(120, player.y - 170))
             ms.owner = player; ms.skill_type = st
@@ -2677,15 +2775,17 @@ class Game:
             self.magnetic_storms.append(ms)
             play_sound('storm')
         elif st == 'water_heal':
-            self._start_skill_effect(player, st, 9000 if self.infinite_mode else cd_ms, 0, now)
+            self._start_skill_effect(player, st, cd_ms, 0, now)
             for target in self.players:
                 self._apply_water_heal(target, now)
+            record_nameplate(self.skill_nameplates, 'water_k', player, now)
             play_sound('water_cast')
         elif st == 'water_boost':
             duration = self._water_boost_duration()
             self._start_skill_effect(player, st, cd_ms, duration, now)
             for target in self.players:
                 target.apply_fire_speed_buff('water_boost_until', now, duration)
+            record_nameplate(self.skill_nameplates, 'water_l', player, now)
             play_sound('level_up')
 
     def _activate_radiation_laser(self, player=None):
@@ -2702,15 +2802,14 @@ class Game:
                 play_sound('laser')
                 return
             skill_type = 'radiation_laser'
-            cd_ms = self._skill_cooldown(14000, 12000)
+            cd_ms = self._skill_cooldown(12000, 6000)
             if now < player.skill_cooldowns.get(skill_type, 0):
                 return
             player.animation_skill = 'radiation_laser'
             player.animation_skill_at = now
-            laser = RadiationLaser(player, 5000 if self.infinite_mode else 4000)
+            laser = RadiationLaser(player, 3000)
             laser.muzzle_effect = random.randrange(len(laser.MUZZLE_COLORS))
-            if not self.infinite_mode:
-                laser.damage_interval = 500
+            laser.damage_interval = 250
             laser.cooldown_ms = cd_ms
             self.radiation_lasers.append(laser)
             self._roll_character_field(player, now)
@@ -2719,7 +2818,7 @@ class Game:
             return
 
     def _activate_dart_shield(self, player):
-        """辐射工程师 R 技能：8 个齿纹飞盘环绕自身 5 秒，结束后向外飞出。"""
+        """辐射工程师 R 技能：8 个齿纹飞盘环绕自身 4 秒，结束后向外飞出。"""
         if not player or player.character != 'radiation':
             return
         now = config.game_ticks()
@@ -2728,8 +2827,8 @@ class Game:
             return
         if any(s.owner is player and not s.is_gone(now) for s in self.dart_shields):
             return
-        cd_ms = self._skill_cooldown(14000, 20000)
-        duration = 5000 if self.infinite_mode else 3000
+        cd_ms = self._skill_cooldown(12000, 6000)
+        duration = 4000
         self._start_skill_effect(player, skill_type, cd_ms, duration, now)
         self.dart_shields.append(SpinningDarts(player, duration))
         play_sound('dart_cast')
@@ -2791,12 +2890,17 @@ class Game:
                 player.update_geyser_lift(now, visual_scale=self._player_visual_scale(player))
         if self.infinite_mode or in_combat:
             self._maybe_fire_gift_lightning(now)
+            if in_combat and not self._whale_is_swallowing():
+                self._update_radiation_lightnings(now)
             self._update_lightnings(now)
         if self.state == GameState.LEVEL_TRANSITION:
             self._update_combat_effects()
             if now >= self.level_transition_end:
-                self._start_level(self.current_level + 1)
-                self.level_fade_in_until = self._level_title_ticks() + LEVEL_FADE_MS
+                if self.infinite_mode:
+                    self._finish_infinite_level_transition(now)
+                else:
+                    self._start_level(self.current_level + 1)
+                    self.level_fade_in_until = self._level_title_ticks() + LEVEL_FADE_MS
             return
         if self.state == GameState.PLAYING and self.difficulty and not self._boss_starts_immediately():
             self.background_scroll_ticks += 1
@@ -2832,6 +2936,11 @@ class Game:
         return next((player for player in self.players
                      if player not in hit_players and hits_rect(player.rect())), None)
 
+    def _player_invincible_until(self, player):
+        if self.online_view:
+            return getattr(player, 'invincible_until', 0)
+        return self.player_invincible_until
+
     def _player_is_invincible(self, now):
         return now < self.player_invincible_until
 
@@ -2848,7 +2957,7 @@ class Game:
         if self.player.block_with_fire_shield(amount, now):
             self._fire_shield_impact(self.player, now, sound=hit_feedback)
             return False
-        self.player_invincible_until = now + (650 if self.infinite_mode else (850, 650, 550)[self._campaign_tier()])
+        self.player_invincible_until = now + HIT_INVINCIBILITY_MS
         if self._block_with_submarine(self.player, amount, now):
             return False
         self.player_hp -= amount
@@ -2932,10 +3041,12 @@ class Game:
         return False
 
     def _skill_projectile_damage(self, projectile, target, now):
-        damage = projectile.damage * self._gift_damage_mult(now)
+        char_key = {'fireball': 'fire', 'fire_rocket': 'fire', 'ice_ball': 'ice'}.get(projectile.ptype)
+        skill_mult = self._character_skill_damage_mult(projectile.owner, char_key)
+        damage = projectile.damage * skill_mult * self._gift_damage_mult(now)
         ledger = getattr(projectile, 'cast_damage', None)
         if ledger is not None:
-            cap = config.CAMPAIGN_CAST_DAMAGE_CAP[projectile.ptype]
+            cap = config.CAMPAIGN_CAST_DAMAGE_CAP[projectile.ptype] * skill_mult
             dealt = ledger.get(target, 0)
             damage = min(damage, cap - dealt)
             ledger[target] = dealt + damage
@@ -2952,7 +3063,8 @@ class Game:
         sp.damage *= 0.7
         if not e.burning:
             e.burning = True; e.burn_start = now; e.last_burn_tick = now
-        e.burn_damage = self.infinite_mode
+        e.burn_duration = 1000
+        e.burn_damage = True
         e.burn_owner = sp.owner
         e.burn_credit = sp.combat_credit
         self._spawn_hit_effect(sp.x, sp.y, (255, 130, 35), e.is_large, element='fire')
@@ -2963,10 +3075,19 @@ class Game:
     def _hit_boss_with_fireball(self, sp):
         if not self.boss or id(self.boss) in sp.hit_targets:
             return
-        damage = self._skill_projectile_damage(sp, self.boss, config.game_ticks())
+        now = config.game_ticks()
+        damage = self._skill_projectile_damage(sp, self.boss, now)
         self._hit_target(self.boss, sp.combat_credit, 'sniper', damage, hit_rect=sp.rect())
         sp.hit_targets.add(id(self.boss))
         sp.damage *= 0.7
+        if not getattr(self.boss, 'burning', False):
+            self.boss.burning = True
+            self.boss.burn_start = now
+            self.boss.last_burn_tick = now
+        self.boss.burn_duration = 1000
+        self.boss.burn_owner = sp.owner
+        self.boss.burn_credit = sp.combat_credit
+        self.boss.burn_hit_rect = sp.rect()
         self._settle_boss_if_killed()
 
     def _explode_fire_rocket(self, sp, now, include_boss=False, *, radius=44):
@@ -2974,6 +3095,8 @@ class Game:
         owner = sp.source_player if weapon_shot else sp.owner
         credit = self._bullet_combat_credit(sp) if weapon_shot else sp.combat_credit
         damage = sp.damage * self._attack_damage_mult(owner, now)
+        if not weapon_shot:
+            damage *= self._character_skill_damage_mult(owner, 'fire')
         if weapon_shot:
             explosion = Explosion(sp.x, sp.y, (70, 176, 255), 28, element='sniper_plasma')
         else:
@@ -3034,7 +3157,7 @@ class Game:
         return self.mobile_controls.auto_fire or self.mobile_controls.is_pressed('attack')
 
     def _infinite_density(self):
-        return min(10, 4 + self.infinite_boss_index // 3)
+        return min(14, 6 + self.infinite_boss_index // 2)
 
     def _infinite_spawn_interval(self):
         progression = config.INFINITE_PROGRESSION
@@ -3063,7 +3186,7 @@ class Game:
         for laser in self.radiation_lasers[:]:
             if not laser.is_expired(now):
                 continue
-            cd_ms = getattr(laser, 'cooldown_ms', int(12000 * (0.5 if self.infinite_mode else cd_mult)))
+            cd_ms = getattr(laser, 'cooldown_ms', 6000 if self.infinite_mode else 12000)
             laser.owner.skill_display_duration['radiation_laser'] = cd_ms
             laser.owner.skill_cooldowns['radiation_laser'] = now + cd_ms
             self.radiation_lasers.remove(laser)
@@ -3078,9 +3201,10 @@ class Game:
                 continue
             if not shield.released and shield.is_expired(now):
                 shield.release(now)
+                shield.last_damage_times.clear()
                 play_sound('dart_burst')
                 continue
-            damage = 0.45 * self._attack_damage_mult(shield.owner, now)
+            damage = (2.0 if shield.released else 1.0) * self._attack_damage_mult(shield.owner, now) * self._character_skill_damage_mult(shield.owner, 'radiation')
             credit = attack_credit(shield.owner, 'radiation')
             for e in self.enemies[:]:
                 if shield.hits(e.rect(), now) and shield.can_damage(e, now):
@@ -3113,13 +3237,13 @@ class Game:
         self._expire_radiation_lasers(now)
         for laser in self.radiation_lasers[:]:
             lr = laser.rect(now)
-            multiplier = self._attack_damage_mult(laser.owner, now)
+            multiplier = self._attack_damage_mult(laser.owner, now) * self._character_skill_damage_mult(laser.owner, 'radiation')
             credit = attack_credit(laser.owner, 'radiation')
             for e in self.enemies[:]:
                 if lr.colliderect(e.rect()) and laser.can_damage(e, now):
                     if self._show_immune(e, now):
                         continue
-                    self._hit_target(e, credit, 'sniper', (0.45 if self.infinite_mode else 1.0) * multiplier)
+                    self._hit_target(e, credit, 'sniper', 1.0 * multiplier)
                     if now >= self.enemy_freeze_until and e.temple_kind != 'rift':
                         laser.push(e, player_bounds=self._player_horizontal_limits(self.player))
                         if e.y < Enemy.ENTRY_END_Y or e.ocean_dash:
@@ -3132,7 +3256,7 @@ class Game:
                             return
             if self.boss and self.boss.collides(lr) and laser.can_damage(self.boss, now):
                 previous_hp = self.boss.hp
-                self._hit_target(self.boss, credit, 'sniper', (0.35 if self.infinite_mode else 1.0) * multiplier,
+                self._hit_target(self.boss, credit, 'sniper', 1.0 * multiplier,
                                  hit_rect=lr)
                 if self.boss.hp < previous_hp:
                     self.boss.apply_slow(now, 600, 0.85)
@@ -3169,6 +3293,7 @@ class Game:
         for b in shots:
             b.source_player = player
             b.damage = config.CAMPAIGN_BULLET_DAMAGE[wkey]
+            b.speed *= config.CAMPAIGN_BULLET_SPEED_MULT
             if now < self.gift_fire_until:
                 b.gift_kind = 'fire'
                 b.radius = 6
@@ -3407,7 +3532,7 @@ class Game:
             self._update_temple_enemies(now)
         speed_multiplier = self._enemy_speed_multiplier()
         player_bounds = self._player_horizontal_limits(self.player)
-        burn_damage_mult = self._field_damage_mult(None, now)
+        burn_damage_mult = self._field_damage_mult(None, now) * self._gift_damage_mult(now)
         for e in self.enemies[:]:
             left, right = e.horizontal_limits(player_bounds)
             if not left <= e.x <= right:
@@ -3430,7 +3555,8 @@ class Game:
             holding = bool(e.special_attack_at or dashing or now < e.ocean_action_until and
                            e.edef['key'] in ('octopus', 'shark', 'ancient_nautilus'))
             e.update(target, speed_multiplier=0 if holding else speed_multiplier, field_frozen=frozen,
-                     burn_damage_mult=burn_damage_mult, player_bounds=player_bounds)
+                     burn_damage_mult=burn_damage_mult * self._character_skill_damage_mult(e.burn_owner, 'fire'),
+                     player_bounds=player_bounds)
             if e.burn_hits > previous_burn_hits:
                 if previous_hp is not None:
                     self._record_combat_damage(e, getattr(e, 'burn_credit', None),
@@ -3531,23 +3657,6 @@ class Game:
 
     def _update_fire_walls(self, now):
         for fw in self.fire_walls[:]:
-            if not self.infinite_mode and not fw.is_expired() and fw.can_damage(now):
-                contact = fw.rect().inflate(0, 4)
-                owner = getattr(fw, 'owner', None)
-                damage = 0.75 * self._field_damage_mult(owner, now)
-                credit = attack_credit(owner, 'fire')
-                for enemy in self.enemies[:]:
-                    if contact.colliderect(enemy.rect()):
-                        self._hit_target(enemy, credit, 'pistol', damage)
-                        self._spawn_hit_effect(*contact.clip(enemy.rect()).center, (255, 105, 35), enemy.is_large, element='fire')
-                        self._play_skill_hit_sound(now)
-                        if enemy.is_killed('pistol'):
-                            self._kill_enemy(enemy)
-                hitbox = next((box for box in self.boss.hitboxes() if box.colliderect(contact)), None) if self.boss else None
-                if hitbox:
-                    self._hit_target(self.boss, credit, 'pistol', damage, hit_rect=contact)
-                    if self._settle_boss_if_killed():
-                        return True
             if fw.is_expired():
                 self.fire_walls.remove(fw)
                 self._finish_skill_effect(getattr(fw, 'owner', None), getattr(fw, 'skill_type', None), now)
@@ -4102,6 +4211,19 @@ class Game:
             if not self.warned_boss_shots or self.infinite_mode:
                 self._queue_boss_shots(self.boss.pending_projectiles[:], now)
             self.boss.pending_projectiles.clear()
+        if getattr(self.boss, 'burning', False):
+            if now - self.boss.last_burn_tick >= 500:
+                burn_owner = getattr(self.boss, 'burn_owner', None)
+                burn_credit = getattr(self.boss, 'burn_credit', None)
+                burn_damage = (1.0 * self._attack_damage_mult(burn_owner, now)
+                               * self._character_skill_damage_mult(burn_owner, 'fire'))
+                self.boss.last_burn_tick = now
+                self._hit_target(self.boss, burn_credit, 'sniper', burn_damage,
+                                 hit_rect=getattr(self.boss, 'burn_hit_rect', None))
+                if self._settle_boss_if_killed():
+                    return True
+            if now - self.boss.burn_start >= getattr(self.boss, 'burn_duration', 1000):
+                self.boss.burning = False
         if self._damage_player_on_contacts(now):
             return True
         death_lasers = self.boss.death_laser_rects(now)
@@ -4552,6 +4674,23 @@ class Game:
             self.particles.append(Particle(x, y, (255, 185, 95), 16))
         self.enemies.clear()
 
+    def _finish_infinite_level_transition(self, now):
+        self.level_transition_end = 0
+        self.chapter += 1
+        self.infinite_boss_index += 1
+        self.infinite_music_variant += 1
+        self.spawn_interval = self._infinite_spawn_interval()
+        self.last_spawn_time = now + 1200 - self.spawn_interval
+        self.infinite_background_level = self.infinite_background_level % len(config.INFINITE_BOSS_HP) + 1
+        self.level_spawn_count = 0
+        self.background_scroll_ticks = 0
+        self.temple_rifts_at = 0
+        self.bg = None
+        self.bg_transition_prev = None
+        self.bg_transition_until = 0
+        self._start_infinite_chapter(now)
+        self.level_fade_in_until = self._level_title_ticks() + LEVEL_FADE_MS
+
     def _kill_boss(self):
         if not self.boss:
             return
@@ -4564,7 +4703,6 @@ class Game:
                 play_sound('kill')
             return
         self.combat_stats.record(credit, defeated=True)
-        self.chapter += 1
         self.particles.append(DefeatBurst(*b.rect().center, boss=True))
         if not isinstance(b, OrochiBoss):
             self.particles.append(Particle(b.x, b.y+b.h//2, (255, 200, 50), 30))
@@ -4573,20 +4711,21 @@ class Game:
         if self.infinite_mode:
             self.score += 100
             self.kill_count += 1
-            self.infinite_boss_index += 1
-            self.boss = None
-            now = config.game_ticks()
-            self.spawn_interval = self._infinite_spawn_interval()
-            self.last_spawn_time = now + 1200 - self.spawn_interval
+            self.boss = self.finale_whale = None
+            self.submarine_torpedoes.clear()
+            self.submarine_sonars.clear()
+            self.salvage_at = self.salvage = None
+            self.gift_boats.clear()
             self._burst_remaining_enemies()
             self.enemy_projectiles.clear()
             self.bullets.clear()
+            self.warned_boss_shots.clear()
             self._heal_player(1)
-            self.infinite_music_variant += 1
-            self._advance_infinite_background(now)
             play_sound('kill')
-            self._start_infinite_chapter(now)
+            self.state = GameState.LEVEL_TRANSITION
+            self.level_transition_end = config.game_ticks() + BOSS_CLEAR_DELAY_MS + LEVEL_FADE_MS
             return
+        self.chapter += 1
         self.campaign_bosses_defeated += 1
         self._heal_player((2, 2, 1)[self._campaign_tier()])
         play_sound('kill')
@@ -4816,14 +4955,22 @@ class Game:
         active = whale.phase in whale.COMBAT_PHASES if whale else isinstance(self.boss, ShieldfishBoss)
         if not active or now < self.trench_cannon_at:
             return
-        self.enemy_projectiles.extend(cannon_shots(self.trench_cannon_side, whale=whale is not None))
+        fire_damage = 1 if not self.infinite_mode and self._campaign_tier() == 0 else 2
+        self.enemy_projectiles.extend(
+            cannon_shots(self.trench_cannon_side, whale=whale is not None, fire_damage=fire_damage))
         self.trench_cannon_side ^= 1
-        timing = 'whale_outside_interval' if whale and whale.phase == 'outside' else 'interval'
-        if not whale and not self.infinite_mode:
-            timing = 'campaign_trench_interval'
-        interval = config.TRENCH_CANNON[timing]
+        outside_whale = bool(whale and whale.phase == 'outside')
         if self.infinite_mode:
-            interval = max(3100, interval - 12 * self.infinite_boss_index)
+            base = config.TRENCH_CANNON['whale_outside_interval' if outside_whale else 'interval']
+            floor = config.TRENCH_CANNON['infinite_whale_outside_min_interval' if outside_whale
+                                         else 'infinite_min_interval']
+            interval = max(floor, base - 12 * self.infinite_boss_index)
+        else:
+            tier = self._campaign_tier()
+            key = ('campaign_whale_outside_interval' if outside_whale
+                   else 'campaign_whale_inside_interval' if whale
+                   else 'campaign_trench_interval')
+            interval = config.TRENCH_CANNON[key][tier]
         self.trench_cannon_at = now + interval
 
     def _resolve_enemy_shot(self, shot, player, now):
@@ -5335,6 +5482,27 @@ class Game:
     def _close_shop(self):
         self.state = self.shop_prev_state
 
+    def _submarine_cost(self):
+        if self.infinite_mode:
+            rounds = self.infinite_boss_index // len(config.INFINITE_BOSS_HP)
+            return config.SUBMARINE_BASE_COST * (rounds + 1)
+        return config.SUBMARINE_BASE_COST
+
+    def _buy_submarine(self):
+        if self.submarine is not None:
+            self.shop_notice = '场上已有潜艇'
+            play_sound('error')
+            return
+        cost = self._submarine_cost()
+        if self.player.gold < cost:
+            self.shop_notice = f'金币不足，还差 {cost - self.player.gold}'
+            play_sound('error')
+            return
+        self.player.gold -= cost
+        self.submarine = submarine.Submarine()
+        self.shop_notice = '已购买潜艇，靠近登艇'
+        play_sound('buy')
+
     def _handle_shop_click(self, mx, my):
         for target, rect in self._mobile_shop_rects().items():
             if target in ('panel', 'feature') or not rect.collidepoint(mx, my):
@@ -5343,6 +5511,8 @@ class Game:
                 self._close_shop()
             elif target == 'damage_upgrade':
                 self._upgrade_damage()
+            elif target == 'submarine_buy':
+                self._buy_submarine()
             else:
                 category, key = target.split(':', 1)
                 if category in ('upgrade', 'upgrade_detail'):
@@ -5359,10 +5529,21 @@ class Game:
             remaining = self.level_transition_end - config.game_ticks()
             fade = 1 - remaining / LEVEL_FADE_MS
         elif self.state in (GameState.PLAYING, GameState.BOSS_FIGHT):
-            fade = (self.level_fade_in_until - self._level_title_ticks()) / LEVEL_FADE_MS
+            now = self._level_title_ticks()
+            if now < self.level_title_until:
+                remaining = self.level_title_until - now
+                if remaining < LEVEL_FADE_MS:
+                    fade = 1 - remaining / LEVEL_FADE_MS
+                else:
+                    fade = (self.level_fade_in_until - now) / LEVEL_FADE_MS
+            elif now < self.level_title_until + LEVEL_FADE_MS:
+                fade = 1 - (now - self.level_title_until) / LEVEL_FADE_MS
+            else:
+                fade = (self.level_fade_in_until - now) / LEVEL_FADE_MS
         else:
             return 0
-        return round(255 * max(0, min(1, fade)))
+        t = max(0, min(1, fade))
+        return round(255 * t * t * (3 - 2 * t))
 
     def _uses_battlefield_view(self):
         return (self.project_boss_arena and self.difficulty is not None
@@ -5446,13 +5627,19 @@ class Game:
                 remaining = (self.bg_transition_until - now) / BG_FADE_MS
                 alpha = round(255 * remaining * remaining * (3 - 2 * remaining))
                 prev, target = self.bg_transition_prev, config.SCR
-                if isinstance(target, RenderSurface) and prev.get_size() == target.view_size:
-                    prev.set_alpha(alpha)
-                    target.blit_pixels(prev, target.offset)
-                else:
-                    prev = scale_surface_cached(prev, target.get_size())
-                    prev.set_alpha(alpha)
-                    target.blit(prev, (0, 0))
+                if alpha > 0:
+                    dst = target.surface if isinstance(target, RenderSurface) else target
+                    if isinstance(target, RenderSurface) and prev.get_size() == target.view_size:
+                        if dst.get_masks()[3] and not prev.get_masks()[3]:
+                            prev = self.bg_transition_prev = prev.convert_alpha()
+                        prev.set_alpha(alpha)
+                        target.blit_pixels(prev, target.offset)
+                    else:
+                        prev = scale_surface_cached(prev, target.get_size())
+                        if dst.get_masks()[3] and not prev.get_masks()[3]:
+                            prev = prev.convert_alpha()
+                        prev.set_alpha(alpha)
+                        target.blit(prev, (0, 0))
             else:
                 self.bg_transition_prev = None
         if intro_active:
@@ -5463,7 +5650,10 @@ class Game:
         elif s == GameState.CUSTOM_DIFFICULTY: self._draw_custom_difficulty()
         elif s == GameState.MENU: self._draw_menu()
         elif s == GameState.KEY_SETTINGS: self._draw_key_settings()
-        elif s in (GameState.PLAYING, GameState.BOSS_FIGHT): self._draw_game()
+        elif s in (GameState.PLAYING, GameState.BOSS_FIGHT):
+            self._draw_game()
+            if getattr(self, 'stats_peek', False) and self.exit_prompt is None:
+                self._draw_pause_overlay(shade=90, peek=True)
         elif s == GameState.SHOP:
             if self.shop_prev_state in (GameState.PLAYING, GameState.BOSS_FIGHT) and self.difficulty is not None:
                 self._draw_game()
@@ -5749,6 +5939,8 @@ class Game:
                 player_surface = self._combat_surface((player.x, player.y), actor=True)
                 draw_player_fire_armor(player_surface, player.rect(), visual_scale, now)
         self._draw_hud()
+        if self.boss is not None and not self.online_view:
+            self._draw_boss_hud()
         badge_obstacles = self._projected_field_badge_obstacles
         if badge_obstacles is None:
             badge_obstacles = self._field_badge_obstacles() if active else ()
@@ -5772,10 +5964,13 @@ class Game:
                 if travel < .92:
                     player.draw(player_surface, visual_scale=visual_scale * max(.08, 1 - travel))
                 continue
-            if self.submarine and self.submarine.pilot is player and now < self.submarine.expires_at:
-                self.submarine.draw(player_surface, now)
-            else:
-                player.draw(player_surface, visual_scale=visual_scale)
+            invincible_until = self._player_invincible_until(player)
+            blink_hidden = now < invincible_until and (now // INVINCIBLE_BLINK_MS) % 2 == 1
+            if not blink_hidden:
+                if self.submarine and self.submarine.pilot is player and now < self.submarine.expires_at:
+                    self.submarine.draw(player_surface, now)
+                else:
+                    player.draw(player_surface, visual_scale=visual_scale)
             self._draw_invincible_shield(player)
             draw_player_ocean_stain(player_surface, player, now, visual_scale)
             hitbox = player.rect()
@@ -5809,6 +6004,7 @@ class Game:
             self._draw_level_title()
         self._draw_gift_lightning_icon()
         self._draw_rage_banner()
+        self._draw_skill_nameplate()
         for player in reviving_players:
             self._draw_reviving_player(player)
         if active:
@@ -5875,18 +6071,41 @@ class Game:
         chest_x, chest_y = event['chest_pos']
         if result:
             x, y = event[result + '_pos']
-            if event['healed']:
-                message = '救援成功 · 生命 +1'
+            sub_healed = event.get('sub_healed', 0)
+            sub_extended = event.get('sub_extended', 0)
+            box_w = 148
+            if event['healed'] and sub_healed:
+                message = f'救援成功 · 生命 +{salvage.RESCUE_HEAL} / 潜艇 +{sub_healed}'
+                box_w = 192
+            elif event['healed'] and sub_extended:
+                message = f'救援成功 · 生命 +{salvage.RESCUE_HEAL} / 潜艇 +{sub_extended}s'
+                box_w = 200
+            elif event['healed']:
+                message = f'救援成功 · 全队生命 +{salvage.RESCUE_HEAL}'
+                box_w = 164
+            elif sub_healed:
+                message = f'维修成功 · 潜艇 +{sub_healed}'
+            elif sub_extended:
+                message = f'续航延长 · 潜艇 +{sub_extended}s'
+                box_w = 164
             elif result == 'rescue':
                 message = f"全员满血 · 金币 +{event['reward_gold']}"
             else:
                 message = f"打捞成功 · 金币 +{event['reward_gold']}"
-            caption(message, x, y - 47, 148, teal if result == 'rescue' else gold)
+            caption(message, x, y - 47, box_w, teal if result == 'rescue' else gold)
             return
 
         caption(f'深海打捞 · 二选一 · {seconds}秒', (rescue_x + chest_x) / 2,
                 min(rescue_y, chest_y) - 50, 174, timer_color)
-        caption('触碰急救 · 生命 +1', rescue_x, rescue_y + 40, 130, teal)
+        rescue_holding = event.get('rescue_hold_since') is not None
+        rescue_label = '打捞中' if rescue_holding else f'停留 {salvage.RESCUE_HOLD_MS / 1000:g} 秒'
+        caption(f'{rescue_label} · 生命+{salvage.RESCUE_HEAL}/艇+{salvage.SUBMARINE_HEAL}',
+                rescue_x, rescue_y + 40, 156, teal)
+        if rescue_holding:
+            progress = max(0, min(1, (now - event['rescue_hold_since']) / salvage.RESCUE_HOLD_MS))
+            bar = pygame.Rect(rescue_x - 46, rescue_y + 51, 92, 5)
+            Draw.rect(config.SCR, (16, 37, 48), bar)
+            Draw.rect(config.SCR, teal, (*bar.topleft, round(bar.w * progress), bar.h))
         holding = event['hold_since'] is not None
         label = '打捞中' if holding else f'停留 {salvage.HOLD_MS / 1000:g} 秒'
         caption(f"{label} · {event['gold']}金", chest_x, chest_y + 40, 132, gold)
@@ -5905,7 +6124,7 @@ class Game:
         panel = pygame.Rect(0, safe_top + boss_hud.TOP_MARGIN, width, boss_hud.ROW_HEIGHT)
         panel.centerx = config.SCREEN_WIDTH // 2
         panel.x = max(safe_left + 6, min(panel.x, config.SCREEN_WIDTH - safe_right - width - 6))
-        self._draw_panel(*panel, accent=(74, 132, 148), fill=(7, 23, 36), r=6, alpha=190)
+        self._draw_panel(*panel, accent=(74, 132, 148), fill=(7, 23, 36), r=6, alpha=125)
         row = panel.inflate(-14, -4)
         now = config.game_ticks()
         entering = now < boss.intro_until
@@ -5933,10 +6152,10 @@ class Game:
         layer = effect_layer(config.SCR, bar.size)
         ratio = max(0, min(1, boss.hp / boss.max_hp))
         color = (40, 200, 80) if ratio > 0.5 else (240, 200, 40) if ratio > 0.25 else (240, 60, 50)
-        Draw.rect(layer, (13, 28, 44, 180), bar, border_radius=2)
+        Draw.rect(layer, (13, 28, 44, 125), bar, border_radius=2)
         filled = round(bar.w * ratio)
         if filled:
-            Draw.rect(layer, (*color, 222), (0, 0, filled, bar.h), border_radius=2)
+            Draw.rect(layer, (*color, 185), (0, 0, filled, bar.h), border_radius=2)
         if isinstance(boss, LeviathanBoss):
             for index, threshold in enumerate(boss.THRESHOLDS):
                 mark = round(bar.w * threshold)
@@ -6015,6 +6234,14 @@ class Game:
         blit_effect(config.SCR, layer, ((config.SCREEN_WIDTH - w) // 2, (config.SCREEN_HEIGHT - h) // 2))
         canvas.set_alpha(255)
 
+    def _draw_skill_nameplate(self):
+        items = getattr(self, 'skill_nameplates', None)
+        if not items:
+            return
+        now = config.game_ticks()
+        has_boss = self.boss is not None and self.state == GameState.BOSS_FIGHT
+        draw_nameplate(config.SCR, items, now, has_boss_hud=has_boss)
+
     def _draw_gift_lightning_icon(self):
         """闪电礼包激活期间在屏幕正中心显示脉动反应堆。"""
         now = config.game_ticks()
@@ -6058,7 +6285,7 @@ class Game:
 
     def _level_title_ticks(self):
         # Online snapshots carry deadlines in the host's simulation time.
-        return pygame.time.get_ticks() if self.web and not self.online_view else config.game_ticks()
+        return pygame.time.get_ticks() if not self.online_view else config.game_ticks()
 
     def campaign_boss_intro_active(self):
         return (not self.infinite_mode and self.state == GameState.PLAYING
@@ -6066,7 +6293,7 @@ class Game:
                 and self._level_title_ticks() < self.level_title_until)
 
     def web_level_intro_active(self):
-        return (self.web and self.state in (GameState.PLAYING, GameState.BOSS_FIGHT)
+        return (self.state in (GameState.PLAYING, GameState.BOSS_FIGHT)
                 and not (self.online_view and self.finale_whale is not None)
                 and self._level_title_ticks() < self.level_title_until)
 
@@ -6082,11 +6309,8 @@ class Game:
         compact = not config.MOBILE_LANDSCAPE_VIEW and not self.desktop_controls
         width = 224 if compact else 354
         plaque = pygame.Rect(0, top, width, 106)
-        if self.web or level == 12:
-            plaque.center = (config.SCREEN_WIDTH // 2, config.SCREEN_HEIGHT // 2)
-            top = plaque.top
-        else:
-            plaque.centerx = config.SCREEN_WIDTH // 2 - (26 if compact else 0)
+        plaque.center = (config.SCREEN_WIDTH // 2, config.SCREEN_HEIGHT // 2)
+        top = plaque.top
         target = config.SCR
         self._draw_panel(*plaque, accent=(49, 68, 82), fill=(12, 23, 33), r=6, alpha=246)
         Draw.rect(target, (219, 234, 246), (plaque.left, top, 3, plaque.height))
@@ -6203,6 +6427,9 @@ class Game:
         radius = round(16 + 42 * progress)
         alpha = round(205 * (1 - progress))
         center = (round(x), round(y))
+        if config.reduced_effects:
+            _circle(target, (*color, alpha), center, radius, 2)
+            return
         draw_glow(target, center, 38, color, alpha)
         _circle(target, (*color, alpha // 2), center, radius + 4, 3)
         _circle(target, (*color, alpha), center, radius, 2)
@@ -6237,13 +6464,35 @@ class Game:
         self._draw_text_fit('复活中', self.font_tiny, (190, 246, 255), badge, align='center')
 
     def _draw_player_label(self, player, label):
-        bounds = scale_rect(player.rect(), whale_scene.actor_scale(self.finale_whale, config.game_ticks()))
+        now = config.game_ticks()
+        bounds = scale_rect(player.rect(), whale_scene.actor_scale(self.finale_whale, now))
+        piloting = bool(self.submarine and self.submarine.pilot is player and now < self.submarine.expires_at)
+        avatar = submarine.pilot_avatar(getattr(player, 'character', None)) if piloting else None
         badge = pygame.Rect(0, 0, 28, 16)
         badge.bottomright = (bounds.left - 4, bounds.bottom + 8)
-        if config.MOBILE_LANDSCAPE_VIEW and badge.left < config.GAME_AREA_LEFT:
-            badge.left = bounds.right + 4
-        badge.clamp_ip(pygame.Rect(0, 0, config.SCREEN_WIDTH, config.SCREEN_HEIGHT))
-        _rect(config.SCR, (5, 18, 34, 185), badge, border_radius=5)
+        if avatar is not None:
+            avatar_size = submarine.PILOT_AVATAR_SIZE
+            overlap = 6
+            total_left = badge.left - avatar_size + overlap
+            if config.MOBILE_LANDSCAPE_VIEW and total_left < config.GAME_AREA_LEFT:
+                badge.left = bounds.right + 4 + avatar_size - overlap
+            elif total_left < 0:
+                badge.left = avatar_size - overlap
+            badge.clamp_ip(pygame.Rect(0, 0, config.SCREEN_WIDTH, config.SCREEN_HEIGHT))
+            pill = badge.copy()
+            pill.left = max(0, badge.left - (avatar_size // 2 - overlap))
+            pill.width = badge.right - pill.left
+            _rect(config.SCR, (5, 18, 34, 195), pill, border_radius=5)
+            avatar_pos = (badge.left - avatar_size + overlap, badge.centery - avatar_size // 2)
+            if isinstance(config.SCR, RenderSurface):
+                config.SCR.blit(avatar, avatar_pos, logical_size=(avatar_size, avatar_size), static=True)
+            else:
+                config.SCR.blit(scale_surface_cached(avatar, (avatar_size, avatar_size)), avatar_pos)
+        else:
+            if config.MOBILE_LANDSCAPE_VIEW and badge.left < config.GAME_AREA_LEFT:
+                badge.left = bounds.right + 4
+            badge.clamp_ip(pygame.Rect(0, 0, config.SCREEN_WIDTH, config.SCREEN_HEIGHT))
+            _rect(config.SCR, (5, 18, 34, 185), badge, border_radius=5)
         color = (255, 230, 160) if label == 'P1' else (170, 230, 255)
         self._draw_text_fit(label, self.font_tiny, color, badge, align='center')
 
@@ -6292,7 +6541,10 @@ class Game:
 
     @property
     def hud_top_inset(self):
-        return config.WEB_SAFE_INSETS[1]
+        top = config.WEB_SAFE_INSETS[1]
+        if not self._uses_battlefield_view() and not self.online_view and config.SCREEN_WIDTH < 684:
+            return top + boss_hud.HEIGHT
+        return top
 
     @property
     def hud_fps_rect(self):
@@ -6405,8 +6657,12 @@ class Game:
     def _pause_quality_rects(self):
         return menu_dialogs.native_quality_buttons(menu_dialogs.pause_layout(self)[3])
 
+    def _pause_effects_rect(self):
+        return menu_dialogs.pause_effects_rect(self)
+
     def _handle_pause_settings(self, pos, *, visual_only=False):
         (quieter, louder), (zoom_out, zoom_in) = self._pause_settings_rects()
+        effects_rect = self._pause_effects_rect()
         if quieter.collidepoint(pos):
             set_music_volume_percent(music_volume_percent() - 10)
         elif louder.collidepoint(pos):
@@ -6416,6 +6672,8 @@ class Game:
             self.actor_scale_percent = max(ACTOR_SCALE_MIN, min(ACTOR_SCALE_MAX, self.actor_scale_percent + delta))
             if config.MOBILE_LANDSCAPE_VIEW and not visual_only:
                 self._clamp_player_x(self.player)
+        elif effects_rect is not None and effects_rect.collidepoint(pos):
+            config.set_reduced_effects(not config.reduced_effects)
         elif self.desktop_controls and not self.web:
             for quality, rect in zip((2, 4), self._pause_quality_rects()):
                 if rect.collidepoint(pos):
@@ -6423,7 +6681,7 @@ class Game:
                     break
 
     def _draw_pause_overlay(self, *, shade=145, status=None, room_code=None, stats=None,
-                            stage_label=None, multiplayer=False, local_slot=None):
+                            stage_label=None, multiplayer=False, local_slot=None, peek=False):
         if self.online_view:
             multiplayer = True
             stats = self.pause_combat_stats
@@ -6436,7 +6694,7 @@ class Game:
         menu_dialogs.draw_pause(self, shade=shade, paid=self.state == GameState.PAID_REVIVE,
                                 scale_bounds=(ACTOR_SCALE_MIN, ACTOR_SCALE_MAX),
                                 status=status, room_code=room_code, stats=stats, local_slot=local_slot,
-                                stage_label=stage_label, multiplayer=multiplayer)
+                                stage_label=stage_label, multiplayer=multiplayer, peek=peek)
 
     def _game_over_choice_rects(self):
         return menu_dialogs.results_actions()
@@ -6530,7 +6788,8 @@ class Game:
             bitmap_ui.stamp(target, 'scrim', (0, 0, *size), (*color, alpha))
             return
         rendered = isinstance(target, RenderSurface)
-        transparent_layer = self.web and rendered
+        dst = target.surface if rendered else target
+        transparent_layer = bool(dst.get_masks()[3])
         if rendered:
             size = tuple(target.length(value) for value in size)
         key = size, color, transparent_layer

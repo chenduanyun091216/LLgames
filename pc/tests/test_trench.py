@@ -107,9 +107,9 @@ class TrenchTests(unittest.TestCase):
         for _ in range(12):
             game.spawn_enemy()
             shots = enemy_shots(game.enemies[-1], game.player, config.game_ticks())
-            self.assertEqual(len(shots), 4)
+            self.assertEqual(len(shots), 3)
             for first, second in zip(shots, shots[1:]):
-                self.assertAlmostEqual(second.angle - first.angle, 16)
+                self.assertAlmostEqual(second.angle - first.angle, 20)
         self.assertIsNone(game.trench_boss_background(config.VIEW_SIZE))
         game._update_trench_cannons(config.game_ticks() + 40000)
         self.assertFalse(game.enemy_projectiles)
@@ -129,9 +129,10 @@ class TrenchTests(unittest.TestCase):
         game.player_invincible_until = 0
         now = config.game_ticks()
         game._resolve_enemy_shot(right[0], game.player, now)
-        self.assertEqual(game.player.niu_freeze_until, now + 2000)
-        self.assertFalse(game.player.can_shoot(now + 1999))
-        self.assertTrue(game.player.can_shoot(now + 2000))
+        freeze_ms = config.TRENCH_CANNON['freeze']
+        self.assertEqual(game.player.niu_freeze_until, now + freeze_ms)
+        self.assertFalse(game.player.can_shoot(now + freeze_ms - 1))
+        self.assertTrue(game.player.can_shoot(now + freeze_ms))
 
     def test_cannons_fire_from_the_painted_muzzles(self):
         for size in ((390, 844), (844, 390), (960, 720)):

@@ -66,7 +66,7 @@ class NewCampaignTests(unittest.TestCase):
         self.assertIsNone(game.salvage['hold_since'])
         game.player.x, game.player.y = chest
         game.update()
-        config.campaign_time_ms += 1199
+        config.campaign_time_ms += 999
         game.update()
         self.assertEqual(game.player.gold, initial_gold)
         config.campaign_time_ms += 1
@@ -75,6 +75,76 @@ class NewCampaignTests(unittest.TestCase):
         game.player.x, game.player.y = game.salvage['rescue_pos']
         game.update()
         self.assertEqual(game.player.gold, initial_gold + 8)
+
+    def test_salvage_rescue_requires_one_second_and_heals_player_and_submarine(self):
+        from game_core.submarine import Submarine
+
+        game = self.game()
+        game.player_hp = 2
+        game.submarine = Submarine()
+        game.submarine.pilot = game.player
+        game.submarine.expires_at = config.campaign_time_ms + 60000
+        game.submarine.next_torpedo = game.submarine.next_sonar = game.submarine.expires_at
+        game.submarine.hits_left = 1
+        config.campaign_time_ms += 8000
+        game.update()
+        rescue = game.salvage['rescue_pos']
+        initial_gold = game.player.gold
+        game.player.x, game.player.y = rescue
+        game.update()
+        config.campaign_time_ms += 999
+        game.update()
+        self.assertEqual((game.salvage['result'], game.player_hp, game.submarine.hits_left), ('', 2, 1))
+        config.campaign_time_ms += 1
+        game.update()
+        self.assertEqual(game.salvage['result'], 'rescue')
+        self.assertEqual(game.player_hp, 4)
+        self.assertEqual(game.submarine.hits_left, 2)
+        self.assertEqual(game.player.gold, initial_gold)
+
+    def test_salvage_rescue_repairs_submarine_even_when_player_hp_is_full(self):
+        from game_core.submarine import Submarine
+
+        game = self.game()
+        game.submarine = Submarine()
+        game.submarine.pilot = game.player
+        game.submarine.expires_at = config.campaign_time_ms + 60000
+        game.submarine.next_torpedo = game.submarine.next_sonar = game.submarine.expires_at
+        game.submarine.hits_left = 2
+        config.campaign_time_ms += 8000
+        game.update()
+        initial_gold = game.player.gold
+        game.player.x, game.player.y = game.salvage['rescue_pos']
+        game.update()
+        config.campaign_time_ms += 1000
+        game.update()
+        self.assertEqual(game.salvage['result'], 'rescue')
+        self.assertEqual(game.submarine.hits_left, 3)
+        self.assertEqual(game.player.gold, initial_gold)
+
+    def test_salvage_rescue_extends_full_health_submarine_by_twenty_seconds(self):
+        from game_core.submarine import HULL_HITS, Submarine
+
+        game = self.game()
+        game.submarine = Submarine()
+        game.submarine.pilot = game.player
+        expires_at = config.campaign_time_ms + 60000
+        game.submarine.expires_at = expires_at
+        game.submarine.next_torpedo = game.submarine.next_sonar = expires_at
+        game.submarine.hits_left = HULL_HITS
+        config.campaign_time_ms += 8000
+        game.update()
+        initial_gold = game.player.gold
+        game.player.x, game.player.y = game.salvage['rescue_pos']
+        game.update()
+        config.campaign_time_ms += 1000
+        game.update()
+        self.assertEqual(game.salvage['result'], 'rescue')
+        self.assertEqual(game.salvage['sub_healed'], 0)
+        self.assertEqual(game.salvage['sub_extended'], 20)
+        self.assertEqual(game.submarine.hits_left, HULL_HITS)
+        self.assertEqual(game.submarine.expires_at, expires_at + 20000)
+        self.assertEqual(game.player.gold, initial_gold)
 
     def test_infinite_pearl_route_only_advances_in_order_and_can_expire(self):
         game = self.game()
@@ -309,22 +379,22 @@ class NewCampaignTests(unittest.TestCase):
                 whale.hit_by('rifle', whale.max_hp, hit_rect=rect)
                 self.assertEqual(whale.hp, whale.max_hp)
         game._kill_enemy(game.spawn_enemy())
-        config.campaign_time_ms = start + 26000
+        config.campaign_time_ms = start + 30000
         game._spawn_whale_minions(config.game_ticks())
         escaped, defeated, boosted = game.enemies
         game._resolve_leak(escaped, config.game_ticks())
         self.assertEqual(whale.hp, whale.max_hp)
         game._kill_enemy(defeated)
         game._kill_enemy(defeated)
-        self.assertEqual(whale.hp, whale.max_hp - defeated.max_hp * .75)
+        self.assertEqual(whale.hp, whale.max_hp - defeated.max_hp * .85)
         game.damage_bonus_percent = 20
         before = whale.hp
         game._kill_enemy(boosted)
-        self.assertAlmostEqual(before - whale.hp, boosted.max_hp * .75)
+        self.assertAlmostEqual(before - whale.hp, boosted.max_hp * .85)
 
     def test_whale_minion_damage_and_first_trial_by_difficulty(self):
-        cases = (('easy', 8, 8, 6), ('medium', 10, 7.5, 9),
-                 ('hard', 12, 6, 15), ('infinite', 9, 11.25, 11))
+        cases = (('easy', 8, 8, 5), ('medium', 10, 8.5, 7),
+                 ('hard', 12, 8.4, 9), ('infinite', 9, 11.25, 18))
         for difficulty, minion_hp, damage, required_kills in cases:
             with self.subTest(difficulty=difficulty):
                 game = self.game()
@@ -335,10 +405,11 @@ class NewCampaignTests(unittest.TestCase):
                     config.campaign_time_ms = game.level_title_until
                     game.update()
                 whale = game.boss
+                game.player_invincible_until = 10**9
                 threshold = whale.max_hp * .75
                 for kills in range(1, required_kills + 1):
                     if not game.enemies:
-                        config.campaign_time_ms += max(1800, config.WHALE_MINIONS['spawn_ms'][whale.bdef['campaign_tier']])
+                        config.campaign_time_ms += max(2000, config.WHALE_MINIONS['spawn_ms'][whale.bdef['campaign_tier']])
                         game.update()
                     enemy = game.enemies[0]
                     self.assertEqual(enemy.max_hp, minion_hp)
@@ -357,7 +428,7 @@ class NewCampaignTests(unittest.TestCase):
                 game._start_level(12)
                 game._trigger_boss()
                 whale = game.finale_whale
-                for phase, opening, interval in (('outside', 4800, 4800), ('inside', 2700, 3250)):
+                for phase, opening, interval in (('outside', 5200, 5600), ('inside', 3100, 4200)):
                     with self.subTest(phase=phase):
                         self.assertEqual(whale.phase, phase)
                         self.assertEqual(game.trench_cannon_at, whale.phase_at + opening)
@@ -412,12 +483,12 @@ class NewCampaignTests(unittest.TestCase):
                                 game.update()
 
     def test_whale_reinforcements_fill_and_replenish_each_difficulty(self):
-        for difficulty, interval, cap in (('easy', 2100, 6), ('medium', 1800, 8), ('hard', 1550, 11)):
+        for difficulty, interval, cap in (('easy', 2300, 5), ('medium', 2000, 7), ('hard', 1750, 9)):
             with self.subTest(difficulty=difficulty):
                 game = self.game(difficulty=difficulty)
                 game._start_level(12)
                 game._trigger_boss()
-                config.campaign_time_ms += 26000 - interval
+                config.campaign_time_ms += 30000 - interval
                 game.last_spawn_time = config.game_ticks()
                 for batch in range(1, math.ceil(cap / 3) + 2):
                     config.campaign_time_ms += interval
@@ -458,9 +529,9 @@ class NewCampaignTests(unittest.TestCase):
             swim.assert_called_once()
             target, boss = swim.call_args.args
             arena = game.boss_arena_rect(config.SCR.get_rect())
+            self.assertEqual(arena, config.SCR.get_rect())
             self.assertIs(boss, game.boss)
-            self.assertIs(target.surface, config.SCR)
-            self.assertEqual((target.offset, target.view_size), (arena.topleft, arena.size))
+            self.assertIs(target, config.SCR)
             self.assertEqual(swim.call_args.kwargs, {'blank_layer': False})
 
     def test_whale_gradually_adds_minions_from_the_top_after_the_intro(self):
@@ -469,8 +540,8 @@ class NewCampaignTests(unittest.TestCase):
         config.campaign_time_ms = game.level_title_until
         game.update()
         start = config.game_ticks()
-        steps = ((0, 0), (1799, 0), (1800, 1), (3599, 1), (3600, 2), (5400, 3),
-                 (7200, 4), (9000, 5), (10800, 6), (12599, 6), (12600, 8), (14400, 8))
+        steps = ((0, 0), (1999, 0), (2000, 1), (3999, 1), (4000, 2), (6000, 3),
+                 (8000, 4), (10000, 5), (12000, 6), (13999, 6), (14000, 7), (16000, 7))
         for elapsed, count in steps:
             with self.subTest(elapsed=elapsed):
                 previous = set(game.enemies)
@@ -488,7 +559,7 @@ class NewCampaignTests(unittest.TestCase):
         game._start_level(12)
         game._trigger_boss()
         game.level_enemy_defs = [e for e in game.level_enemy_defs if e['key'] == 'jellyfish']
-        config.campaign_time_ms += 1800
+        config.campaign_time_ms += 2000
         game.update()
         enemy = game.enemies[0]
         game.player.x, game.player.y = enemy.x, 316
@@ -514,7 +585,7 @@ class NewCampaignTests(unittest.TestCase):
         self.assertGreater(fastest_step, 1.2)
         self.assertLess(fastest_step, 1.52)
         self.assertIsNotNone(warned_y)
-        self.assertLess(config.game_ticks() - start, 2300)
+        self.assertLess(config.game_ticks() - start, 2600)
 
     def test_whale_trial_spawns_and_replenishes_regular_minions(self):
         game = self.game()
@@ -522,7 +593,7 @@ class NewCampaignTests(unittest.TestCase):
         config.campaign_time_ms = game.level_title_until
         game.update()
         whale = game.finale_whale
-        config.campaign_time_ms += 11000
+        config.campaign_time_ms += 14000
         game.update()
         self.assertEqual(len(game.enemies), 2)
         whale.hp = whale.max_hp * .75 + 1
@@ -538,7 +609,7 @@ class NewCampaignTests(unittest.TestCase):
         echo = game.boss
         self.assertEqual((whale.phase, echo.bdef['key']), ('inside', 'boss_crab'))
 
-        for age, count in ((2499, 0), (2500, 1), (5000, 2), (7500, 3), (11000, 3)):
+        for age, count in ((3399, 0), (3400, 1), (6800, 2), (10200, 2)):
             config.campaign_time_ms = echo.fight_start_time + age
             game.update()
             self.assertEqual(len(game.enemies), count)
@@ -546,9 +617,9 @@ class NewCampaignTests(unittest.TestCase):
         before = whale.hp, echo.hp
         game._kill_enemy(game.enemies[0])
         self.assertEqual((whale.hp, echo.hp), before)
-        config.campaign_time_ms += 2500
+        config.campaign_time_ms += 3400
         game.update()
-        self.assertEqual(len(game.enemies), 3)
+        self.assertEqual(len(game.enemies), 2)
         self.assertTrue(game.boss_projectiles)
 
     def test_rifle_defeats_a_summon_and_triggers_a_nonlethal_swallow(self):
@@ -623,7 +694,7 @@ class NewCampaignTests(unittest.TestCase):
         self.assertEqual(left.temple_worms_left + right.temple_worms_left, 7)
 
     def test_late_wave_fans_follow_difficulty_and_endless_round(self):
-        for level, key, expected in ((10, 'ancient_ray', (1, 2, 3)), (11, 'trench_hermit', (3, 4, 5))):
+        for level, key, expected in ((10, 'ancient_ray', (1, 2, 3)), (11, 'trench_hermit', (2, 3, 4))):
             for tier, difficulty in enumerate(('easy', 'medium', 'hard')):
                 game = self.game(difficulty=difficulty)
                 game._start_level(level)
@@ -686,7 +757,7 @@ class NewCampaignTests(unittest.TestCase):
                 game._begin_infinite_run(12)
                 self.assertIsInstance(game.boss, LeviathanBoss)
                 whale_hp = game.boss.max_hp
-                self.assertEqual(whale_hp, 490)
+                self.assertEqual(whale_hp, 780)
                 final_interval = game.boss.attack_interval
                 self.assertEqual(game.spawn_enemy().max_hp, 9)
                 self.assertTrue(game.try_switch_weapon('rifle'))
@@ -703,12 +774,16 @@ class NewCampaignTests(unittest.TestCase):
                 game.boss.on_minion_defeated(config.game_ticks(), 3)
                 self.assertTrue(game._settle_boss_if_killed())
                 self.assertEqual((game.chapter, game.infinite_background_level, game.state),
+                                 (12, 12, GameState.LEVEL_TRANSITION))
+                clock.return_value = game.level_transition_end
+                game.update()
+                self.assertEqual((game.chapter, game.infinite_background_level, game.state),
                                  (13, 1, GameState.PLAYING))
                 self.assertEqual((game.player.current_weapon, game.player.character), ('rifle', 'fire'))
                 self.assertEqual(game.player.weapon_upgrades['rifle'], 2)
                 self.assertLess(game.spawn_interval, wave_interval)
                 self.assertGreater(game._enemy_speed_multiplier(), enemy_speed)
-                self.assertEqual(game._infinite_density(), 8)
+                self.assertEqual(game._infinite_density(), 12)
                 with patch('game_core.game.random.random', return_value=.99):
                     clock.return_value += 1500
                     game.update()
@@ -750,11 +825,15 @@ class NewCampaignTests(unittest.TestCase):
                 self.assertIsInstance(whale, LeviathanBoss)
                 chapter_hp = config.round_boss_hp(game._infinite_boss_hp())
                 self.assertEqual(whale.max_hp, chapter_hp)
-                self.assertAlmostEqual(sum(whale.trial_hp), chapter_hp * .75 * 1.40)
+                self.assertAlmostEqual(sum(whale.trial_hp), chapter_hp * .65 * LeviathanBoss.TRIAL_HP_MULTIPLIER)
                 whale.gate = len(whale.THRESHOLDS)
                 whale.hp = 1
                 whale.on_minion_defeated(config.game_ticks(), 3)
                 self.assertTrue(game._settle_boss_if_killed())
+                self.assertEqual((game.chapter, game.infinite_background_level, game.state),
+                                 (24, 12, GameState.LEVEL_TRANSITION))
+                clock.return_value = game.level_transition_end
+                game.update()
                 self.assertEqual((game.chapter, game.infinite_background_level), (25, 1))
                 game.background_scroll_ticks = BACKGROUND_SCROLL_TICKS - 1
                 game.update()
@@ -1034,7 +1113,7 @@ class NewCampaignTests(unittest.TestCase):
             config.campaign_time_ms = game.level_title_until
             game.update()
         whale = game.boss
-        trial_base_hp = whale.max_hp / 4 if chapter else whale.max_hp
+        trial_base_hp = whale.max_hp / 4 if chapter else whale.max_hp * whale.CAMPAIGN_TRIAL_BASE_SCALE
         hp, lives, gold = game.player_hp, game.lives, game.player.gold
         candidates = []
         for gate, level in enumerate((1, 6, 10, 11)):
@@ -1057,7 +1136,8 @@ class NewCampaignTests(unittest.TestCase):
                     game.update()
                 echo = game.boss
                 self.assertEqual(echo.bdef['campaign_level'], level)
-                expected_hp = config.round_boss_hp(trial_base_hp * (.60, .70, .80, .90)[gate] * 1.40)
+                expected_hp = config.round_boss_hp(
+                    trial_base_hp * (.50, .60, .70, .80)[gate] * whale.TRIAL_HP_MULTIPLIER)
                 self.assertEqual(echo.max_hp, expected_hp)
                 self.assertIs(type(echo.max_hp), int)
                 self.assertEqual(echo.hp, echo.max_hp)
@@ -1109,6 +1189,9 @@ class NewCampaignTests(unittest.TestCase):
         whale.on_minion_defeated(config.game_ticks(), 5)
         game.update()
         if chapter:
+            self.assertEqual((game.state, game.chapter, game.score), (GameState.LEVEL_TRANSITION, chapter, 100))
+            config.campaign_time_ms = game.level_transition_end
+            game.update()
             self.assertEqual((game.state, game.chapter, game.score), (GameState.PLAYING, chapter + 1, 100))
         else:
             self.assertEqual((game.state, game.campaign_bosses_defeated), (GameState.VICTORY, 1))
@@ -1159,8 +1242,8 @@ class NewCampaignTests(unittest.TestCase):
         self.assertEqual(player.skill_cooldowns['dart_shield'], expires + cooldown)
 
     def test_whale_swallow_damage_and_escape_refund(self):
-        for difficulty, chapter, damage in (('easy', 0, 0), ('medium', 0, 1),
-                                            ('hard', 0, 2), ('hard', 12, 2)):
+        for difficulty, chapter, damage in (('easy', 0, 0), ('medium', 0, 0),
+                                            ('hard', 0, 1), ('hard', 12, 1)):
             for lethal in ((False, True) if damage else (False,)):
                 with self.subTest(difficulty=difficulty, chapter=chapter, lethal=lethal):
                     game = self.game(difficulty=difficulty)

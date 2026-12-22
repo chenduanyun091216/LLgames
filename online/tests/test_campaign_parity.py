@@ -277,7 +277,7 @@ class CampaignParityTests(unittest.TestCase):
                     self.assertTrue(enemy.is_killed('pistol'))
 
     def test_endless_boss_health_rounds_after_party_scaling(self):
-        for chapter, players, expected in ((12, 2, 640), (13, 1, 550), (34, 1, 1100)):
+        for chapter, players, expected in ((12, 2, 1010), (13, 1, 900), (34, 1, 1930)):
             with self.subTest(chapter=chapter, players=players):
                 game = OnlineGame('medium', mode='infinite', player_slots=tuple(range(1, players + 1)))
                 game._begin_infinite_run(chapter)

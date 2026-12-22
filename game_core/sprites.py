@@ -41,7 +41,7 @@ def _resize_sprite(image, size, *, prefilter=False):
     return pygame.transform.smoothscale(image, size)
 
 
-@lru_cache(maxsize=384)
+@lru_cache(maxsize=768)
 def _render_lit_sprite(image, size, color, strength, prefilter, angle):
     sprite = _resize_sprite(image, size, prefilter=prefilter)
     if angle:
@@ -70,13 +70,18 @@ def blit_lit_sprite(target, image, position, color, strength=140, source=None, *
         if not angle and not target.surface.get_clip().colliderect(x - 3, y - 3, size[0] + 6, size[1] + 6):
             return
         master = (tuple(target.length(value) for value in breathing_size)
-                  if breathing_size is not None and not target.desktop_ui else size)
+                  if breathing_size is not None else size)
         art, dx, dy = _render_lit_sprite(source or image, master, color, strength, prefilter, angle)
         if master != size and art.get_width() and art.get_height():
-            # Breathing rescales the same outlined pose. Building three masks
-            # for every intermediate size stalls the WebAssembly renderer.
+            # Breathing rescales the same outlined pose rather than rebuilding masks every frame.
             sx, sy = size[0] / master[0], size[1] / master[1]
-            art = scale_surface_cached(art, (round(art.get_width() * sx), round(art.get_height() * sy)))
+            rescaled_w = max(1, round(art.get_width() * sx))
+            rescaled_h = max(1, round(art.get_height() * sy))
+            if target.desktop_ui and min(rescaled_w, rescaled_h) >= 96:
+                q = 4 if prefilter else 2
+                rescaled_w = max(q, (rescaled_w + q // 2) // q * q)
+                rescaled_h = max(q, (rescaled_h + q // 2) // q * q)
+            art = scale_surface_cached(art, (rescaled_w, rescaled_h))
             dx, dy = round(dx * sx), round(dy * sy)
         target.blit_pixels(art, (x + size[0] // 2 + dx, y + size[1] // 2 + dy))
         return

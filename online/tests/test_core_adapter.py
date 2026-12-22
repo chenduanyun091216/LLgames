@@ -122,13 +122,14 @@ class CoOpRulesTests(unittest.TestCase):
                     self.assertEqual([p['weapon_upgrades']['pistol'] for p in world['players']], [inherited] * 4)
                     self.assertIsNone(game._weapon_upgrade_cost('pistol'))
                     previous = shooter.last_shot_time
-                    gap = 334 if inherited else 400
+                    base_gap = math.ceil(config.WEAPON_DEFS['pistol'].fire_rate / .70)
+                    gap = math.ceil(base_gap / (1 + config.PISTOL_SPEED_BONUS)) if inherited else base_gap
                     self.assertFalse(shooter.can_shoot(previous + gap - 1))
                     self.assertTrue(shooter.can_shoot(previous + gap))
 
                     game.bullets.clear()
                     game.set_input(4, 0, 0, True)
-                    for _ in range(25):
+                    for _ in range(35):
                         game.step()
                         if game.bullets:
                             break
@@ -429,24 +430,26 @@ class CoOpRulesTests(unittest.TestCase):
                 self.assertEqual((p1.temp_hp_until, p2.temp_hp_until),
                                  (0, 15000 if mode == 'infinite' else 8000))
                 self.assertEqual([p for p, _ in game.water_heal_effects], [p1, p2])
+                base_gap = math.ceil(config.WEAPON_DEFS['pistol'].fire_rate / .70)
                 for p in (p1, p2):
                     self.assertEqual(p.invincible_until, 2000 if mode == 'infinite' else 800)
                     p.last_shot_time = 0
-                    self.assertFalse(p.can_shoot(399))
-                    self.assertTrue(p.can_shoot(400))
+                    self.assertFalse(p.can_shoot(base_gap - 1))
+                    self.assertTrue(p.can_shoot(base_gap))
                 heal_ready = 9000 if mode == 'infinite' else 12000
                 self.assertFalse(game._skill_ready(caster, 'water_heal', heal_ready - 1))
                 self.assertTrue(game._skill_ready(caster, 'water_heal', heal_ready))
                 self.assertIsNone(game.action(caster_slot, 'skill1'))
                 self.assertEqual(len(game.water_heal_effects), 2)
                 self.assertIsNone(game.action(caster_slot, 'skill2'))
+                boosted_gap = math.ceil(base_gap / (1 + (0.50 if mode == 'infinite' else 0.20)))
                 for p in (p1, p2):
                     self.assertEqual(p.water_boost_until, 10000 if mode == 'infinite' else 6000)
                     self.assertGreater(game._player_speed(p, 500), game._player_speed(p, 10000))
                     p.last_shot_time = 0
-                    self.assertTrue(p.can_shoot(350))
+                    self.assertTrue(p.can_shoot(boosted_gap))
                     p.last_shot_time = 10000
-                    self.assertFalse(p.can_shoot(10350))
+                    self.assertFalse(p.can_shoot(10000 + boosted_gap))
                 game._expire_water_temp_hp(p2.temp_hp_until)
                 self.assertEqual(p2.hp, p2.max_hp)
 
@@ -506,7 +509,7 @@ class CoOpRulesTests(unittest.TestCase):
                 snapshot = self.g.snapshot()
                 self.assertEqual(snapshot['transition_reward'], config.CAMPAIGN_REWARDS[level - 1])
                 self.assertEqual(snapshot['next_level_title'], config.LEVEL_CONFIGS[level]['title'])
-                for _ in range(120):
+                for _ in range(150):
                     self.g.step()
             else:
                 for _ in range(25):

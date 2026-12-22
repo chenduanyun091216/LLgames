@@ -155,7 +155,7 @@ def _turned_points(center, angle, points, scale=1.0):
              round(y + front * length * dy - side * width * dx)) for side, front in points]
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=256)
 def _oriented_image(image, size, angle):
     fitted = scale_surface_cached(image, size)
     return pygame.transform.rotate(fitted, angle) if angle else fitted
@@ -190,11 +190,17 @@ def _blit_ocean_image(surface, stem, center, size, angle=0, opacity=255):
         center = surface.point(center)
         size = tuple(surface.length(length) for length in size)
     fitted = _oriented_image(image, size, round(angle) % 360)
-    if opacity < 255:
-        fitted = fitted.copy()
-        fitted.set_alpha(opacity)
     blit = surface.blit_pixels if rendered else surface.blit
-    blit(fitted, fitted.get_rect(center=center).topleft)
+    pos = fitted.get_rect(center=center).topleft
+    if opacity < 255:
+        prev_alpha = fitted.get_alpha()
+        fitted.set_alpha(opacity)
+        try:
+            blit(fitted, pos)
+        finally:
+            fitted.set_alpha(prev_alpha)
+    else:
+        blit(fitted, pos)
     return True
 
 

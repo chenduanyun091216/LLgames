@@ -10,7 +10,7 @@ import pygame
 
 from game_core import config, menu_dialogs
 from game_core.entities import BossProjectile, Bullet, Enemy, Lightning, SkillProjectile
-from game_core.game import Game, GameState
+from game_core.game import BOSS_CLEAR_DELAY_MS, Game, GameState
 from game_core.menu_style import DANGER
 from game_core.render import RenderSurface
 from run import main
@@ -124,6 +124,7 @@ class DesktopGameTests(unittest.TestCase):
         game = Game(desktop_controls=True)
         with patch.object(config, 'game_ticks', return_value=1000) as clock:
             game._start_game('hard')
+            game.level_title_until = 0
             normal_speed = game._player_speed(game.player, 1000)
             health = game._hud_controls()[1]
             game.handle_events([pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=health.center, button=1)])
@@ -145,6 +146,7 @@ class DesktopGameTests(unittest.TestCase):
         game = Game(desktop_controls=True)
         with patch.object(config, 'game_ticks', return_value=1000) as clock:
             game._start_infinite_game()
+            game.level_title_until = 0
             health = game._hud_controls()[1]
             game.handle_events([pygame.event.Event(pygame.MOUSEBUTTONDOWN, pos=health.center, button=1)])
             self.assertEqual(game.player.rage_until, 21000)
@@ -164,6 +166,7 @@ class DesktopGameTests(unittest.TestCase):
         config.update_mobile_view((960, 540))
         game = Game(desktop_controls=True)
         game._start_game('medium')
+        game.level_title_until = 0
         game.player.gold = 599
         game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_b, mod=0)])
         self.assertEqual(game.state, GameState.SHOP)
@@ -202,7 +205,7 @@ class DesktopGameTests(unittest.TestCase):
             enemy.y = 100
             fireball = SkillProjectile(480, 100, 0, 0, 'fireball', owner=game.player)
             fireball.cast_damage = {enemy: 4}
-            self.assertAlmostEqual(game._skill_projectile_damage(fireball, enemy, now), .6)
+            self.assertAlmostEqual(game._skill_projectile_damage(fireball, enemy, now), 1.2)
 
             enemy.burning = enemy.burn_damage = True
             enemy.burn_owner = game.player
@@ -525,11 +528,21 @@ class DesktopGameTests(unittest.TestCase):
         self.assertEqual(game.state, GameState.BOSS_FIGHT)
         self.assertEqual(game.scrolling_background(size).get_offset()[1], 0)
         game._kill_boss()
+        self.assertEqual(game.state, GameState.LEVEL_TRANSITION)
+        self.assertEqual(game.infinite_background_level, 5)
+        self.assertEqual(game.level_fade_alpha(), 0)
+        with patch.object(config, 'game_ticks', return_value=game.level_transition_end):
+            game.update()
         self.assertEqual(game.infinite_background_level, 6)
         self.assertEqual(game.state, GameState.BOSS_FIGHT)
         self.assertEqual(game.boss.bdef['campaign_level'], 6)
+        self.assertGreater(game.level_fade_in_until, config.game_ticks())
         self.assertGreater(game.scrolling_background(size).get_offset()[1], 0)
         game._kill_boss()
+        self.assertEqual(game.state, GameState.LEVEL_TRANSITION)
+        self.assertEqual(game.infinite_background_level, 6)
+        with patch.object(config, 'game_ticks', return_value=game.level_transition_end):
+            game.update()
         self.assertEqual(game.infinite_background_level, 7)
         self.assertEqual(game.background_scroll_ticks, 0)
         self.assertGreater(game.scrolling_background(size).get_offset()[1], 0)
@@ -568,7 +581,7 @@ class DesktopGameTests(unittest.TestCase):
                 boss_on_start = level in (6, 12)
                 if boss_on_start:
                     self.assertTrue(game.campaign_boss_intro_active())
-                    with patch.object(config, 'game_ticks', return_value=game.level_title_until):
+                    with patch.object(game, '_level_title_ticks', return_value=game.level_title_until):
                         game.update()
                 self.assertEqual(game.state, GameState.BOSS_FIGHT if boss_on_start else GameState.PLAYING)
                 self.assertIsNotNone(frame)
@@ -729,6 +742,11 @@ class DesktopGameTests(unittest.TestCase):
         with patch.object(config, 'game_ticks', return_value=1000):
             game._level_complete()
         deadline = game.level_transition_end
+        with patch.object(config, 'game_ticks', return_value=1000 + BOSS_CLEAR_DELAY_MS - 1):
+            self.assertEqual(game.level_fade_alpha(), 0)
+            game.update()
+            self.assertEqual(game.state, GameState.LEVEL_TRANSITION)
+            self.assertEqual(game.current_level, 8)
         with patch.object(config, 'game_ticks', return_value=deadline - 1), \
                 patch.object(game, '_draw_scrim') as scrim, \
                 patch.object(game, '_draw_text_fit') as draw_text:
@@ -739,9 +757,23 @@ class DesktopGameTests(unittest.TestCase):
             game.update()
             self.assertEqual(game.current_level, 9)
             self.assertGreater(game.level_title_until, deadline)
+        title_end = game.level_title_until
+        fade_ms = game.level_fade_in_until - (title_end - 3000)
+        with patch.object(game, '_level_title_ticks', return_value=title_end - fade_ms):
+            self.assertEqual(game.level_fade_alpha(), 0)
+        with patch.object(game, '_level_title_ticks', return_value=title_end - fade_ms // 2):
+            self.assertGreater(game.level_fade_alpha(), 0)
+            self.assertLess(game.level_fade_alpha(), 255)
+        with patch.object(game, '_level_title_ticks', return_value=title_end):
+            self.assertEqual(game.level_fade_alpha(), 255)
             with patch.object(game, '_draw_scrim') as scrim:
                 game.draw()
                 scrim.assert_called_with(255, (0, 0, 0))
+        with patch.object(game, '_level_title_ticks', return_value=title_end + fade_ms // 2):
+            self.assertGreater(game.level_fade_alpha(), 0)
+            self.assertLess(game.level_fade_alpha(), 255)
+        with patch.object(game, '_level_title_ticks', return_value=title_end + fade_ms):
+            self.assertEqual(game.level_fade_alpha(), 0)
 
     def test_enemy_entry_halves_direct_and_burn_damage(self):
         pygame.init()
@@ -853,6 +885,7 @@ class DesktopGameTests(unittest.TestCase):
 
         press(pygame.K_5)
         self.assertTrue(game.infinite_mode)
+        game.level_title_until = 0
         press(pygame.K_F2)
         self.assertEqual(game.player.current_weapon, 'rifle')
         press(pygame.K_1)
@@ -900,6 +933,7 @@ class DesktopGameTests(unittest.TestCase):
         game._player_defeated('test')
         game._continue_infinite()
         game.state = GameState.PLAYING
+        game.level_title_until = 0
         game.score = 150
 
         with patch.object(game, '_draw_text_fit', wraps=game._draw_text_fit) as draw_text:
@@ -929,6 +963,7 @@ class DesktopGameTests(unittest.TestCase):
         config.update_mobile_view(window.get_size())
         game = Game(desktop_controls=True)
         game._start_game('medium')
+        game.level_title_until = 0
 
         for infinite_mode in (False, True):
             with patch.object(game, 'infinite_mode', infinite_mode):
@@ -961,8 +996,10 @@ class DesktopGameTests(unittest.TestCase):
         left, health, right = game._hud_controls()
         click(right.center)
         self.assertEqual(game.current_level, 2)
+        game.level_title_until = 0
         click(left.center)
         self.assertEqual(game.current_level, 1)
+        game.level_title_until = 0
         click(health.center)
         self.assertEqual(game.player.rage_until, 0)
         game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_p, mod=pygame.KMOD_CTRL)])
@@ -999,6 +1036,7 @@ class DesktopGameTests(unittest.TestCase):
         config.update_mobile_view((960, 540))
         game = Game(desktop_controls=True)
         game._start_game('medium')
+        game.level_title_until = 0
 
         def labels_at(now):
             with patch.object(config, 'game_ticks', return_value=now), \
@@ -1025,11 +1063,13 @@ class DesktopGameTests(unittest.TestCase):
         config.update_mobile_view((960, 540))
         game = Game(desktop_controls=True)
         game._start_game('medium')
+        game.level_title_until = 0
         game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_t, mod=0)])
         for boss_fight in (False, True):
             with self.subTest(boss_fight=boss_fight):
                 if boss_fight:
                     game._start_level(6)
+                    game.level_title_until = 0
                     game._trigger_boss()
                     self.assertEqual(game.state, GameState.BOSS_FIGHT)
                 now = config.game_ticks() + 1000
@@ -1076,6 +1116,7 @@ class DesktopGameTests(unittest.TestCase):
                         game._begin_infinite_run()
                     else:
                         game._start_game('medium')
+                    game.level_title_until = 0
                     game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=key, mod=0)
                                         for key in (laser, dart)])
                     self.assertFalse(game.radiation_lasers or game.dart_shields)
@@ -1096,8 +1137,10 @@ class DesktopGameTests(unittest.TestCase):
             with self.subTest(boss_fight=boss_fight):
                 game = Game(desktop_controls=True)
                 game._start_game('medium')
+                game.level_title_until = 0
                 if boss_fight:
                     game._start_level(6)
+                    game.level_title_until = 0
                     game._trigger_boss()
                 game.player.character = 'radiation'
                 game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_l, mod=0)])
@@ -1170,3 +1213,121 @@ class DesktopGameTests(unittest.TestCase):
         self.assertEqual(selections, [1, 2, 5, 5])
         self.assertEqual(played, [(5, '中等', 1, True)] * 4)
         self.assertEqual(exit_frames, [False, True, True, True])
+
+    def test_radiation_lightning_strikes_three_nearest_five_times_in_both_modes(self):
+        from game_core.entities import Enemy
+        from online.adapters.snapshot import SCHEMA
+
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        pygame.display.set_mode((960, 720))
+        self.addCleanup(setattr, config, 'campaign_time_ms', config.campaign_time_ms)
+        self.assertIn('enhanced', SCHEMA['Lightning'])
+        self.assertIn('owner', SCHEMA['Lightning'])
+        self.assertAlmostEqual(config.SKILL_DAMAGE['lightning'], 2.0)
+
+        for infinite in (False, True):
+            with self.subTest(infinite=infinite):
+                config.campaign_time_ms = 10000
+                game = Game(desktop_controls=True)
+                if infinite:
+                    game._begin_infinite_run()
+                else:
+                    game._start_game('medium')
+                game.player.character = 'radiation'
+                game.player.owned_characters.append('radiation')
+                game.player.x, game.player.y = 480, 620
+
+                # 7 enemies ranging from near to far (> 280px away)
+                positions = [(480, 500), (420, 460), (560, 440), (480, 320), (350, 220), (160, 120), (880, 60)]
+                enemies = []
+                for x, y in positions:
+                    enemy = Enemy(config.ENEMY_DEFS[0])
+                    enemy.x, enemy.y, enemy.max_hp = x, y, 50
+                    enemies.append(enemy)
+                game.enemies.extend(enemies)
+
+                k_skill = config.CHARACTER_DEFS['radiation'].skills[0]
+                game._activate_skill(k_skill, game.player)
+                self.assertEqual(len(game.lightnings), 1)
+                first = game.lightnings[0]
+                self.assertTrue(first.enhanced)
+                self.assertIs(first.owner, game.player)
+                self.assertEqual((first.start_x, first.start_y), (game.player.x, game.player.y))
+                self.assertAlmostEqual(first.damage, 2.0)
+                self.assertEqual(first.targets, enemies[:3])
+                self.assertEqual(len(game.radiation_lightning_bursts), 1)
+                self.assertEqual(game.radiation_lightning_bursts[0]['remaining'], 4)
+
+                plain = pygame.Surface((960, 720))
+                hi = RenderSurface(pygame.Surface((960, 720), pygame.SRCALPHA), (960, 720), (960, 720), (0, 0),
+                                   desktop_ui=True)
+                for age in (0, 30, 55, 250, 480, 619):
+                    config.campaign_time_ms = 10000 + age
+                    first.draw(plain)
+                    first.draw(hi)
+
+                # Moving during an active bolt drags the caster ring with the player
+                game.player.x, game.player.y = 700, 580
+                config.campaign_time_ms = 10100
+                with patch('game_core.entities.skill_sprite') as sprite_mock:
+                    first.draw(hi)
+                ring_call = next(c for c in sprite_mock.call_args_list if c.args[1] == 'emp-burst-ring')
+                self.assertEqual(ring_call.args[2], (700, 580))
+
+                game.player.x, game.player.y = 480, 620
+                for step, strike_time in enumerate((10800, 11600, 12400, 13200), start=2):
+                    config.campaign_time_ms = strike_time - 1
+                    game._update_radiation_lightnings(strike_time - 1)
+                    self.assertEqual(len(game.lightnings), step - 1)
+
+                    if step == 2:
+                        game.player.x, game.player.y = 600, 620
+                    config.campaign_time_ms = strike_time
+                    game._update_radiation_lightnings(strike_time)
+                    self.assertEqual(len(game.lightnings), step)
+                    bolt = game.lightnings[-1]
+                    self.assertTrue(bolt.enhanced)
+                    self.assertEqual(len(bolt.targets), 3)
+                    if step == 2:
+                        self.assertEqual((bolt.start_x, bolt.start_y), (600, 620))
+
+                self.assertFalse(game.radiation_lightning_bursts)
+
+                config.campaign_time_ms = 16000
+                game._update_radiation_lightnings(16000)
+                self.assertEqual(len(game.lightnings), 5)
+
+    def test_gun_bullets_slower_by_ten_percent_without_changing_fire_rate(self):
+        import math
+
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        pygame.display.set_mode((960, 720))
+        self.addCleanup(setattr, config, 'campaign_time_ms', config.campaign_time_ms)
+        config.campaign_time_ms = 10000
+
+        # Base Bullet constructor remains unchanged for run_gun
+        base = Bullet(0, 0, config.WEAPON_DEFS['pistol'], 'pistol')
+        self.assertAlmostEqual(base.speed, config.WEAPON_DEFS['pistol'].speed * 0.8)
+
+        for infinite in (False, True):
+            with self.subTest(infinite=infinite):
+                game = Game(desktop_controls=True)
+                if infinite:
+                    game._begin_infinite_run()
+                else:
+                    game._start_game('medium')
+                game.player.gold = 999
+                for key, wdef in config.WEAPON_DEFS.items():
+                    game.player.current_weapon = key
+                    game.bullets.clear()
+                    self.assertTrue(game._shoot(10000, game.player))
+                    self.assertTrue(game.bullets)
+                    expected_speed = wdef.speed * 0.8 * 0.9
+                    for bullet in game.bullets:
+                        self.assertAlmostEqual(bullet.speed, expected_speed)
+                    expected_gap = math.ceil(wdef.fire_rate / 0.70)
+                    game.player.last_shot_time = 10000
+                    self.assertFalse(game.player.can_shoot(10000 + expected_gap - 1))
+                    self.assertTrue(game.player.can_shoot(10000 + expected_gap))

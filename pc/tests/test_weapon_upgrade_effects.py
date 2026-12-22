@@ -49,7 +49,7 @@ class WeaponUpgradeEffectsTests(unittest.TestCase):
                     normal = game.bullets[0]
                     base = config.CAMPAIGN_BULLET_DAMAGE['rifle']
                     self.assertAlmostEqual(normal.damage, base * (1 + .1 * level))
-                    gap = math.ceil(math.ceil(200 / .70) / (1 + .10 * level))
+                    gap = math.ceil(math.ceil(config.WEAPON_DEFS['rifle'].fire_rate / .70) / (1 + .10 * level))
                     self.assertFalse(game.player.can_shoot(10000 + gap - 1))
                     self.assertTrue(game.player.can_shoot(10000 + gap))
                     self.fire(game, chance - .001).assert_called_once_with()
@@ -208,16 +208,18 @@ class WeaponUpgradeEffectsTests(unittest.TestCase):
             with patch('game_core.game.random.random', return_value=0):
                 game._shoot(now)
             self.assertEqual(game.player.sniper_haste_until, now + 3000)
-        fast_gap = math.ceil(560 / 1.2)
+        fast_gap = math.ceil(math.ceil(config.WEAPON_DEFS['sniper'].fire_rate / .70) / 1.2)
         self.assertFalse(game.player.can_shoot(11000 + fast_gap - 1))
         self.assertTrue(game.player.can_shoot(11000 + fast_gap))
         self.assertTrue(game.try_switch_weapon('pistol'))
+        pistol_gap = math.ceil(config.WEAPON_DEFS['pistol'].fire_rate / .70)
+        pistol_fast = math.ceil(pistol_gap / 1.2)
         game.player.last_shot_time = 12000
-        self.assertFalse(game.player.can_shoot(12333))
-        self.assertTrue(game.player.can_shoot(12334))
+        self.assertFalse(game.player.can_shoot(12000 + pistol_fast - 1))
+        self.assertTrue(game.player.can_shoot(12000 + pistol_fast))
         game.player.last_shot_time = 13999
-        self.assertFalse(game.player.can_shoot(14398))
-        self.assertTrue(game.player.can_shoot(14399))
+        self.assertFalse(game.player.can_shoot(13999 + pistol_gap - 1))
+        self.assertTrue(game.player.can_shoot(13999 + pistol_gap))
         game._start_game('medium')
         self.assertEqual(game.player.sniper_haste_until, 0)
         game.player.sniper_haste_until = 20000

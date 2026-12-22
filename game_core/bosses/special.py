@@ -8,7 +8,7 @@ from ..render import Draw, RenderSurface, blit_effect, effect_layer
 from .. import animation, config
 from ..asset_loader import image_asset, scale_surface_cached
 from ..entities import Boss, BossProjectile, Enemy
-from ..skill_art import draw_sprite, skill_image, skill_sprite
+from ..skill_art import _rotate_cached, draw_sprite, skill_image, skill_sprite
 from ..sounds import play_sound
 from ..sprites import _circle, _rect, blit_lit_sprite
 from ..visuals import blit_label, draw_electric_arc
@@ -178,7 +178,8 @@ class CrescentWave(BossProjectile):
             super().draw(surf)
             return
         image = _small_zongzi_art(sprite, self.r, scale)
-        image = pygame.transform.rotate(image, (config.game_ticks() - self.spawn_time) * .6 % 360)
+        rot_angle = round(((config.game_ticks() - self.spawn_time) * .6 % 360) / 10) * 10 % 360
+        image = _rotate_cached(image, rot_angle) if rot_angle else image
         center = surf.point((self.x, self.y)) if isinstance(surf, RenderSurface) else (round(self.x), round(self.y))
         position = image.get_rect(center=center).topleft
         if isinstance(surf, RenderSurface):
@@ -1057,7 +1058,8 @@ class ZongBoss(Boss):
         blit = partial(surf.blit, static=True) if isinstance(surf, RenderSurface) else surf.blit
         sheet = skill_image('extreme-snow')
         flakes = _blizzard_flakes(sheet) if sheet is not None else ()
-        for i in range(120):
+        flake_count = 36 if config.reduced_effects else 120
+        for i in range(flake_count):
             x = (i * 137 + int(now * 0.023 * (1 + i % 3))) % width
             y = (i * 83 + int(now * 0.055 * (1 + i % 4))) % height
             if flakes and i % 4 != 3:

@@ -277,3 +277,124 @@ class WebRenderPerformanceTests(unittest.TestCase):
             expected.blit(pygame.transform.smoothscale(image, (40, 40)), render.point(position))
             render.blit(image, position)
             self.assertEqual(pygame.image.tobytes(surface, 'RGBA'), pygame.image.tobytes(expected, 'RGBA'))
+
+    def test_desktop_breathing_reuses_one_outline_across_sizes(self):
+        from game_core import sprites
+        pixels = pygame.Surface((240, 240), pygame.SRCALPHA)
+        target = RenderSurface(pixels, (120, 120), pixels.get_size(), (0, 0), desktop_ui=True)
+        pose = pygame.Surface((80, 80), pygame.SRCALPHA)
+        pygame.draw.circle(pose, 'white', (40, 40), 30)
+        with patch.object(sprites, '_make_lit_sprite', wraps=sprites._make_lit_sprite) as outline:
+            for edge in (64, 68, 72, 76, 80):
+                pixels.fill((0, 0, 0, 0))
+                blit_lit_sprite(target, pose, (60 - edge // 2, 60 - edge // 2), (20, 150, 230),
+                                logical_size=(edge, edge), breathing_size=(80, 80))
+                self.assertTrue(pixels.get_bounding_rect())
+            outline.assert_called_once()
+
+    def test_diagonal_repeatable_skill_strip_caches_rotated_tiles_across_lengths(self):
+        from game_core import skill_art
+        if pygame.display.get_surface() is None:
+            pygame.display.set_mode((1, 1))
+        pixels = pygame.Surface((800, 600), pygame.SRCALPHA)
+        target = RenderSurface(pixels, (400, 300), pixels.get_size(), (0, 0))
+        skill_art._ROTATED_CACHE.clear()
+        skill_art._rotated_cache_bytes = 0
+        with patch('pygame.transform.rotate', wraps=pygame.transform.rotate) as rotate:
+            for dist in (220, 260, 310, 360):
+                end = (40 + dist * 0.707, 40 + dist * 0.707)
+                skill_art.skill_strip(target, 'lightning-chain', (40, 40), end, 24, opacity=210)
+            # Only the 2 seamless tiles are rotated once and reused across all target distances.
+            self.assertEqual(rotate.call_count, 2)
+        self.assertTrue(pixels.get_bounding_rect())
+
+    def test_sparse_effect_layer_skips_empty_interior_damage(self):
+        pixels = pygame.Surface((800, 600), pygame.SRCALPHA)
+        target = RenderSurface(pixels, (400, 300), pixels.get_size(), (0, 0), track_damage=True)
+        layer = render.effect_layer(target, (300, 240))
+        render.Draw.line(layer, (120, 220, 255, 220), (10, 10), (290, 10), 4)
+        render.Draw.line(layer, (120, 220, 255, 220), (10, 230), (290, 230), 4)
+        render.blit_effect(target, layer, (50, 30))
+        dirty = target.collect_damage()
+        dirty_pixels = sum(rect.w * rect.h for rect in dirty)
+        full_box_pixels = target.length(300) * target.length(240)
+        self.assertTrue(pixels.get_bounding_rect())
+        self.assertLess(dirty_pixels, full_box_pixels // 2)
+
+    def test_reduced_effects_renders_skills_visibly_without_effect_layers(self):
+        from game_core import visuals
+        if pygame.display.get_surface() is None:
+            pygame.display.set_mode((1, 1))
+        pixels = pygame.Surface((640, 480), pygame.SRCALPHA)
+        target = RenderSurface(pixels, (640, 480), pixels.get_size(), (0, 0))
+        prev = config.reduced_effects
+        try:
+            config.reduced_effects = True
+            owner = SimpleNamespace(x=320, y=380)
+            enemy = SimpleNamespace(x=240, y=140, h=40)
+            lt = entities.Lightning(320, 380, [enemy], 4, enhanced=True)
+            lt.owner = owner
+            lt.spawn_time = 1000
+            ms = entities.MagneticStorm(320, 240)
+            ms.spawn_time = 1000
+            darts = entities.SpinningDarts(owner, duration=3000)
+            darts.spawn_time = 1000
+            burst = entities.DefeatBurst(320, 200)
+            burst.age = 5
+            with patch.object(config, 'game_ticks', return_value=1200), \
+                    patch.object(render, 'effect_layer', side_effect=AssertionError('unexpected effect_layer')):
+                for draw_fn in (
+                    lambda: lt.draw(target),
+                    lambda: ms.draw(target),
+                    lambda: darts.draw(target, now=1200),
+                    lambda: burst.draw(target),
+                    lambda: character_fields.draw_air_wave(target, (320, 240, 1000), 1200),
+                    lambda: character_fields.draw_swift_tide(target, 1200, 6000),
+                    lambda: character_fields.draw_player_fire_armor(target, pygame.Rect(300, 350, 40, 50), 1.0, 1200),
+                    lambda: visuals.draw_water_heal(target, (320, 380), 0.3),
+                ):
+                    pixels.fill((0, 0, 0, 0))
+                    draw_fn()
+                    self.assertTrue(pixels.get_bounding_rect())
+        finally:
+            config.reduced_effects = prev
+
+    def test_pause_effects_toggle_layout_and_click_on_pc_and_web(self):
+        from game_core import menu_dialogs
+        from game_core.game import Game
+        pygame.font.init()
+        if pygame.display.get_surface() is None:
+            pygame.display.set_mode((1, 1))
+        prev_reduced = config.reduced_effects
+        prev_size = (config.SCREEN_WIDTH, config.SCREEN_HEIGHT)
+        prev_insets = config.WEB_SAFE_INSETS
+        try:
+            config.reduced_effects = False
+            config.WEB_SAFE_INSETS = (0, 0, 0, 0)
+            for desktop, web, width, height in (
+                (True, False, 960, 720),
+                (False, True, 960, 720),
+                (False, True, 420, 780),
+            ):
+                with self.subTest(desktop=desktop, web=web, size=(width, height)):
+                    config.SCREEN_WIDTH, config.SCREEN_HEIGHT = width, height
+                    game = Game(desktop_controls=desktop, web=web)
+                    panel, _, switches, quality = menu_dialogs.pause_layout(game)
+                    effects = menu_dialogs.pause_effects_rect(game)
+                    self.assertIsNotNone(quality)
+                    self.assertIsNotNone(effects)
+                    self.assertTrue(panel.contains(effects))
+                    self.assertFalse(quality.colliderect(effects))
+                    self.assertGreater(effects.left, quality.right)
+                    for minus, plus in switches:
+                        self.assertFalse(effects.colliderect(minus))
+                        self.assertFalse(effects.colliderect(plus))
+                    before = config.reduced_effects
+                    game._handle_pause_settings(effects.center)
+                    self.assertEqual(config.reduced_effects, not before)
+                    game._handle_pause_settings(effects.center)
+                    self.assertEqual(config.reduced_effects, before)
+        finally:
+            config.reduced_effects = prev_reduced
+            config.SCREEN_WIDTH, config.SCREEN_HEIGHT = prev_size
+            config.WEB_SAFE_INSETS = prev_insets

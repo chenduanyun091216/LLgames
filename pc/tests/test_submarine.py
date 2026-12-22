@@ -1,3 +1,4 @@
+import math
 import unittest
 from unittest.mock import patch
 
@@ -103,32 +104,125 @@ class SubmarineTests(unittest.TestCase):
         game._update_submarine(4999)
         self.assertFalse(game.submarine_torpedoes)
         game._update_submarine(5000)
-        shot, = game.submarine_torpedoes
-        start = shot.x, shot.y
-        enemy = self.enemy(shot.x + 75, shot.y - 100, 10)
-        nearby = self.enemy(shot.x + 125, shot.y - 110, 10)
+        self.assertEqual(len(game.submarine_torpedoes), 2)
+        left, right = game.submarine_torpedoes
+        center_x, center_y = game.player.rect().center
+        self.assertLess(left.x, center_x)
+        self.assertGreater(right.x, center_x)
+        self.assertAlmostEqual(center_x - left.x, right.x - center_x)
+        self.assertEqual(Torpedo.SPEED, 10)
+        self.assertLess(left.visual_scale(5000), left.visual_scale(5500))
+        self.assertLess(left.visual_scale(5500), left.visual_scale(5999))
+        self.assertEqual(left.visual_scale(6000), 1.0)
+        self.assertEqual(right.visual_scale(6000), 1.0)
+
+        enemy = self.enemy(center_x + 75, center_y - 160, 10)
+        nearby = self.enemy(center_x + 125, center_y - 170, 10)
         game.enemies[:] = [enemy, nearby]
         game.player.x -= 160
+        game.player.y += 40
+        moved_x, moved_y = game.player.rect().center
         game._update_submarine(5999)
-        self.assertEqual((shot.x, shot.y), start)
-        self.assertFalse(shot.trail)
+        self.assertEqual((left.x, left.y), (moved_x - 32, max(20, moved_y - 52)))
+        self.assertEqual((right.x, right.y), (moved_x + 32, max(20, moved_y - 52)))
+        self.assertFalse(left.trail)
+        self.assertFalse(right.trail)
+        before = [(s.x, s.y) for s in (left, right)]
         game._update_submarine(6000)
-        self.assertGreater(shot.x, start[0])
-        self.assertLess(shot.y, start[1])
-        self.assertEqual(shot.trail[0], start)
-        self.assertEqual(shot.trail[-1], (round(shot.x), round(shot.y)))
-        for now in range(6017, 6300, 17):
+        for shot, start in zip((left, right), before):
+            self.assertLessEqual(math.dist((shot.x, shot.y), start), Torpedo.SPEED + 0.01)
+            self.assertGreater(shot.x, start[0])
+            self.assertLess(shot.y, start[1])
+            self.assertEqual(shot.trail[0], tuple(map(round, start)))
+            self.assertEqual(shot.trail[-1], (round(shot.x), round(shot.y)))
+        for now in range(6017, 6600, 17):
             game._update_submarine(now)
         self.assertFalse(game.enemies)
-        self.assertFalse(game.submarine_torpedoes)
+        surviving = len(game.submarine_torpedoes)
+        self.assertLess(surviving, 2)
         ready = game.submarine.next_torpedo
-        self.assertGreater(ready, 9000)
+        self.assertEqual(ready, 8000)
         game._update_submarine(ready - 1)
-        self.assertFalse(game.submarine_torpedoes)
+        self.assertEqual(len(game.submarine_torpedoes), surviving)
         game._update_submarine(ready)
-        self.assertEqual(len(game.submarine_torpedoes), 1)
-        blast, = (e for e in game.explosions if e.element == 'torpedo')
-        self.assertEqual(blast.shockwave_radius, Torpedo.BLAST_RADIUS)
+        self.assertEqual(len(game.submarine_torpedoes), surviving + 2)
+        blasts = [e for e in game.explosions if e.element == 'torpedo']
+        self.assertTrue(blasts)
+        self.assertTrue(all(b.shockwave_radius == Torpedo.BLAST_RADIUS for b in blasts))
+
+    def test_torpedo_scales_when_drawn_during_charge(self):
+        shot = Torpedo((100, 120), 0, None, offset=(-32, -52))
+        pixels = pygame.Surface((400, 400), pygame.SRCALPHA)
+        surface = RenderSurface(pixels, (200, 200), (400, 400), (0, 0))
+        shot.draw(surface, 0)
+        shot.draw(surface, Torpedo.ARM_MS // 2)
+        shot.draw(surface, Torpedo.ARM_MS)
+        self.assertGreater(pixels.get_at(surface.point((100, 120))).a, 0)
+
+    def test_two_torpedoes_split_targets_unless_only_one_enemy_exists(self):
+        game = Game()
+        game._start_game('medium')
+        game.submarine = Submarine()
+        self.board(game, game.player, 1000)
+        game._update_submarine(5000)
+        left, right = game.submarine_torpedoes
+        center_x, center_y = game.player.rect().center
+        near = self.enemy(center_x, center_y - 160, 1000)
+        far = self.enemy(center_x + 220, center_y - 160, 1000)
+        game.enemies[:] = [near, far]
+        right_start_x = right.x
+        game._update_submarine(6000)
+        self.assertIsNot(left.target, right.target)
+        self.assertEqual({left.target, right.target}, {near, far})
+        far_shot = left if left.target is far else right
+        far_start_x = left.x if far_shot is left else right_start_x
+        if far_shot is left:
+            far_start_x = center_x - 32
+        self.assertGreater(far_shot.x, far_start_x)
+
+        solo_game = Game()
+        solo_game._start_game('medium')
+        solo_game.submarine = Submarine()
+        self.board(solo_game, solo_game.player, 1000)
+        solo_game._update_submarine(5000)
+        solo_left, solo_right = solo_game.submarine_torpedoes
+        solo_x, solo_y = solo_game.player.rect().center
+        single = self.enemy(solo_x, solo_y - 200, 1000)
+        solo_game.enemies[:] = [single]
+        solo_game._update_submarine(6000)
+        self.assertIs(solo_left.target, single)
+        self.assertIs(solo_right.target, single)
+
+    def test_torpedo_damage_uses_base_6_and_inherits_all_damage_multipliers(self):
+        game = Game()
+        game._start_game('medium', 2)
+        game._trigger_boss()
+        game.boss.entered = True
+        game.boss.y = 120
+        game.boss.max_hp = 1000
+        game.boss.hp = 1000
+        enemy = self.enemy(game.boss.rect().centerx, game.boss.rect().centery, 1000)
+        game.enemies[:] = [enemy]
+        now = 5000
+        shot = Torpedo(game.boss.rect().center, now - Torpedo.ARM_MS, None, owner=game.player)
+
+        game._explode_submarine_torpedo(shot, now)
+        self.assertAlmostEqual(enemy.remaining_health('pistol'), 994)
+        self.assertAlmostEqual(game.boss.hp, 994)
+
+        game.damage_bonus_percent = 50
+        game.gift_fire_until = now + 5000
+        game.enemy_freeze_until = now + 5000
+        game._ice_field_damage_multiplier = 1.2
+        game.player.radiation_field_until = now + 5000
+        game.player.radiation_field_damage_multiplier = 1.25
+        expected = 6 * 1.5 * 1.25 * 1.2 * 1.25
+        enemy_hp_before = enemy.remaining_health('pistol')
+        boss_hp_before = game.boss.hp
+
+        game._explode_submarine_torpedo(shot, now)
+        self.assertAlmostEqual(enemy_hp_before - enemy.remaining_health('pistol'), expected)
+        self.assertAlmostEqual(boss_hp_before - game.boss.hp, expected)
 
     def test_torpedo_blast_survives_the_boss_defeat_transition(self):
         game = Game()
@@ -164,9 +258,27 @@ class SubmarineTests(unittest.TestCase):
         game._update_submarine(12300)
         game._update_submarine(12400)
         self.assertEqual(game.enemies, [below])
-        self.assertAlmostEqual(boss.hp, health - boss.max_hp * .40)
+        self.assertAlmostEqual(boss.hp, health - (10 + boss.max_hp * .15))
         self.assertEqual([e.element for e in game.explosions].count('sonar_break'), 1)
         self.assertEqual([e.element for e in game.explosions].count('sonar_hit'), 1)
+
+    def test_sonar_follows_moving_submarine(self):
+        game = Game()
+        game._start_game('medium')
+        game.submarine = Submarine()
+        hull = self.board(game, game.player, 1000)
+        hull.next_torpedo = 99999
+        game._update_submarine(12000)
+        wave, = game.submarine_sonars
+        game.player.x -= 120
+        game.player.y += 60
+        moved_x, moved_y = game.player.rect().center
+        expected = (moved_x, moved_y - 112 // 2)
+        target = self.enemy(expected[0], expected[1] - 120, 100000)
+        game.enemies[:] = [target]
+        game._update_submarine(12300)
+        self.assertEqual((wave.x, wave.y), expected)
+        self.assertFalse(game.enemies)
 
     def test_sonar_render_matches_its_sector_on_scaled_displays(self):
         wave = Sonar((100, 150), 0, None)
@@ -194,7 +306,7 @@ class SubmarineTests(unittest.TestCase):
         presentation.apply(game.snapshot(), 2)
         self.assertEqual(presentation.view.submarine.pilot.slot, 2)
         self.assertEqual(presentation.view.submarine.hits_left, 2)
-        self.assertEqual(len(presentation.view.submarine_torpedoes), 1)
+        self.assertEqual(len(presentation.view.submarine_torpedoes), 2)
         self.assertEqual(len(presentation.view.submarine_sonars), 1)
         presentation.draw()
 
@@ -202,7 +314,94 @@ class SubmarineTests(unittest.TestCase):
             game._update_submarine(now)
         config.campaign_time_ms = 13100
         presentation.apply(game.snapshot(), 2)
-        authoritative, = game.submarine_torpedoes
-        remote, = presentation.view.submarine_torpedoes
-        self.assertEqual([tuple(point) for point in remote.trail], authoritative.trail)
+        self.assertEqual(len(presentation.view.submarine_torpedoes), 2)
+        for authoritative, remote in zip(game.submarine_torpedoes, presentation.view.submarine_torpedoes):
+            self.assertEqual([tuple(point) for point in remote.trail], authoritative.trail)
         presentation.draw()
+
+    def test_hit_grants_one_second_invincibility_and_blinks_player_and_submarine(self):
+        from game_core.game import HIT_INVINCIBILITY_MS, INVINCIBLE_BLINK_MS
+
+        game = Game()
+        game._start_game('medium')
+        game._damage_player(1920, 1, 'test')
+        self.assertEqual(game.player_invincible_until, 1920 + HIT_INVINCIBILITY_MS)
+        self.assertEqual(HIT_INVINCIBILITY_MS, 1000)
+        hp_after_hit = game.player_hp
+        game._damage_player(2919, 1, 'test')
+        self.assertEqual(game.player_hp, hp_after_hit)
+
+        with patch.object(game.player, 'draw') as draw_player:
+            config.campaign_time_ms = 1920
+            game.draw()
+            self.assertEqual(draw_player.call_count, 1)
+            config.campaign_time_ms = 1920 + INVINCIBLE_BLINK_MS
+            game.draw()
+            self.assertEqual(draw_player.call_count, 1)
+            config.campaign_time_ms = 1920 + 2 * INVINCIBLE_BLINK_MS
+            game.draw()
+            self.assertEqual(draw_player.call_count, 2)
+
+        game.player_invincible_until = 0
+        game.submarine = Submarine()
+        hull = self.board(game, game.player, 3000)
+        game._damage_player(4000, 1, 'test')
+        self.assertEqual(hull.hits_left, 2)
+        self.assertEqual(game.player_invincible_until, 5000)
+        game._damage_player(4999, 1, 'test')
+        self.assertEqual(hull.hits_left, 2)
+        with patch.object(hull, 'draw') as draw_sub:
+            config.campaign_time_ms = 4000
+            game.draw()
+            self.assertEqual(draw_sub.call_count, 1)
+            config.campaign_time_ms = 4000 + INVINCIBLE_BLINK_MS
+            game.draw()
+            self.assertEqual(draw_sub.call_count, 1)
+            config.campaign_time_ms = 5000
+            game.draw()
+            self.assertEqual(draw_sub.call_count, 2)
+        game._damage_player(5000, 1, 'test')
+        self.assertEqual(hull.hits_left, 1)
+
+    def test_pilot_avatar_renders_for_all_roles_and_caches(self):
+        from game_core import submarine
+        for role in ('fire', 'ice', 'water', 'radiation', 'fisher', 'unknown'):
+            avatar = submarine.pilot_avatar(role)
+            self.assertIsInstance(avatar, pygame.Surface)
+            self.assertEqual(avatar.get_size(), (64, 64))
+            self.assertIs(avatar, submarine.pilot_avatar(role))
+
+        game = Game()
+        game._start_game('medium')
+        game.submarine = Submarine()
+        hull = self.board(game, game.player, 1000)
+        game.player.character = 'fire'
+        config.campaign_time_ms = 2000
+        with patch.object(submarine, 'pilot_avatar', wraps=submarine.pilot_avatar) as avatar_spy:
+            game.draw()
+            avatar_spy.assert_called_with('fire')
+        # Non-piloting player does not request a pilot avatar.
+        hull.pilot = None
+        with patch.object(submarine, 'pilot_avatar', wraps=submarine.pilot_avatar) as avatar_spy:
+            game.draw()
+            avatar_spy.assert_not_called()
+
+    def test_sonar_dial_renders_and_syncs_in_snapshots(self):
+        from online.adapters import snapshot
+        self.assertIn('next_sonar', snapshot.SCHEMA['Submarine'])
+
+        game = Game()
+        game._start_game('medium')
+        game.submarine = Submarine()
+        hull = self.board(game, game.player, 1000)
+        hull.next_sonar = 11000
+        with patch.object(hull, '_draw_sonar_dial', wraps=hull._draw_sonar_dial) as dial_spy:
+            config.campaign_time_ms = 5000
+            game.draw()
+            dial_spy.assert_called_once()
+        # Unboarded submarine does not draw the sonar dial.
+        hull.pilot = None
+        with patch.object(hull, '_draw_sonar_dial', wraps=hull._draw_sonar_dial) as dial_spy:
+            config.campaign_time_ms = 5000
+            game.draw()
+            dial_spy.assert_not_called()

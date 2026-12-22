@@ -15,7 +15,7 @@ os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 os.environ.setdefault('PYGAME_HIDE_SUPPORT_PROMPT', '1')
 
 import pygame
-from game_core import config
+from game_core import config, salvage
 from game_core import game as core_game
 from game_core.bosses import orochi as core_orochi
 from game_core.bosses import special as core_special_bosses
@@ -226,6 +226,8 @@ class OnlineGame(Game):
             self.ice_field_slot = 0
         if self.salvage and self.salvage.get('holder_slot') == slot:
             self.salvage['holder_slot'], self.salvage['hold_since'] = 0, None
+        if self.salvage and self.salvage.get('rescue_holder_slot') == slot:
+            self.salvage['rescue_holder_slot'], self.salvage['rescue_hold_since'] = 0, None
         self.set_input(slot, 0, 0, False)
         self._update_party_difficulty()
 
@@ -394,7 +396,7 @@ class OnlineGame(Game):
         if p.block_with_fire_shield(amount, now):
             self._fire_shield_impact(p, now, sound=hit_feedback)
             return False
-        p.invincible_until = now + (650 if self.infinite_mode else (850, 650, 550)[self._campaign_tier()])
+        p.invincible_until = now + core_game.HIT_INVINCIBILITY_MS
         if self._block_with_submarine(p, amount, now):
             return False
         p.hp = max(0, p.hp - amount)
@@ -628,7 +630,10 @@ class OnlineGame(Game):
     def _kill_boss(self):
         self._boss_reward_heal = True
         try:
-            return super()._kill_boss()
+            result = super()._kill_boss()
+            if self.state == GameState.LEVEL_TRANSITION:
+                self.clear_inputs()
+            return result
         finally:
             self._boss_reward_heal = False
 
@@ -639,7 +644,7 @@ class OnlineGame(Game):
     def _heal_salvage_team(self, now):
         injured = [p for p in self.players if p.hp < p.max_hp]
         for player in injured:
-            player.hp += 1
+            player.hp = min(player.max_hp, player.hp + salvage.RESCUE_HEAL)
             self.water_heal_effects.append((player, now))
         self._legacy_sync()
         return len(injured)
@@ -855,8 +860,8 @@ class OnlineGame(Game):
                 'whale_phase': self.finale_whale.phase if self.finale_whale else None,
                 'current_level': self.current_level, 'total_levels': len(core_game.LEVEL_CONFIGS), 'stage': stage,
                 'level_title': f'第 {self.chapter} 章' if self.infinite_mode else core_game.LEVEL_CONFIGS[self.current_level - 1]['title'],
-                'transition_reward': config.CAMPAIGN_REWARDS[self.current_level - 1] if stage == 'transition' else None,
-                'next_level_title': core_game.LEVEL_CONFIGS[self.current_level]['title'] if stage == 'transition' else None,
+                'transition_reward': (None if self.infinite_mode else config.CAMPAIGN_REWARDS[self.current_level - 1]) if stage == 'transition' else None,
+                'next_level_title': (f'第 {self.chapter + 1} 章' if self.infinite_mode else core_game.LEVEL_CONFIGS[self.current_level]['title']) if stage == 'transition' else None,
                 'transition_remaining_ms': max(0, self.level_transition_end - config.game_ticks()) if stage == 'transition' else 0,
                 'pause_reason': self.pause_reason, 'players': players, 'gold': self.gold,
                 'combat_stats': self.combat_stats.snapshot(),

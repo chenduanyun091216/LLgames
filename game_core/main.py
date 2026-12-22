@@ -192,7 +192,7 @@ class _BrowserBossEntryPreload:
 def _prepare_battle_entry_art(game, view_size):
     from .animation import frame
 
-    arena = game._fit_battlefield(pygame.Rect((0, 0), view_size))
+    arena = game.boss_arena_rect(pygame.Rect((0, 0), view_size))
     yield from game.mobile_controls.prepare_button_art(game, arena.w / config.SCREEN_WIDTH)
     if game.desktop_controls:
         yield from _prepare_desktop_battle_ui(game, arena)
@@ -343,6 +343,12 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     home_size = None
     hide_startup = browser_window is None and pygame.display.get_driver() == 'windows'
     if browser_window is not None:
+        try:
+            saved_fx = getattr(browser_window, 'localStorage', None)
+            if saved_fx is not None:
+                config.reduced_effects = saved_fx.getItem('ttgames-reduced-effects') == '1'
+        except Exception:
+            pass
         quality = getattr(browser_window, 'ttgamesRenderDensity', 1.75)
         scene_quality = quality
         set_scene_size = getattr(browser_window, 'ttgamesSetSceneSize', None)
@@ -413,10 +419,19 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
         lan = LAN(transport if transport is not None else BrowserTransport(web_transport))
         game.on_return_home = lan.home
         game.arcade_lan = lan
+    player_skill_images = tuple(f'effects/skills/{name}.png' for name in (
+        'emp-burst-ring', 'emp-link', 'lightning-chain', 'radiation-hit',
+        'magnetic-vortex', 'purge-wave', 'radiation-beam', 'spinning-dart',
+        'fireball', 'fire-rocket', 'fire-wall', 'fire-impact', 'fire-armor-frames', 'fire-armor-ring',
+        'ice-orb', 'ice-link', 'ice-wall', 'frozen-shell', 'snowflake', 'thaw-shards',
+        'defeat-splash', 'sniper-plasma',
+    ))
     effect_images = (*SKILL_IMAGES, *OCEAN_EFFECT_IMAGES)
     for filename in effect_images:
         image_asset(filename)
-    for sound in ('boss_appear', 'boss_hit', 'whale_call', 'kill', 'level_up', 'player_hit', 'fire_cast', 'ice_cast',
+    for filename in player_skill_images:
+        image_asset(filename, shared_art=True)
+    for sound in ('hit', 'boss_appear', 'boss_hit', 'whale_call', 'kill', 'level_up', 'player_hit', 'fire_cast', 'ice_cast',
                   'water_cast', 'grenade', 'lightning', 'storm', 'laser', 'laser_hit', 'dart_cast', 'dart_burst'):
         make_sound(sound)
     campaign_preload = _CampaignPreload(submit_preload)
@@ -430,7 +445,6 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     entry_art_steps = iter(())
     loadout_key = None
     loadout_sheets = iter(())
-    warmed_background = None
     running = True
     draw_ui = getattr(browser_window, 'ttgamesDrawUI', None)
     record_frame = getattr(browser_window, 'ttgamesRecordFrame', None)
@@ -559,7 +573,6 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 if hd_changed:
                     asset_loader.web_hd_assets = hd_assets
                     clear_background_cache()
-                    warmed_background = None
                 layout_changed = new_viewport != viewport
                 viewport = new_viewport
                 previous_size = config.VIEW_SIZE if reduce_default and render_changed and not resized else None
@@ -602,7 +615,6 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 clear_sprite_cache()
                 clear_background_cache()
                 game.title_image = image_asset('ui/title.png')
-                warmed_background = None
             if resized:
                 game.resize_view(previous_area)
             elif quality_changed:
@@ -839,7 +851,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             defer_fade = game.exit_prompt is None
             fade = game.level_fade_alpha() if defer_fade else 0
             intro_shade = (100 if presenter is not None and background is not None
-                           and game.campaign_boss_intro_active() else 0)
+                           and (game.campaign_boss_intro_active() or game.web_level_intro_active()) else 0)
             web_intro = (browser_window is not None and background is not None
                          and game.web_level_intro_active())
             if web_intro:
@@ -956,17 +968,9 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 previous_ui = frame
         if not hidden and game.difficulty and game.state in advancing_states:
             next_level = None
-            if (game.infinite_mode and level != 11 and game.state != GameState.VICTORY
-                    and game.bg_transition_prev is None):
-                following = level % len(config.INFINITE_BOSS_HP) + 1
-                if native_window is not None and submit_preload is not None and asset_loader.pc_4k_assets:
-                    next_level = following
-                else:
-                    background_key = (following, scene.get_size(), config.VIEW_SIZE)
-                    if background_key != warmed_background:
-                        make_background(following, art_size=config.VIEW_SIZE)
-                        warmed_background = background_key
-            elif level == 11 or (not game.infinite_mode and level < len(config.LEVEL_CONFIGS)):
+            if game.infinite_mode and game.state != GameState.VICTORY and game.bg_transition_prev is None:
+                next_level = level % len(config.INFINITE_BOSS_HP) + 1
+            elif not game.infinite_mode and level < len(config.LEVEL_CONFIGS):
                 next_level = level + 1
             if next_level is not None and not prepared_entry_art:
                 intro = game.web_level_intro_active()
@@ -977,7 +981,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 if may_prepare and browser_window is not None:
                     busy_band_interval = 1 if intro or game.state == GameState.LEVEL_TRANSITION else 8
                 panorama = campaign_preload.advance(next_level, config.VIEW_SIZE, browser_ready=browser_ready,
-                                                    logical_background=game.infinite_mode,
+                                                    logical_background=False,
                                                     busy_band_interval=busy_band_interval)
                 if presenter is not None and panorama is not None:
                     presenter.prepare_background(panorama)

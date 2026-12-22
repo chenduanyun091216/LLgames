@@ -1103,7 +1103,7 @@ class MobileWebTests(unittest.TestCase):
                 chapter_hp = config.round_boss_hp(game._infinite_boss_hp())
                 self.assertEqual(boss.max_hp, chapter_hp)
                 if game.finale_whale:
-                    self.assertAlmostEqual(sum(boss.trial_hp), chapter_hp * .75 * 1.40)
+                    self.assertAlmostEqual(sum(boss.trial_hp), chapter_hp * .65 * boss.TRIAL_HP_MULTIPLIER)
                 self.assertGreater(boss.max_hp, previous_hp)
                 self.assertLessEqual(boss.attack_interval, previous_interval)
                 self.assertGreaterEqual(boss.attack_interval, config.INFINITE_PROGRESSION['boss_attack_min_ms'])
@@ -1130,7 +1130,7 @@ class MobileWebTests(unittest.TestCase):
             self.assertLessEqual(interval, previous_interval)
             self.assertGreaterEqual(density, previous_density)
             previous_interval, previous_density = interval, density
-        self.assertEqual((previous_interval, previous_density), (830, 10))
+        self.assertEqual((previous_interval, previous_density), (600, 14))
 
     def test_campaign_laser_hit_and_shop_return(self):
         game = self.game
@@ -1183,20 +1183,20 @@ class MobileWebTests(unittest.TestCase):
         self.assertEqual(game._bullet_cost('sniper'), 0)
         game._start_level(7)
         game._trigger_boss()
-        self.assertEqual(game.boss.max_hp, 140)
+        self.assertEqual(game.boss.max_hp, 170)
         game.reset()
         game.custom_values['boss_hp_mult'] *= 1.2
         game._start_custom_game()
         game._start_level(8)
         game._trigger_boss()
-        self.assertEqual(game.boss.max_hp, 190)
+        self.assertEqual(game.boss.max_hp, 240)
         game.reset()
         game.custom_values['boss_hp_mult'] = 3.19
         game._start_custom_game()
         game._start_level(8)
         game._trigger_boss()
-        self.assertEqual(game._campaign_boss_hp(), 498)
-        self.assertEqual(game.boss.hp, 500)
+        self.assertEqual(game._campaign_boss_hp(), 638)
+        self.assertEqual(game.boss.hp, 640)
         self.assertIs(type(game.boss.max_hp), int)
 
     def test_three_lives_then_paid_revive(self):
@@ -3161,7 +3161,8 @@ class MobileWebTests(unittest.TestCase):
                 visible_body = [y for y in range(140)
                                 if config.SCR.get_at((body.centerx, y))[:3] == ink]
                 self.assertTrue(visible_body)
-                self.assertEqual(min(visible_body), arena.top)
+                self.assertEqual(arena, view)
+                self.assertEqual(min(visible_body), 0)
 
     def test_boss_battlefield_taps_follow_the_projected_controls(self):
         game = self.game

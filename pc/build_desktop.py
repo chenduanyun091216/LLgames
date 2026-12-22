@@ -41,7 +41,7 @@ if '--lan-host' in sys.argv:
     run_native_host()
 else:
     from pc.main import main
-    main(start_fullscreen=macos)
+    main(start_fullscreen=True)
 """
 
 

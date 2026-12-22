@@ -5,6 +5,7 @@ from functools import lru_cache
 
 import pygame
 
+from . import config
 from .config import WEAPON_DEFS, make_font
 from .skill_art import skill_sprite
 from .render import Draw, RenderSurface, blit_effect, effect_layer
@@ -23,6 +24,10 @@ def draw_muzzle_flash(target, origin, direction, weapon, strength, *, scale=1):
     def point(side, back):
         return x - dy * side - dx * back, y + dx * side - dy * back
 
+    if config.reduced_effects:
+        Draw.polygon(target, (255, 245, 190, alpha), [point(0, -depth * .72),
+                     point(-width * .55, 2 * scale), point(width * .55, 2 * scale)])
+        return
     draw_glow(target, tuple(map(round, point(0, -depth / 3))), round(28 * scale), color, alpha)
     Draw.polygon(target, (*color, alpha), [point(0, -depth), point(-width, 3 * scale),
                  point(0, 7 * scale), point(width, 3 * scale)])
@@ -89,7 +94,7 @@ def blit_label(target, font, text, color, center, size, *, bold=False, face=None
     blit(image, image.get_rect(center=center))
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=256)
 def _glow(radius, color):
     size = radius * 2 + 1
     glow = pygame.Surface((size, size), pygame.SRCALPHA)
@@ -99,28 +104,36 @@ def _glow(radius, color):
     return glow
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=256)
 def _scaled_glow(glow, diameter):
     return pygame.transform.smoothscale(glow, (diameter, diameter))
 
 
 def draw_glow(surface, center, radius, color, opacity=255):
+    alpha = max(0, min(255, opacity))
+    if radius <= 0:
+        return
     glow = _glow(radius, tuple(color[:3]))
     position = glow.get_rect(center=center)
-    alpha = max(0, min(255, opacity))
     if isinstance(surface, RenderSurface):
         diameter = surface.length(glow.get_width())
+        dest = surface.point(position.topleft)
+        if not surface.surface.get_clip().colliderect((*dest, diameter, diameter)):
+            return
         if diameter != glow.get_width():
             glow = _scaled_glow(glow, diameter)
-        glow.set_alpha(alpha)
-        surface.blit_pixels(glow, surface.point(position.topleft))
+        glow.set_alpha(None if alpha == 255 else alpha)
+        surface.blit_pixels(glow, dest)
     else:
-        glow.set_alpha(alpha)
+        glow.set_alpha(None if alpha == 255 else alpha)
         surface.blit(glow, position)
 
 
 def draw_sniper_wake(surface, trail, child):
     if len(trail) < 2:
+        return
+    if config.reduced_effects:
+        Draw.lines(surface, (95, 210, 255, 210), False, trail, 2 if child else 3)
         return
     # The bright filament sits inside a wider blue halo along the actual turn.
     width = 6 if child else 10
@@ -138,11 +151,16 @@ def draw_sniper_wake(surface, trail, child):
 
 
 def draw_sniper_blast(surface, origin, radius, progress, sparks):
+    fade = 1 - progress
+    wave = round(radius * (.25 + .95 * (1 - fade ** 4)))
+    if config.reduced_effects:
+        alpha = round(235 * fade)
+        Draw.circle(surface, (60, 175, 255, alpha), origin, wave, 3)
+        Draw.circle(surface, (205, 250, 255, alpha), origin, max(2, wave - 4), 1)
+        return
     pad = radius + 32
     layer = effect_layer(surface, (pad * 2, pad * 2))
     center = (pad, pad)
-    fade = 1 - progress
-    wave = round(radius * (.25 + .95 * (1 - fade ** 4)))
     Draw.circle(layer, (38, 124, 255, round(120 * fade)), center, wave, 5)
     Draw.circle(layer, (186, 250, 255, round(245 * fade)), center, wave, 1)
     diameter = radius * (.55 + 1.58 * (1 - fade ** 6))
@@ -162,13 +180,17 @@ def draw_sniper_blast(surface, origin, radius, progress, sparks):
 
 
 def draw_torpedo_blast(surface, origin, radius, progress, sparks):
+    fade = 1 - progress
+    alpha = round(245 * fade)
+    wave = round(radius * (.18 + .82 * min(1, progress * 1.9)))
+    if config.reduced_effects:
+        Draw.circle(surface, (255, 174, 61, alpha), origin, wave, 4)
+        Draw.circle(surface, (255, 240, 182, alpha), origin, max(2, wave - 4), 2)
+        return
     pad = radius + 7
     layer = effect_layer(surface, (2 * pad + 1, 2 * pad + 1))
     cx, cy = origin
     center = (pad, pad)
-    fade = 1 - progress
-    alpha = round(245 * fade)
-    wave = round(radius * (.18 + .82 * min(1, progress * 1.9)))
     Draw.circle(layer, (255, 164, 54, alpha // 7), center, wave)
     Draw.circle(layer, (255, 174, 61, alpha // 2), center, wave, 6)
     Draw.circle(layer, (255, 240, 182, alpha), center, wave, 2)
@@ -186,11 +208,15 @@ def draw_torpedo_blast(surface, origin, radius, progress, sparks):
 
 
 def draw_sonar_impact(surface, origin, progress, sparks, *, boss=False):
+    fade = 1 - progress
+    alpha = round(255 * fade)
+    if config.reduced_effects:
+        radius = round((22 if boss else 14) + (28 if boss else 18) * progress)
+        Draw.circle(surface, (72, 245, 236, alpha), origin, radius, 2)
+        return
     pad = 92
     layer = effect_layer(surface, (2 * pad + 1, 2 * pad + 1))
     cx, cy = origin
-    fade = 1 - progress
-    alpha = round(255 * fade)
     draw_glow(layer, (pad, pad), 49 if boss else 30, (72, 245, 236), alpha)
     for i, spark in enumerate(sparks):
         size = max(1, round(spark['size'] * fade))
@@ -212,6 +238,9 @@ def draw_sonar_impact(surface, origin, progress, sparks, *, boss=False):
 def draw_player_impact(surface, position, progress, color):
     fade = 1 - progress
     radius = round(25 + 68 * progress)
+    if config.reduced_effects:
+        Draw.circle(surface, (*color, round(240 * fade)), position, radius, max(1, round(5 * fade)))
+        return
     extent = radius + 24
     impact = effect_layer(surface, (2 * extent + 1, 2 * extent + 1))
     center = extent, extent
@@ -230,6 +259,15 @@ def draw_player_impact(surface, position, progress, color):
 
 
 def draw_water_heal(surface, center, progress):
+    if config.reduced_effects:
+        cx, cy = center
+        lift = min(1, progress * 1.35)
+        y = cy - 44 - 37 * lift
+        alpha = round(255 * (1 - lift) ** .62)
+        Draw.circle(surface, (83, 255, 198, round(200 * (1 - progress))), center, round(20 + 26 * progress), 2)
+        Draw.line(surface, (83, 255, 198, alpha), (cx - 9, y), (cx + 9, y), 4)
+        Draw.line(surface, (83, 255, 198, alpha), (cx, y - 9), (cx, y + 9), 4)
+        return
     cx, cy = 72, 101
     layer = effect_layer(surface, (2 * cx, 172))
     draw_glow(layer, (cx, cy), 38, (106, 255, 220), round(240 * (1 - progress)))
@@ -255,6 +293,14 @@ def draw_water_heal(surface, center, progress):
 
 
 def draw_tidal_surge(surface, center, progress):
+    if config.reduced_effects:
+        spread = 1 - (1 - progress) ** 2
+        rx, ry = 38 + 59 * spread, 18 + 30 * spread
+        cx, cy = center
+        y = cy - 9 * progress
+        alpha = round(245 * (1 - progress) ** .72)
+        Draw.ellipse(surface, (66, 212, 254, alpha), (cx - rx, y - ry, 2 * rx, 2 * ry), 3)
+        return
     cx, cy = 112, 65
     layer = effect_layer(surface, (2 * cx, 2 * cy))
     spread = 1 - (1 - progress) ** 2
@@ -301,7 +347,8 @@ def draw_water_drift(surface, now):
     if rendered:
         diameters = {radius: surface.length(radius * 2 + 2) for radius in radii}
     margin = max(radii) + 2  # Wrap fully outside the visible area.
-    for rise, count, seed in ((height, 30, 0), (max(1, height // 3), 16, 30)):
+    layers = ((height, 12, 0),) if config.reduced_effects else ((height, 30, 0), (max(1, height // 3), 16, 30))
+    for rise, count, seed in layers:
         travel = rise + 2 * margin
         for index in range(count):
             i = index + seed

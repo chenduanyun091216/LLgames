@@ -9,6 +9,7 @@ from game_core import config, entities as E
 from game_core.game import Game
 from game_core.bosses.skills import BossSignature
 from game_core.bosses import special as S, orochi as O
+from online.adapters.core_adapter import OnlineGame
 from online.adapters.snapshot import encode_world
 from online.adapters.presentation import Presentation
 from online.shared.world import configure_world
@@ -584,6 +585,25 @@ class SnapshotTests(unittest.TestCase):
             presentation.apply(encode_world(game))
             music.assert_called_once_with(2, boss=False)
 
+    def test_infinite_boss_clear_delays_before_advancing_chapter(self):
+        previous_time = config.campaign_time_ms
+        self.addCleanup(setattr, config, 'campaign_time_ms', previous_time)
+        with patch('game_core.game.start_music'):
+            game = OnlineGame(mode='infinite')
+            game.add_player(2)
+            game._trigger_infinite_boss()
+            game._kill_boss()
+            snap = game.snapshot()
+            self.assertEqual(snap['stage'], 'transition')
+            self.assertIsNone(snap['transition_reward'])
+            self.assertEqual(snap['next_level_title'], '第 2 章')
+            self.assertEqual(game.chapter, 1)
+            config.campaign_time_ms = game.level_transition_end
+            game.update()
+            self.assertEqual(game.chapter, 2)
+            self.assertEqual(game.infinite_boss_index, 1)
+            self.assertEqual(game.infinite_background_level, 2)
+
     def test_shared_axe_is_visual_only_and_draw_never_simulates(self):
         from online.adapters.core_adapter import SharedReturningAxe
         g=self.campaign_boss(7)
@@ -602,5 +622,37 @@ class SnapshotTests(unittest.TestCase):
         self.assertIs(type(p.view.boss_projectiles[0]),S.ReturningAxe)
         self.assertIs(p.view.boss_projectiles[0].boss,p.view.boss)
         self.assertEqual(json.dumps(snapshot),raw)
+
+    def test_magnetic_storm_sparks_keep_velocity_and_match_host_pixels(self):
+        game = self.world()
+        ex = E.Explosion(220, 220, (192, 132, 255), 10, heavy=True, element='magnetic_storm')
+        ex.shockwave_radius = 96
+        ex.update()
+        game.explosions = [ex]
+        snap = encode_world(game)
+        raw = json.loads(json.dumps(snap))
+        view = Presentation(pygame.Surface((960, 720)))
+        view.apply(raw)
+        frames = []
+        for scene in (game, view.view):
+            frame = pygame.Surface((960, 720), pygame.SRCALPHA)
+            scene.explosions[0].draw(frame)
+            self.assertTrue(frame.get_bounding_rect())
+            frames.append(pygame.image.tostring(frame, 'RGBA'))
+        self.assertEqual(*frames)
+
+    def test_skill_nameplates_keep_char_slot_and_sub_across_snapshot(self):
+        from game_core.nameplate_hud import record_nameplate
+        game = self.world()
+        game.all_players[1].slot = 2
+        game.skill_nameplates = []
+        record_nameplate(game.skill_nameplates, 'ice', game.all_players[1], config.game_ticks())
+        snap = json.loads(json.dumps(encode_world(game)))
+        view = Presentation(pygame.Surface((960, 720)), integrated=True)
+        view.apply(snap, 1)
+        self.assertEqual(view.view.skill_nameplates[0]['char'], 'ice')
+        self.assertEqual(view.view.skill_nameplates[0]['slot'], 2)
+        self.assertIn('sub', view.view.skill_nameplates[0])
+        view.draw()
 
 if __name__=='__main__': unittest.main()

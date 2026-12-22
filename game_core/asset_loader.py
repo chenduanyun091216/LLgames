@@ -18,12 +18,12 @@ _IMAGE_CACHE = {}
 _PC_4K_IMAGE_CACHE = OrderedDict()
 _pc_4k_cache_bytes = 0
 PC_4K_IMAGE_CACHE_LIMIT = 512 * 1024 ** 2
-SCALE_CACHE_LIMIT = 48 * 1024 ** 2
+_BROWSER = sys.platform in ('emscripten', 'wasi')
+SCALE_CACHE_LIMIT = 48 * 1024 ** 2 if _BROWSER else 160 * 1024 ** 2
 _SCALED_CACHE = OrderedDict()
 _scaled_cache_bytes = 0
 _JPEG_FIRST = ('jpg', 'png')
 _PNG_FIRST = ('png', 'jpg')
-_BROWSER = sys.platform in ('emscripten', 'wasi')
 # The old local redraw has a visible matte. Repaired 4K art can still override the standard art.
 _LEGACY_4K_MATTE_DIGESTS = {
     'effects/lightning_reactor.png': 'f3aa99898e330ee3c4538c615491e57b5ac4a1426005534b8b9b24f78879b91e',
