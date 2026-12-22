@@ -3606,14 +3606,22 @@ class Boss:
         slam_active = slam_start is not None and 0 <= now - slam_start < self.axe_slam_duration
         flashing = self.laser_warning_start and (now - self.laser_warning_start) // 150 % 2 == 0
         if slam_active:
-            body_size = tuple(round(value * 1.35) for value in body_size)
+            body_size = tuple(round(value * 1.12) for value in body_size)
+        if self.bdef['key'] == 'boss_niu':
+            max_h = max(1, round(self.h * (1.35 if slam_active else 1.26) * visual_scale))
+            if body_size[1] > max_h:
+                ratio = max_h / body_size[1]
+                body_size = (max(1, round(body_size[0] * ratio)), max_h)
         image = sprite if render_surface else scale_surface_cached(sprite, body_size)
         if slam_active:
             image = _niu_slam_sprite(image)
         if flashing:
             image = _laser_flash_sprite(image)
         bsw, bsh = body_size
-        blit_lit_sprite(surf, image, (sprite_x - bsw // 2, sprite_y - bsh // 2), glow_c, 92,
+        draw_y = sprite_y - bsh // 2
+        if self.bdef['key'] == 'boss_niu' and self.y >= 0:
+            draw_y = max(4, draw_y)
+        blit_lit_sprite(surf, image, (sprite_x - bsw // 2, draw_y), glow_c, 92,
                         source=image if render_surface else None, logical_size=body_size)
         if self.laser_warning_start:
             elapsed = now - self.laser_warning_start

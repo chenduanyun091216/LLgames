@@ -223,6 +223,8 @@ class AnimationTests(unittest.TestCase):
                 patch.object(entities, 'blit_lit_sprite') as draw:
             boss.draw(canvas)
         self.assertGreater(draw.call_args.args[1].get_width(), boss.surface.get_width())
+        self.assertGreaterEqual(draw.call_args.args[2][1], 0)
+        self.assertLessEqual(draw.call_args.args[1].get_height(), round(boss.h * 1.35))
         self.assertEqual(draw.call_args.args[1].get_at((0, 0)).a, 0)
         original = pygame.Surface((1, 1), pygame.SRCALPHA)
         original.fill((200, 200, 200, 255))
@@ -322,7 +324,10 @@ class AnimationTests(unittest.TestCase):
         boss.entered = True
         right = boss._body_frame(1000)
         self.assertIsNotNone(special_bosses.image_asset('bosses/niu/boss_niu_scooter.png'))
+        self.assertIsNotNone(special_bosses.image_asset('bosses/niu/boss_niu_swim.png'))
         self.assertIsNot(boss._body_frame(1200), right)
+        swim_frames = [pygame.image.tostring(boss._body_frame(1000 + 150 * i), 'RGBA') for i in range(4)]
+        self.assertEqual(len(set(swim_frames)), 4)
         boss.running_left = True
         left = boss._body_frame(1000)
         self.assertEqual(pygame.image.tostring(left, 'RGBA'),

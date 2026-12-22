@@ -544,6 +544,7 @@ def _niu_shield_image(surf, width, height):
 
 
 class NiuBoss(Boss):
+    ENTRY_TOP = 54
     AXE_SLAM_CYCLE_MS = 1500
     AXE_SLAM_COUNT = 3
     AXE_SLAM_LAND_MS = 1100
@@ -631,10 +632,17 @@ class NiuBoss(Boss):
             super()._move(speed_mult, laser=laser)
 
     @staticmethod
-    @lru_cache(maxsize=10)
+    @lru_cache(maxsize=40)
     def _scooter_frame(sprite, lean, left):
         frame = pygame.transform.rotate(sprite, lean) if lean else sprite
         return pygame.transform.flip(frame, True, False) if left else frame
+
+    @staticmethod
+    @lru_cache(maxsize=4)
+    def _swim_frame(sheet, index):
+        width, height = sheet.get_width() // 2, sheet.get_height() // 2
+        row, column = divmod(index, 2)
+        return sheet.subsurface((column * width, row * height, width, height))
 
     @staticmethod
     @lru_cache(maxsize=4)
@@ -668,7 +676,11 @@ class NiuBoss(Boss):
                 return self._action_frame(sheet, pose)
             return None
         if self.entered:
-            sprite = image_asset('bosses/niu/boss_niu_scooter.png')
+            swim = image_asset('bosses/niu/boss_niu_swim.png')
+            if swim is not None:
+                sprite = self._swim_frame(swim, (now // 150) % 4)
+            else:
+                sprite = image_asset('bosses/niu/boss_niu_scooter.png')
             if sprite is not None:
                 lean = round(2 * math.sin(now * math.tau / 1200))
                 return self._scooter_frame(sprite, lean, self.running_left)

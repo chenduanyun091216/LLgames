@@ -482,6 +482,9 @@ def boss_pose(asset, unit, clock):
                 index = (1 if charging else min(3, 2 + since // 14)) if axe else (
                     2 if unit.get('move') == '车顶切割' else 3)
                 return quarter_pose(sheet, index)
+        swim = image_asset('bosses/niu/boss_niu_swim.png')
+        if swim is not None:
+            return quarter_pose(swim, clock // 9 % 4)
         return image_asset('bosses/niu/boss_niu_scooter.png')
     if asset == 'boss_mecha_lizard':
         return animation.frame(asset, 2 + clock // 9 % 3 if charging else 6 if since < 23 else clock // 28 % 2)

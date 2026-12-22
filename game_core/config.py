@@ -428,7 +428,7 @@ BOSS_DEFS = [
      'homing_chance': 0.28, 'laser_chance': 0.035, 'final_boss': True, 'size': (180, 160)},
     {'key': 'boss_niu',      'name': '烈焰牛魔·焚岳', 'enemy_key': 'shark',
      'base_hp': 105, 'fixed_hp': 300, 'speed': 1.65, 'attack_interval': 3000, 'projectile_count': 6,
-     'size': (168, 150)},
+     'size': (196, 175)},
     {'key': 'boss_zongzong', 'name': '双粽统帅·粽粽', 'enemy_key': 'zongzong',
      'base_hp': 150, 'fixed_hp': 400, 'speed': 1.18, 'attack_interval': 1900, 'projectile_count': 6,
      'size': (128, 118), 'sprite_asset': 'bosses/zongzong.png', 'sprite_key': 'zongzong'},
