@@ -1,9 +1,13 @@
 """Render authoritative combat events once on each side-scrolling client."""
+from functools import lru_cache
 import math
+
+from ...asset_loader import image_asset
 
 from ...config import RIFLE_BLAST_RADIUS
 from ...entities import Explosion, add_defeat_effect, add_hit_effect
 from ...sounds import play_sound
+from ...sprites import _circle
 from .effect_art import effect_beam, effect_sprite, effect_trail
 from .tactical import ARC
 
@@ -213,13 +217,27 @@ PLAYER_ROUNDS = {'pistol': ('amber_bolt', 26, 12), 'rifle': ('cyan_bolt', 39, 14
                  'shotgun': ('amber_bolt', 23, 15), 'sniper': ('beam', 53, 17)}
 FLIGHT_ART = {
     'grenade': ('effects/fisher_grenade.png', 27, 27),
-    'fireball': ('blast', 35, 35),
-    'fire_rocket': ('effects/sniper_upgrade_missile.png', 47, 16),
+    'fireball': ('effects/skills/fireball.png', 36, 36),
+    'fire_rocket': ('effects/skills/fire-rocket.png', 18, 54),
     'ice_ball': ('effects/skills/ice-orb.png', 33, 33),
 }
 
 
 def draw_round(target, bullet):
+    if getattr(bullet, 'rifle_explosive', False):
+        rad = math.radians(bullet.angle)
+        dx, dy = -math.sin(rad), math.cos(rad)
+        head = (int(bullet.x), int(bullet.y))
+        scale = max(1.0, bullet.radius / 10)
+        core = max(4, round(bullet.radius * 0.65))
+        length = round(19 * scale)
+        for fraction, alpha, k in ((1.0, 55, 3), (0.7, 100, 2), (0.4, 160, 1)):
+            trail = (int(bullet.x + dx * length * fraction), int(bullet.y + dy * length * fraction))
+            _circle(target, (*bullet.color, alpha), trail, max(2, round(core - k * scale)))
+        _circle(target, bullet.color, head, core)
+        offset = round(2 * scale)
+        _circle(target, (255, 248, 232), (head[0] - offset, head[1] - offset), max(2, offset))
+        return
     bullet.draw(target)
 
 
@@ -269,7 +287,15 @@ def draw_skill(target, effect, camera, tick):
         draw_tactical(target, kind, x, y, dx, dy, age)
     elif kind in FLIGHT_ART:
         art, width, height = FLIGHT_ART[kind]
-        angle = age // 2 * 15 if kind == 'grenade' else 5 * round(math.degrees(math.atan2(-dy, dx)) / 5)
+        if kind == 'grenade':
+            angle = age // 2 * 15
+        elif kind == 'fireball':
+            angle = (age * 14) % 360
+        elif kind == 'fire_rocket':
+            # Native fire-rocket.png points straight up (+90° relative to +X).
+            angle = 5 * round(math.degrees(math.atan2(-dy, dx)) / 5) - 90
+        else:
+            angle = 5 * round(math.degrees(math.atan2(-dy, dx)) / 5)
         effect_sprite(target, art, x, y, width, height, angle=angle)
     elif kind == 'ice_freeze':
         size = 54 + 7 * age
@@ -288,7 +314,21 @@ def draw_bomber(target, x, y, age):
     effect_sprite(target, 'modes/run_gun/airstrike_bomber.png', x, y, 192, 74)
 
 
+@lru_cache(maxsize=1)
+def _fire_armor_frames(atlas):
+    width, height = atlas.get_width() // 6, atlas.get_height() // 4
+    return tuple(atlas.subsurface((column * width, row * height, width, height))
+                 for row in range(4) for column in range(6))
+
+
 def draw_fire_shield(target, x, y, tick, low):
-    size = 82 + 4 * math.sin(tick * .2)
-    effect_sprite(target, 'effects/fire_armor.png', x, y - (20 if low else 32), size,
-                  size * (.7 if low else 1), opacity=222)
+    center_y = y - (20 if low else 32)
+    size = (86 if not low else 76) + 4 * math.sin(tick * .2)
+    height = size * (.76 if low else 1.0)
+    atlas = image_asset('effects/skills/fire-armor-frames.png')
+    if atlas is not None:
+        frames = _fire_armor_frames(atlas)
+        frame = frames[(tick // 2) % len(frames)]
+        effect_sprite(target, frame, x, center_y, size * 1.15, height * 1.15, opacity=200)
+    effect_sprite(target, 'effects/skills/fire-armor-ring.png', x, center_y, size, height,
+                  angle=(tick * 3) % 360, opacity=235)

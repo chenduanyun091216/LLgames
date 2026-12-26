@@ -2121,9 +2121,12 @@ class Game:
             self.player_hp = min(self.player_hp, self.max_player_hp)
             self.water_temp_hp_until = 0
 
+    def _water_temp_hp_duration(self):
+        return 15000 if self.infinite_mode else 8000
+
     def _apply_water_heal(self, target, now):
         if self.player_hp >= self.max_player_hp:
-            self._heal_player(1, temporary_ms=15000 if self.infinite_mode else 8000)
+            self._heal_player(1, temporary_ms=self._water_temp_hp_duration())
         else:
             self._heal_player(1)
         self.player_invincible_until = max(self.player_invincible_until, now + (2000 if self.infinite_mode else 800))
@@ -3067,12 +3070,6 @@ class Game:
         self._hit_target(e, sp.combat_credit, 'sniper', self._skill_projectile_damage(sp, e, now))
         sp.hit_targets.add(id(e))
         sp.damage *= 0.7
-        if not e.burning:
-            e.burning = True; e.burn_start = now; e.last_burn_tick = now
-        e.burn_duration = 1000
-        e.burn_damage = True
-        e.burn_owner = sp.owner
-        e.burn_credit = sp.combat_credit
         self._spawn_hit_effect(sp.x, sp.y, (255, 130, 35), e.is_large, element='fire')
         self._play_skill_hit_sound(now)
         if e.is_killed('sniper'):
@@ -3086,14 +3083,6 @@ class Game:
         self._hit_target(self.boss, sp.combat_credit, 'sniper', damage, hit_rect=sp.rect())
         sp.hit_targets.add(id(self.boss))
         sp.damage *= 0.7
-        if not getattr(self.boss, 'burning', False):
-            self.boss.burning = True
-            self.boss.burn_start = now
-            self.boss.last_burn_tick = now
-        self.boss.burn_duration = 1000
-        self.boss.burn_owner = sp.owner
-        self.boss.burn_credit = sp.combat_credit
-        self.boss.burn_hit_rect = sp.rect()
         self._settle_boss_if_killed()
 
     def _explode_fire_rocket(self, sp, now, include_boss=False, *, radius=44):
@@ -3391,8 +3380,6 @@ class Game:
             child.radius = 6
             child.speed = 7
             self.bullets.append(child)
-        if bullet.character == 'fire':
-            bullet.damage *= 1.5 if self.infinite_mode else 1.2
         if self.infinite_mode and now < bullet.source_player.water_boost_until:
             bullet.damage *= 1.5
         self._explode_fire_rocket(bullet, now, self.state == GameState.BOSS_FIGHT,
@@ -3403,8 +3390,6 @@ class Game:
         if target is not None and target is getattr(b, 'sniper_original_target', None):
             damage *= config.SNIPER_RETURN_DAMAGE_MULT
         shooter = getattr(b, 'source_player', self.player)
-        if b.character == 'fire':
-            damage *= 1.5 if self.infinite_mode else 1.2
         if self.infinite_mode and now < shooter.water_boost_until:
             damage *= 1.5
         return damage * self._attack_damage_mult(shooter, now)
@@ -3418,6 +3403,8 @@ class Game:
             self.combat_stats.record(credit, damage)
 
     def _hit_target(self, target, credit, weapon, damage, **kwargs):
+        if config.game_ticks() < getattr(target, 'fire_mark_until', 0):
+            damage *= 1.2
         if isinstance(target, Enemy):
             before = target.remaining_health(weapon)
             target.hit_by(weapon, damage, **kwargs)
@@ -3441,7 +3428,15 @@ class Game:
         damage = self._bullet_damage(b, now)
         credit = self._bullet_combat_credit(b)
         if target is self.boss:
+            previous_hp = self.boss.hp
             self._hit_target(self.boss, credit, 'rifle', damage, source='bullet', hit_rect=b.rect())
+            if self.boss.hp < previous_hp:
+                if b.character == 'ice':
+                    self.boss.apply_slow(now, 2000, 0.5)
+                elif getattr(b, 'gift_kind', None) == 'ice':
+                    self.boss.apply_slow(now, 4000, 0.7)
+                elif b.character == 'fire':
+                    self.boss.fire_mark_until = now + 2000
         else:
             self._apply_bullet_passive(target, b, now)
         explosion = Explosion(b.x, b.y, (255, 80, 35), 26, element='fire')
@@ -3466,25 +3461,22 @@ class Game:
     def _apply_bullet_passive(self, e, b, now):
         shooter = getattr(b, 'source_player', self.player)
         credit = self._bullet_combat_credit(b)
+        if getattr(b, 'gift_kind', None) == 'ice' and self.infinite_mode:
+            e.frozen = True
+            e.frozen_until = now + 2000
+        self._hit_target(e, credit, b.weapon_name, self._bullet_damage(b, now, e))
         if b.character == 'fire':
-            if not e.burning:
-                e.burning = True; e.burn_start = now; e.last_burn_tick = now
-                e.burn_damage = False
+            e.fire_mark_until = now + 2000
         elif b.character == 'ice':
-            duration, multiplier = (4000, 0.7) if self.infinite_mode else (2500, 0.75)
-            e.apply_slow(now, duration, multiplier)
+            e.apply_slow(now, 2000, 0.5)
             e.snowflake_until = now + 900
         elif b.character == 'water':
-            e.water_mark_until = now + 900
+            e.water_mark_until = now + 2000
         elif b.character == 'radiation':
             e.infected = True
             e.infected_weapon = b.weapon_name
             e.infected_owner = shooter
             e.infected_credit = credit
-        if getattr(b, 'gift_kind', None) == 'ice' and self.infinite_mode:
-            e.frozen = True
-            e.frozen_until = now + 2000
-        self._hit_target(e, credit, b.weapon_name, self._bullet_damage(b, now, e))
         if not self.infinite_mode and getattr(b, 'gift_kind', None) == 'ice':
             e.apply_slow(now, 2500, 0.75)
             if not e.is_large and not e.is_zongzong and not e.frozen:
@@ -4495,8 +4487,12 @@ class Game:
                     self.bullets.remove(b)
                     damaged = self.boss.hp < previous_hp
                     if damaged:
-                        if b.character == 'ice' or getattr(b, 'gift_kind', None) == 'ice':
+                        if b.character == 'ice':
+                            self.boss.apply_slow(now, 2000, 0.5)
+                        elif getattr(b, 'gift_kind', None) == 'ice':
                             self.boss.apply_slow(now, 4000, 0.7)
+                        elif b.character == 'fire':
+                            self.boss.fire_mark_until = now + 2000
                     if damaged or reflected:
                         play_sound('hit')
                         self._spawn_hit_effect(b.x, b.y, self._bullet_hit_color(b), True, element=b.gift_kind or b.character)
@@ -5353,12 +5349,15 @@ class Game:
         self.enemies.remove(e); self.kill_count += credit; self.level_kills += credit
         if not self.infinite_mode:
             self.campaign_enemies_defeated += 1
-        if credit and any(player.character == 'water' for player in self.players):
+        now = config.game_ticks()
+        if credit and now < getattr(e, 'water_mark_until', 0):
             self.water_passive_kills += 1
-            if self.infinite_mode and self.water_passive_kills % 10 == 0:
-                self._heal_player(1, increase_max=True)
-            elif not self.infinite_mode and self.water_passive_kills in (14, 28):
-                self._heal_player(1)
+            if self.water_passive_kills % 20 == 0:
+                if self.player_hp >= self.max_player_hp:
+                    self._heal_player(1, temporary_ms=self._water_temp_hp_duration())
+                else:
+                    self._heal_player(1)
+                self.water_heal_effects.append((self.player, now))
         self.score += gold * (10 if self.infinite_mode else 1)
         if self.spawn_decrease:
             self.spawn_interval = max(self.min_spawn_interval, self.spawn_interval - self.spawn_decrease)
@@ -5404,22 +5403,27 @@ class Game:
             self._heal_player(1)
             self.particles.append(Particle(cx, cy, (100, 255, 120), 18))
         if e.infected:
-            blast_weapon = e.infected_weapon
-            now = config.game_ticks()
-            damage = 2 * self._attack_damage_mult(e.infected_owner, now)
+            blast_weapon = 'pistol'
+            damage = 2.0 + 0.10 * e.max_health('pistol')
             self.explosions.append(Explosion(cx, cy, (120, 255, 80), 32))
             self.explosions.append(Explosion(cx, cy, (190, 80, 255), 24))
             self.particles.append(Particle(cx, cy, (120, 255, 80), 28))
             self.particles.append(Particle(cx, cy, (190, 80, 255), 18))
             for other in self.enemies[:]:
-                if math.hypot(other.x-cx, other.y+other.h//2-cy) < (130 if self.infinite_mode else 100):
+                if math.hypot(other.x - cx, other.y + other.h // 2 - cy) <= 120:
                     if self._show_immune(other):
                         continue
                     self._hit_target(other, getattr(e, 'infected_credit', None), blast_weapon, damage)
-                    self._spawn_hit_effect(other.x, other.y+other.h//2, (120, 255, 80), other.is_large)
+                    self._spawn_hit_effect(other.x, other.y + other.h // 2, (120, 255, 80), other.is_large)
                     self._play_skill_hit_sound(now)
                     if other.is_killed(blast_weapon):
                         self._kill_enemy(other)
+            if self.boss:
+                hitbox = self._boss_hitbox_in_radius(cx, cy, 120, source='skill')
+                if hitbox:
+                    self._hit_target(self.boss, getattr(e, 'infected_credit', None), blast_weapon, damage,
+                                     source='skill', hit_rect=hitbox)
+                    self._settle_boss_if_killed()
         if e.factory_kind == 'original' and not linked:
             self._split_factory_enemy(e, config.game_ticks())
 

@@ -495,7 +495,7 @@ class SideViewTests(unittest.TestCase):
     def test_opening_turret_is_in_the_default_horizontal_firing_lane(self):
         game = RunGun()
         game.keys = {pygame.K_j}
-        for _ in range(180):
+        for _ in range(260):
             game.step()
         self.assertEqual(game.encounter.units[0]['hp'], 0)
 
@@ -694,7 +694,7 @@ class SideViewTests(unittest.TestCase):
         game.x, game.y = 4080, 337
         game.facing = -1
         game.keys = {pygame.K_j}
-        for _ in range(130):
+        for _ in range(200):
             game.step()
         self.assertEqual(turret['hp'], 0)
 
@@ -808,7 +808,7 @@ class SideViewTests(unittest.TestCase):
                     game.frame([pygame.event.Event(pygame.KEYDOWN, key=key)
                                 for key in (pygame.K_d, pygame.K_SPACE, pygame.K_j)], 1 / 60, False, None)
                     game.frame([pygame.event.Event(pygame.KEYUP, key=pygame.K_j)], 4 / 60, False, None)
-                    for _ in range(4):
+                    for _ in range(8):
                         game.frame([], 4 / 60, False, None)
                     previous = game.player.last_shot_time
                     game.frame([pygame.event.Event(kind, pos=(100, 160), button=1)
@@ -817,14 +817,14 @@ class SideViewTests(unittest.TestCase):
                     self.assertLess(aimed[0], 0)
                     self.assertFalse(game.grounded)
                     self.assertEqual(game.player.last_shot_time, previous)
-                    game.frame([], 3 / 60, False, None)
-                    self.assertEqual(game.player.last_shot_time, previous + 400)
+                    game.frame([], 2 / 60, False, None)
+                    self.assertEqual(game.player.last_shot_time, previous + 650)
                     self.assertEqual(game.aim, aimed)
                     self.assertGreater(game.vx, 0)
                     self.assertFalse(game.pressed('shoot'))
 
     def test_room_late_shot_waits_once_and_reset_cancels_it(self):
-        for tap_tick, reset, second_shot in ((20, False, True), (10, False, False), (20, True, False)):
+        for tap_tick, reset, second_shot in ((35, False, True), (20, False, False), (35, True, False)):
             with self.subTest(tap_tick=tap_tick, reset=reset):
                 room = RunGunRoom()
                 actor = room.actors[0]
@@ -845,12 +845,29 @@ class SideViewTests(unittest.TestCase):
                     room.set_input(1, 0, 0, False)
                 for _ in range(4):
                     room.step()
-                self.assertEqual(actor.player.last_shot_time, first_shot + 400 if second_shot else first_shot)
+                self.assertEqual(actor.player.last_shot_time, first_shot + 650 if second_shot else first_shot)
                 if second_shot:
                     self.assertEqual(actor.aim, (-1, -.5))
-                for _ in range(26):
+                for _ in range(42):
                     room.step()
-                self.assertEqual(actor.player.last_shot_time, first_shot + 400 if second_shot else first_shot)
+                self.assertEqual(actor.player.last_shot_time, first_shot + 650 if second_shot else first_shot)
+
+    def test_fire_rate_is_reduced_by_thirty_percent(self):
+        for weapon, spec in config.WEAPON_DEFS.items():
+            with self.subTest(weapon=weapon):
+                game = RunGun(auto_fire=False)
+                game.player.current_weapon = weapon
+                game.keys = {pygame.K_j}
+                game.step()
+                first = game.player.last_shot_time
+                self.assertEqual(first, 16)
+                expected_delay = spec.fire_rate / 0.7
+                while game.player.last_shot_time == first:
+                    game.step()
+                second = game.player.last_shot_time
+                prev_now = (game.tick - 1) * 1000 // 60
+                self.assertLess(prev_now - first, expected_delay)
+                self.assertGreaterEqual(second - first, expected_delay)
 
     def test_keyboard_jump_holds_through_the_room_input(self):
         client = RunGun()

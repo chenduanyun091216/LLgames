@@ -25,7 +25,8 @@ MORTAR_FLIGHT = 54
 AIRSTRIKE_FLIGHT, AIRSTRIKE_AFTERGLOW = 54, 16
 AIRSTRIKE_REACH, AIRSTRIKE_RADIUS, AIRSTRIKE_DAMAGE = 520, 82, 4
 TURRET_LOADS = (Round.PULSE, Round.CINDER, Round.PULSE, Round.MINE,
-                Round.FROST, Round.MINE, Round.CAPSULE, Round.CINDER, Round.CAPSULE, Round.HEAVY)
+                Round.FROST, Round.MINE, Round.CAPSULE, Round.CINDER, Round.CAPSULE, Round.HEAVY,
+                Round.CAPSULE, Round.HEAVY)
 WARNINGS = {'shockwave': '跃过冲击波', 'drill': '避开钻击', 'geyser': '离开水柱',
             'steam': '蒸汽泄放', 'surge': '倒灌 · 去高处', 'mortar': '炮击落点', 'anchor': '锚索破甲板'}
 ZONE_SIZE = {'shockwave': (44, 70), 'drill': (52, 314), 'geyser': (62, 276),

@@ -197,7 +197,31 @@ def lift(surface, scene, finish):
             effect_sprite(surface, 'debris', x, y, 53, 52, angle=8 * (scene.clock // 3 % 45))
 
 
-PAINTERS = (harbor, gantry, tunnel, drydock, glacier, railway, lighthouse, pump, temple, lift)
+def mycelium(surface, scene, finish):
+    for i, (x, y) in enumerate(scene.plan.marks):
+        piece(surface, 'power_relay', x, y, 42, 66)
+        if i < scene.mark:
+            effect_sprite(surface, 'water_aura', x, y - 46, 52, 52, opacity=165)
+        elif i == scene.mark:
+            marker(surface, x, y - 82, f'孢囊 {i + 1}', scene.near_target())
+    if scene.arrival:
+        effect_sprite(surface, 'water_aura', scene.x, scene.y - 30, 84 + finish * 40, 84 + finish * 40, opacity=150)
+    operator(surface, scene)
+
+
+def skyisland(surface, scene, finish):
+    for i, (x, y) in enumerate(scene.plan.marks):
+        bob = 3 * math.sin(scene.clock / 16 + i)
+        color = MINT if i < scene.mark else AMBER
+        bitmap_ui.stamp(surface, 'ring', (x - 42, y - 42 + bob, 84, 84), color)
+        if i == scene.mark:
+            marker(surface, x, y - 62 + bob, f'风环 {i + 1}', True)
+    bob = 2.5 * math.sin(scene.clock / 14)
+    piece(surface, 'sortie_bomber', scene.x + finish * 64, scene.y + 24 + bob, 146, 62, left=scene.facing < 0)
+
+
+PAINTERS = (harbor, gantry, tunnel, drydock, glacier, railway, lighthouse, pump, temple, lift,
+            mycelium, skyisland)
 
 
 def draw_rescue(surface, scene):

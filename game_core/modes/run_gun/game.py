@@ -30,6 +30,7 @@ class RunGun:
     WIDTH, HEIGHT = 960, 540
     SHOT_RANGE = {'pistol': WIDTH * 2, 'rifle': 1620, 'shotgun': 610, 'sniper': 2400}
     SHOT_SPEED_SCALE = 0.8
+    FIRE_RATE_SCALE = 0.7
     SHOT_BUFFER_TICKS = 5
     SHOTGUN_SPREAD = (-18, -9, 0, 9, 18)
     RIFLE_FIREBALL_CHANCE = .20
@@ -53,7 +54,7 @@ class RunGun:
             self.player.owned_weapons = player.owned_weapons.copy()
             self.player.owned_characters = player.owned_characters.copy()
             self.player.weapon_upgrades = player.weapon_upgrades.copy()
-        self.player.last_shot_time = -1000
+        self.player.last_shot_time = -2000
         self.cast_ready = {}
         self.effects = []
         self.tactical_rounds = []
@@ -552,7 +553,7 @@ class RunGun:
         manual = self.pressed('shoot')
         if casting or not (manual or self.auto_fire or self.buffered_shot is not None):
             return None
-        if laser_mode or self.player.can_shoot(now):
+        if laser_mode or self.player.can_shoot(now, interval_multiplier=1 / self.FIRE_RATE_SCALE):
             # A held trigger tracks live aim. A released tap keeps its original aim.
             if self.buffered_shot is not None and not manual:
                 aim = self.buffered_shot[1]
@@ -699,7 +700,11 @@ class RunGun:
         cast = self.player.animation_skill_at
         casting = cast is not None and now - cast < CAST_POSE_MS
         laser_mode = now < self.radiation.laser_until
-        shot_aim = self._shot_aim(aim, now, casting=casting, laser_mode=laser_mode)
+        if self.climbing:
+            self.buffered_shot = None
+            shot_aim = None
+        else:
+            shot_aim = self._shot_aim(aim, now, casting=casting, laser_mode=laser_mode)
         self.aim = aim_x, aim_y = shot_aim or aim
         self.facing = aim_facing(self.aim, self.facing)
         laser_muzzle = None
@@ -732,7 +737,7 @@ class RunGun:
                             shot.damage = config.SNIPER_MISSILE_DAMAGE[0]
                     elif shot.weapon_name == 'rifle' and random.random() < self.RIFLE_FIREBALL_CHANCE:
                         shot.rifle_explosive = True
-                        shot.radius, shot.color = 30, RIFLE_FIREBALL_COLOR
+                        shot.radius, shot.color = 16, RIFLE_FIREBALL_COLOR
                     shot.spawn_time = now
                     shot.max_lifetime = math.ceil(self.SHOT_RANGE[shot.weapon_name] * 1000 / (60 * shot.speed))
                     self.bullets.append(shot)

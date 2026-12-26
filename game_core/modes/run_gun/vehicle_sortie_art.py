@@ -80,7 +80,7 @@ def impact(s, spark, cam, clock, *, missile=False):
 def avatar(s, episode, x, y, facing=1, *, climbing=False):
     pose = climb_pose(y) if climbing else 'run' if episode.clock//9%2 else 'idle'
     image = image_asset(hero_asset(getattr(episode, 'operator', None), pose))
-    sprite(s, image, x, y, 49 if climbing else 55, 69, facing<0)
+    sprite(s, image, x, y + (3 if climbing else 0), 60 if climbing else 55, 85 if climbing else 69, facing<0)
 
 
 def water(s, cam, t):

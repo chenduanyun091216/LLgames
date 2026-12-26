@@ -38,6 +38,10 @@ RESCUES = (
            (148, 368), ((388, 368), (695, 368))),
     Rescue('升至撤离层', '升降台自动上行，左右避开落石，也可开火击碎', '舱顶炮', '已到达撤离层',
            (480, 403), ()),
+    Rescue('净化孢子桥', '沿菌桥向右走，按交互净化两枚发光孢囊', '净化孢囊', '排风已重启',
+           (146, 392), ((402, 392), (710, 392))),
+    Rescue('穿越云端风环', '驾驶滑翔艇依次穿过两道晴空风环', '', '空运艇已接应',
+           (138, 300), ((435, 240), (748, 326))),
 )
 
 LIFT_WAVES = ((38, 480), (138, 340), (238, 624))
@@ -101,9 +105,9 @@ class RescueScene:
         return self.plan.title + count, self.plan.order
 
     def move(self, pad):
-        free = self.stage in (0, 2, 6)
+        free = self.stage in (0, 2, 6, 11)
         dx, dy = pad.dx, pad.dy if free else 0
-        speed = (3.6 if self.stage in (3, 7, 8) else 4.4) / max(1, math.hypot(dx, dy))
+        speed = (3.6 if self.stage in (3, 7, 8, 10) else 4.4) / max(1, math.hypot(dx, dy))
         left, right = (194, 765) if self.stage == 9 else (68, 875)
         if self.stage == 0 and not self.mark:
             right = self.plan.marks[0][0] - 75
@@ -112,7 +116,7 @@ class RescueScene:
         old = self.x, self.y
         self.x = max(left, min(right, self.x + dx * speed))
         if free:
-            top, bottom = (184, 460) if self.stage == 2 else (315, 425)
+            top, bottom = (140, 430) if self.stage == 11 else ((184, 460) if self.stage == 2 else (315, 425))
             self.y = max(top, min(bottom, self.y + dy * speed))
         if dx:
             self.facing = 1 if dx > 0 else -1
@@ -182,7 +186,7 @@ class RescueScene:
             finished = self.harbor(pad)
         elif self.stage == 9:
             finished = self.lift(pad)
-        elif self.near_target() and (pad.use or self.stage == 6):
+        elif self.near_target() and (pad.use or self.stage in (6, 11)):
             self.work += 1
             if self.stage == 7 and self.work < VALVE_TICKS:
                 return False

@@ -8,9 +8,9 @@ from .sorties import Sortie
 
 WINCH_TICKS = 12 * 60
 WAVE_TIMES = (48, 6 * 60)
-VALVE_STAGES = (1, 3, 7)
+VALVE_STAGES = (1, 3, 7, 10)
 CORE_STAGES = (2, 5, 8)
-SIGNAL_STAGES = (6, 9)
+SIGNAL_STAGES = (6, 9, 11)
 VALVE_TICKS, CORE_DAMAGE, SIGNAL_TICKS = 24, 10, 72
 SUPPLY_REACH, VALVE_REACH, SIGNAL_REACH, WINCH_REACH = 52, 45, 54, 56
 REVIVE_REACH = 75
@@ -68,16 +68,22 @@ class Evacuation:
                 continue
             self.crew_released[i] = encounter.clock
             recruit = self.crew_recruits[i]
-            if recruit is not None and recruit not in inventory.owned_characters:
-                inventory.owned_characters.append(recruit)
+            if recruit is not None:
+                if recruit not in inventory.owned_characters:
+                    inventory.owned_characters.append(recruit)
+                operator.command('hero', recruit)
             for ally in living:
                 ally.support_ammo += supply.charges
             encounter.effect('evac_cargo', (x, floor - 32), supply.color)
             encounter.call_airstrike(operator)
         for i, (weapon, x, floor) in enumerate(self.weapon_pickups):
-            if weapon not in inventory.owned_weapons and self.operated(grounded, x, floor, 28):
+            if weapon in inventory.owned_weapons:
+                continue
+            picker = next((actor for actor in grounded if self.operated((actor,), x, floor, 28)), None)
+            if picker is not None:
                 inventory.owned_weapons.append(weapon)
                 self.weapon_collected[i] = encounter.clock
+                picker.command('weapon', weapon)
                 encounter.effect('evac_objective', (x, floor - 21), config.WEAPON_DEFS[weapon].color)
         if self.stage in SIGNAL_STAGES and encounter.boss['hp'] <= 0 and self.objectives[0] < SIGNAL_TICKS:
             if self.operated(operators, self.exit_x - 130, 400, SIGNAL_REACH):

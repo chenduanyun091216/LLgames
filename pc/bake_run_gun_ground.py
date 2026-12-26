@@ -10,10 +10,13 @@ from game_core.modes.run_gun.terrain_art import CHUNK_WIDTH as WIDTH, COLUMNS, G
 
 
 ART = Path(__file__).resolve().parents[1] / 'assets/images/modes/run_gun'
-MATERIALS = ('steel', 'steel', 'rock', 'masonry', 'ice', 'steel', 'masonry', 'rock', 'masonry', 'steel')
+MATERIALS = ('steel', 'steel', 'rock', 'masonry', 'ice', 'steel', 'masonry', 'rock', 'masonry', 'steel',
+             'fungus', 'skyrock')
 TONES = ((175,182,183), (155,185,182), (134,174,179), (181,179,164), (178,214,230),
-         (215,153,121), (154,165,190), (214,148,127), (145,188,160), (146,166,207))
-SHELVES = {'steel': 'walkway', 'rock': 'basalt_shelf', 'ice': 'glacier_shelf', 'masonry': 'viaduct'}
+         (215,153,121), (154,165,190), (214,148,127), (145,188,160), (146,166,207),
+         (156,218,196), (234,214,172))
+SHELVES = {'steel': 'walkway', 'rock': 'basalt_shelf', 'ice': 'glacier_shelf', 'masonry': 'viaduct',
+           'fungus': 'fungal_cap', 'skyrock': 'sky_deck'}
 
 
 def bake(stage, directory):

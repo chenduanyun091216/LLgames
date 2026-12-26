@@ -94,7 +94,8 @@ def worker(s, e, x, swimming=False):
     climbing = e.phase in ('wire', 'armed') and UPPER < e.y < LOWER
     pose = (climb_pose(e.y) if climbing else 'low' if e.riding >= 0
             else 'run' if e.tick // 8 % 2 else 'idle')
-    pic(s, hero_asset(getattr(e, 'operator', None), pose), x, e.y-22, 32 if climbing else 36, 45, e.facing < 0)
+    pic(s, hero_asset(getattr(e, 'operator', None), pose), x, e.y - (26 if climbing else 22),
+        39 if climbing else 36, 55 if climbing else 45, e.facing < 0)
 
 
 def sub(s, x, y, tick, face=1):

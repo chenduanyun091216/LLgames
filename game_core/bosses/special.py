@@ -690,8 +690,6 @@ class NiuBoss(Boss):
         if now < self.next_hazard_time:
             return False
         interval = self.attack_interval
-        if now < self.slowed_until:
-            interval /= self.slow_mult
         return self.entered and now - self.last_attack_time >= interval
 
     def launch_shield_shards(self):

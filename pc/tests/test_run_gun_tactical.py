@@ -144,7 +144,7 @@ class TacticalWeaponsTests(unittest.TestCase):
         actor.command('weapon', 'rifle')
         target = self.dummy(world, 265, 370)
         target['fire'] = world.clock + 80
-        for _ in range(48):
+        for _ in range(65):
             actor.step()
         self.assertEqual(target['fire'], 0)
         self.assertLess(target['interrupted'], world.clock)

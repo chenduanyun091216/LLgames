@@ -13,6 +13,8 @@ from .scenery import scenery_link, scenery_sprite
 STONE = {'culvert', 'bastion', 'spiral', 'beacon', 'cascade', 'sanctum'}
 ROCK = {'reef', 'rift', 'ridge', 'grotto', 'vent'}
 TRAIN = {'freight', 'hopper', 'boiler'}
+FUNGUS = {'canopy', 'mycelia'}
+SKY = {'skybridge', 'citadel'}
 LANDMARK = {
     'cantilever': ('crane', 320, 225), 'cascade': ('tunnel', 271, 176),
     'hull': ('route_wreck', 420, 224), 'hold': ('crane', 280, 210),
@@ -26,6 +28,8 @@ LANDMARK = {
     'beacon': ('route_lighthouse', 290, 343),
     'vent': ('lift', 182, 231), 'sanctum': ('tunnel', 362, 225),
     'caisson': ('crane', 280, 262),
+    'canopy': ('route_mushroom', 360, 275), 'mycelia': ('route_mushroom', 300, 230),
+    'skybridge': ('route_windmill', 330, 270), 'citadel': ('route_windmill', 390, 315),
 }
 
 
@@ -46,6 +50,17 @@ def draw_weather(surface, stage, camera, tick):
             y = (i * 87 + tick * (.65 + i % 3 * .3)) % 540
             size = 3 + i % 3
             scenery_sprite(surface, 'snowflake', (x, y, size, size))
+        elif stage == 10:
+            x = (i * 139 - camera * .22 + 16 * math.sin(tick / 68 + i * .7)) % width
+            y = (i * 79 - tick * (.32 + i % 3 * .14)) % 540
+            size = 6 + i % 4 * 2
+            tint = (102, 250, 214) if i % 3 else (228, 132, 255)
+            scenery_sprite(surface, 'spore', (x, y, size, size), tint=tint)
+        elif stage == 11:
+            x = (i * 197 - camera * .32 - tick * (3.6 + i % 3 * 1.1)) % (width + 64) - 32
+            y = (i * 73 + 6 * math.sin(tick / 60 + i)) % 440 + 20
+            w = 34 + i % 3 * 14
+            scenery_sprite(surface, 'wind_streak', (x, y, w, 5))
         elif stage in (5, 7):
             x = (i * 173 - camera * .25 - tick * (1.7 + i % 2)) % width
             effect_sprite(surface, 'muzzle', x, 514 - (i * 67 + tick * .65) % 252, 7, 3, opacity=145)
@@ -97,9 +112,11 @@ def draw_span(surface, span, terrain, camera, stage):
     if style == 'step':
         scenery_sprite(surface, 'deck_step', (x, y, width, 32))
         return
-    art = ('viaduct' if style in STONE else 'glacier_shelf' if style in ROCK and stage == 4
+    art = ('fungal_cap' if style in FUNGUS or (stage == 10 and style == 'grotto')
+           else 'sky_deck' if style in SKY or (stage == 11 and style in ('cantilever', 'beacon'))
+           else 'viaduct' if style in STONE else 'glacier_shelf' if style in ROCK and stage == 4
            else 'basalt_shelf' if style in ROCK else 'train_car' if style in TRAIN else 'walkway')
-    pieces = max(1, round(width / (220 if style in ROCK else 170)))
+    pieces = max(1, round(width / (220 if style in (ROCK | FUNGUS | SKY) else 170)))
     for i in range(pieces):
         left, right = round(i * width / pieces), round((i+1) * width / pieces)
         if x + right < surface.visible.left or x + left > surface.visible.right:
@@ -117,6 +134,10 @@ def draw_bulkhead(surface, wall, stage, camera):
         return
     if stage == 4:
         scenery_sprite(surface, 'glacier_shelf', (x, y, w, h))
+    elif stage == 10:
+        scenery_sprite(surface, 'fungal_cap', (x, y, w, h))
+    elif stage == 11:
+        scenery_sprite(surface, 'sky_deck', (x, y, w, h))
     else:
         scenery_sprite(surface, 'bulkhead_hatch', (x, y, w, h))
 
@@ -139,6 +160,10 @@ def draw_mover(surface, stage, rect, camera):
         scenery_sprite(surface, 'winch_wheel', (x+w/2-6, y-84, 12, 12))
         if stage == 4:
             scenery_sprite(surface, 'glacier_shelf', (x, y, w, 26))
+        elif stage == 10:
+            scenery_sprite(surface, 'fungal_cap', (x, y, w, 28))
+        elif stage == 11:
+            scenery_sprite(surface, 'sky_deck', (x, y, w, 28))
         else:
             scenery_sprite(surface, 'rail_mover', (x, y-4, w, 32))
 

@@ -14,6 +14,8 @@ STAGES = (
     ('地热裂谷', 39200, (2900, 6200, 9700, 12800, 16100, 19000, 21800, 24400, 27200, 30300, 33500, 36400)),
     ('珊瑚神殿', 41000, (3000, 6550, 10100, 13550, 16900, 19900, 22400, 25300, 28200, 31900, 35300, 38200)),
     ('深渊升降站', 43200, (3200, 7000, 10700, 14700, 18200, 21500, 24000, 26900, 29900, 33200, 36700, 40300)),
+    ('荧光菌林', 45000, (3300, 7200, 11100, 15100, 18900, 22600, 25600, 28900, 32300, 35800, 39200, 42100)),
+    ('云端浮岛', 46800, (3400, 7500, 11600, 15800, 19800, 23600, 26900, 30400, 34000, 37600, 41200, 44100)),
 )
 
 BRIEFINGS = (
@@ -27,6 +29,8 @@ BRIEFINGS = (
     ('沿玄武岩栈道前进，在蒸汽喷发间隙过桥。', '击败熔甲龙虾，关闭两只地热阀。'),
     ('穿过珊瑚拱廊，寻找沉在回廊内的潮纹。', '击败潮印大蛇，打碎高低两枚潮印。'),
     ('沿竖井检修廊深入，夺回撤离舱发射台。', '击败深渊盾鱼，呼叫撤离舱完成总撤离。'),
+    ('踏过荧光巨伞与菌丝悬桥，穿越深层孢雾。', '击败沧龙潜王，关闭两只排风阀。'),
+    ('跃上晴空浮岛与风帆拱桥，直抵云巅停机坪。', '击败天穹粽皇，呼叫空运艇完成终极撤离。'),
 )
 
 CARGO_X, CARGO_FLOOR = 3290, 474
@@ -41,6 +45,8 @@ RESCUE_BERTHS = (
     ((1740, 350), (8360, 326), (18650, 352), (30950, 336)),
     ((1790, 330), (9180, 340), (20210, 355), (33060, 329)),
     ((1940, 350), (9550, 337), (21730, 355), (34300, 340)),
+    ((2100, 345), (10300, 330), (21800, 350), (35500, 336)),
+    ((2200, 340), (10800, 325), (22600, 345), (36900, 332)),
 )
 
 # Named rescues match the berths above. Later routes give missed crew another chance to join.
@@ -55,6 +61,8 @@ CREW_RECRUITS = (
     ('fire', 'radiation', None, None),
     ('water', 'ice', None, None),
     ('radiation', 'water', 'ice', 'fire'),
+    ('water', 'ice', None, None),
+    ('fire', 'radiation', 'water', 'ice'),
 )
 
 WEAPON_PICKUPS = (
@@ -68,6 +76,8 @@ WEAPON_PICKUPS = (
     (('rifle', 690), ('shotgun', 1750), ('sniper', 6180)),
     (('rifle', 680), ('shotgun', 2430), ('sniper', 6800)),
     (('rifle', 730), ('shotgun', 1890), ('sniper', 4950)),
+    (('rifle', 780), ('shotgun', 2150), ('sniper', 5400)),
+    (('rifle', 800), ('shotgun', 2350), ('sniper', 5800)),
 )
 
 # Upper routes and low decks are laid out separately. Heights and gaps leave
@@ -160,6 +170,12 @@ CHAPTERS = (
     ((0, '深潜驳接桥', 'truss'), (4000, '压力隔舱', 'caisson'), (8700, '悬吊货轨', 'cantilever'),
      (14000, '配重横井', 'caisson'), (18600, '回收机库', 'gantry'), (23900, '深压观测廊', 'caisson'),
      (29700, '备用通风井', 'cascade'), (35700, '撤离舱发射台', 'caisson')),
+    ((0, '菌林入口', 'canopy'), (4200, '荧光菌廊', 'mycelia'), (9100, '孢冠阶地', 'canopy'),
+     (14400, '菌丝悬桥', 'mycelia'), (19400, '幽光菌穴', 'grotto'), (24700, '巨伞高台', 'canopy'),
+     (30600, '孢雾低谷', 'mycelia'), (36800, '排风总口', 'canopy')),
+    ((0, '云港栈桥', 'skybridge'), (4400, '风车浮台', 'citadel'), (9500, '悬空拱桥', 'cantilever'),
+     (14900, '晴空阶地', 'skybridge'), (20100, '风帆回廊', 'citadel'), (25800, '云瀑悬桥', 'skybridge'),
+     (31900, '天穹塔群', 'beacon'), (38400, '云巅停机坪', 'citadel')),
 )
 SECTORS = tuple(tuple((x, label) for x, label, _ in route) for route in CHAPTERS)
 
@@ -188,6 +204,10 @@ FORMATIONS = {
     'vent': ('sapper', 'mortar', 'burrower', 'turret', 'skimmer', 'bulwark'),
     'sanctum': ('prism', 'jelly', 'skimmer', 'burrower', 'mortar', 'prism'),
     'caisson': ('sentry', 'turret', 'prism', 'bulwark', 'sapper', 'skimmer'),
+    'canopy': ('burrower', 'prism', 'skimmer', 'jelly', 'sapper', 'mortar'),
+    'mycelia': ('jelly', 'burrower', 'sapper', 'prism', 'bulwark', 'skimmer'),
+    'skybridge': ('skimmer', 'prism', 'turret', 'mortar', 'bulwark', 'skimmer'),
+    'citadel': ('prism', 'skimmer', 'bulwark', 'sapper', 'mortar', 'prism'),
 }
 
 # Fill the gaps between the existing formations. The first three stages have
@@ -208,6 +228,8 @@ PATROL_FORMATIONS = (
     ('spitter', 'rusher', 'stinger'),
     ('stinger', 'spitter', 'rusher'),
     ('rusher', 'stinger', 'spitter'),
+    ('spitter', 'stinger', 'rusher'),
+    ('stinger', 'rusher', 'spitter'),
 )
 
 
@@ -244,9 +266,9 @@ def populate(stage):
         x = round(start + (stop - start) * .67)
         if x > cutoff:
             crabs.append(x)
-            if theme in ('gantry', 'boiler', 'hopper', 'freight', 'hold', 'vent'):
+            if theme in ('gantry', 'boiler', 'hopper', 'freight', 'hold', 'vent', 'citadel'):
                 hazards.append(('steam', x + 170))
-            elif theme in ('reef', 'basin', 'culvert', 'grotto', 'sanctum', 'caisson'):
+            elif theme in ('reef', 'basin', 'culvert', 'grotto', 'sanctum', 'caisson', 'canopy', 'mycelia'):
                 hazards.append(('surge', x + 170))
             tanks.append((x + 50, None))
     return tuple(enemies), tuple(crabs), tuple(tanks), tuple(hazards), tuple(patrols(stage, cutoff))

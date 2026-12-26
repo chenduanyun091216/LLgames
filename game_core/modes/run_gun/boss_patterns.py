@@ -15,6 +15,8 @@ BOSSES = (
     ('熔甲龙虾', 'boss_lobster', 70),
     ('潮印大蛇', 'boss_orochi', 76),
     ('深渊盾鱼', 'boss_shieldfish', 84),
+    ('沧龙潜王', 'boss', 90),
+    ('天穹粽皇', 'zongzong', 96),
 )
 
 # The second phrase takes over at half health. Each attack declares the tell up
@@ -30,6 +32,8 @@ PHRASES = (
     (('熔脉迸发', '熔渣'), ('熔脉迸发', '热切割', '熔渣', '双钳浪')),
     (('祭潮四柱', '潮眼'), ('祭潮四柱', '潮汐环', '祭坛光束')),
     (('断层冲撞', '压舱射线', '深压环'), ('双重冲撞', '压舱射线', '错位双环', '回流水柱')),
+    (('沧浪突袭', '声呐泡', '锚链夹击'), ('双沧突袭', '潮汐环', '深渊吐息', '祭潮四柱')),
+    (('粽弹连投', '风眼', '双钳浪'), ('双雷环', '粽弹连投', '交叉雷', '双重冲撞')),
 )
 
 PILLAR_ATTACKS = {
@@ -42,8 +46,8 @@ PILLAR_ATTACKS = {
     '熔脉迸发': ('drill', ((0, 0), (-110, 28), (110, 28))),
     '祭潮四柱': ('geyser', ((-148, 0), (148, 0), (-65, 34), (65, 34))),
 }
-DASH_SWEEPS = {'冰鳍突袭': 1, '裂冰双袭': 2, '断层冲撞': 1, '双重冲撞': 2}
-BOSS_LIFT = (6, 12, 43, 23, 28, 7, 38, 10, 26, 18)
+DASH_SWEEPS = {'冰鳍突袭': 1, '裂冰双袭': 2, '断层冲撞': 1, '双重冲撞': 2, '沧浪突袭': 1, '双沧突袭': 2}
+BOSS_LIFT = (6, 12, 43, 23, 28, 7, 38, 10, 26, 18, 30, 24)
 
 
 def pillar(world, kind, x, target_y, onset, duration):
@@ -72,10 +76,11 @@ def prepare_boss(world, boss, target):
         kind, pattern = PILLAR_ATTACKS[move]
         for offset, delay in pattern:
             pillar(world, kind, px + offset, feet, release + delay, 29)
-    elif move in ('热切割', '系缆', '车顶切割', '压舱射线'):
-        beam_y = floor - (31 if move in ('热切割', '压舱射线') else 68)
-        color = (154, 198, 255) if move == '压舱射线' else (
-            (105, 230, 202) if move == '系缆' else (255, 152, 77))
+    elif move in ('热切割', '系缆', '车顶切割', '压舱射线', '深渊吐息'):
+        beam_y = floor - (31 if move in ('热切割', '压舱射线', '深渊吐息') else 68)
+        color = (112, 244, 218) if move == '深渊吐息' else (
+            (154, 198, 255) if move == '压舱射线' else (
+                (105, 230, 202) if move == '系缆' else (255, 152, 77)))
         aim_ray(world, boss, (x, beam_y), (px, beam_y if move != '系缆' else floor - 15),
                 release, 34, color, 695)
     elif move in DASH_SWEEPS:
@@ -112,8 +117,8 @@ def fire_boss(world, boss):
     elif move in ('声呐泡', '潮眼', '风眼'):
         angles = (-16, 16) if charged else (0,)
         spread(world.shots, origin, bearing, angles, 3.35, clock + 48, Round.CAPSULE)
-    elif move in ('跳雷', '轨道跳雷'):
-        targets = (px - 86, px + 86) if move == '轨道跳雷' else (px,)
+    elif move in ('跳雷', '轨道跳雷', '粽弹连投'):
+        targets = (px - 86, px + 86) if move in ('轨道跳雷', '粽弹连投') else (px,)
         for tx in targets:
             mine(world, origin, tx)
     elif move == '冰棱雨':

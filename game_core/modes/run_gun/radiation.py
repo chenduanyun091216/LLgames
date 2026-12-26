@@ -104,7 +104,8 @@ class RadiationSkills:
         darts = self.darts
         return (
             (self.active_until - LASER_DURATION, LASER_DURATION, 0, 0, 0, self.beam) if self.beam else None,
-            (darts.spawn_time, darts.duration, darts.released, darts._fly_discs) if darts else None,
+            (darts.spawn_time, darts.duration, darts.released, darts._fly_discs,
+             darts.release_time if darts.released else 0) if darts else None,
         )
 
 
@@ -124,12 +125,10 @@ def draw_radiation(target, x, y, payload, tick, charge=0):
             effect_beam(target, 'beam', (x, laser.rect(now).bottom), (outer_x, 0), 26)
     if dart_data is not None:
         darts = SpinningDarts(owner, dart_data[1])
-        darts.spawn_time, _, darts.released, darts._fly_discs = dart_data
-        flashing = not darts.released and now - darts.spawn_time > darts.duration * .75 and now // 120 % 2 == 0
-        for i, ((dx, dy), spin) in enumerate(darts.dart_positions(now)):
-            angle = 10 * round((math.degrees(spin) + now * .65) / 10)
-            effect_sprite(target, 'dart', dx, dy, 50, 50, angle=angle, opacity=174 if flashing else 255,
-                          tint=(255, 184, 160) if i % 2 else None)
+        darts.spawn_time, _, darts.released, darts._fly_discs = dart_data[:4]
+        if darts.released:
+            darts.release_time = dart_data[4] if len(dart_data) > 4 and dart_data[4] else dart_data[0] + dart_data[1]
+        darts.draw(target, visual_scale=0.85, now=now)
         for i in range(charge):
             phase = tick * .065 + i * math.tau / 3
             effect_sprite(target, 'capsule', x + 30 * math.cos(phase), y - 27 + 20 * math.sin(phase), 15, 11)

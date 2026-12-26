@@ -18,7 +18,8 @@ from .feedback import draw_fire_shield, draw_round, draw_skill
 from .hostile_fire import SHOT_TINT, draw_rays, draw_round as draw_hostile_round
 from .hud import AMBER, DANGER, MINT, bar, draw_hud, draw_sortie_hud, draw_touch, label_image, nearby_interaction, panel
 from .mission import CORE_DAMAGE, CORE_STAGES, SIGNAL_STAGES, VALVE_STAGES, VALVE_TICKS
-from .pose import GUN_ART, armed_pose, gun_offset, hand_position, hero_asset, muzzle_position
+from .pose import (CLIMB_POSES, GUN_ART, armed_pose, gun_offset, gun_pivot, hand_position, hero_asset,
+                   muzzle_position, shoulder_position, solve_ik_2bone)
 from .radiation import draw_radiation
 from .rail_cart import draw_rail_cart
 from .rescue_scenes import RescueScene
@@ -29,7 +30,26 @@ from .specialists import SPECIALISTS
 from .stage import CARGO_FLOOR, CARGO_X
 from .supplies import CREW_SUPPLIES
 
-RECOIL = {'pistol': 2, 'rifle': 2, 'shotgun': 4, 'sniper': 5}
+RECOIL = {'pistol': 2.5, 'rifle': 2.5, 'shotgun': 5, 'sniper': 6}
+RECOIL_KICK = {'pistol': 5, 'rifle': 3, 'shotgun': 7, 'sniper': 8}
+
+# (outline, sleeve, sleeve_hi, cuff, forearm, hand, hand_shade) sampled from each hero sprite.
+HERO_LIMBS = {
+    'fisher': ((38, 22, 16), (92, 134, 124), (124, 162, 150), (141, 172, 153),
+               (250, 189, 136), (251, 180, 119), (218, 134, 84)),
+    'ice': ((16, 24, 42), (46, 78, 130), (92, 146, 206), (78, 92, 112),
+            (38, 60, 88), (44, 68, 108), (20, 32, 54)),
+    'fire': ((42, 10, 14), (198, 22, 32), (255, 83, 58), (86, 60, 68),
+             (185, 16, 26), (192, 18, 28), (118, 22, 28)),
+    'water': ((10, 44, 68), (8, 176, 220), (78, 238, 248), (12, 202, 240),
+              (0, 158, 209), (8, 170, 214), (0, 84, 128)),
+    'radiation': ((24, 18, 34), (68, 62, 88), (138, 122, 162), (226, 206, 48),
+                  (62, 58, 84), (58, 56, 82), (32, 26, 44)),
+}
+
+
+def _darken(color, factor=0.68):
+    return tuple(max(0, round(c * factor)) for c in color)
 ENEMY_ACTION_ART = {'jelly': 'animations/enemies/enemy_jellyfish_action.png',
                     'sentry': 'animations/enemies/enemy_mecha_crab_action.png',
                     'bulwark': 'animations/enemies/enemy_mecha_drill_action.png',
@@ -59,6 +79,84 @@ def impact_flash(image):
     lit = image.copy()
     lit.fill((150, 135, 110), special_flags=pygame.BLEND_RGB_ADD)
     return lit
+
+
+@lru_cache(maxsize=32)
+def armed_body_art(image, character, pose):
+    """Trim the baked horizontal outstretched arm so 2-bone IK arms can track any aim angle."""
+    w, h = image.get_size()
+    body = image.copy()
+    if pose == 'low':
+        poly = [(w * 0.65, h * 0.49), (w, h * 0.49), (w, h * 0.68), (w * 0.63, h * 0.68)]
+    else:
+        top = 0.405 if character == 'fire' and pose == 'idle' else (0.42 if pose == 'idle' else 0.425)
+        bot = 0.59 if pose == 'idle' else 0.605
+        chin_x = 0.72 if character in ('fire', 'radiation') and pose == 'idle' else 0.68
+        poly = [(w * chin_x, h * top), (w, h * top), (w, h * bot), (w * 0.59, h * bot), (w * 0.59, h * (top + 0.04))]
+    pygame.draw.polygon(body, (0, 0, 0, 0), [(round(px), round(py)) for px, py in poly])
+    return body
+
+
+def draw_limb_segment(surface, p0, p1, radius, fill, highlight, outline):
+    """Draw a 3-tone cel-shaded capsule limb segment with outline, shadow underside, and top highlight."""
+    s0 = surface.point(p0)
+    s1 = surface.point(p1)
+    r = max(1, surface.length(radius))
+    pad = max(1, surface.length(1.0))
+    ro = r + pad
+    pygame.draw.line(surface.surface, outline, s0, s1, ro * 2)
+    pygame.draw.circle(surface.surface, outline, s0, ro)
+    pygame.draw.circle(surface.surface, outline, s1, ro)
+    shade = _darken(fill, 0.72)
+    pygame.draw.line(surface.surface, shade, s0, s1, r * 2)
+    pygame.draw.circle(surface.surface, shade, s0, r)
+    pygame.draw.circle(surface.surface, shade, s1, r)
+    # Shift the midtone slightly upward/forward to give a crisp cel-shaded underside shadow.
+    dx, dy = s1[0] - s0[0], s1[1] - s0[1]
+    length = math.hypot(dx, dy)
+    if length > 1:
+        nx, ny = -dy / length, dx / length
+        if ny > 0:
+            nx, ny = -nx, -ny
+    else:
+        nx, ny = 0.0, -1.0
+    m_off = r * 0.16
+    mr = max(1, round(r * 0.84))
+    m0 = (round(s0[0] + nx * m_off), round(s0[1] + ny * m_off))
+    m1 = (round(s1[0] + nx * m_off), round(s1[1] + ny * m_off))
+    pygame.draw.line(surface.surface, fill, m0, m1, mr * 2)
+    pygame.draw.circle(surface.surface, fill, m0, mr)
+    pygame.draw.circle(surface.surface, fill, m1, mr)
+    if length > 2 and r >= 2:
+        h_off = r * 0.44
+        h0 = (round(s0[0] + nx * h_off), round(s0[1] + ny * h_off))
+        h1 = (round(s1[0] + nx * h_off), round(s1[1] + ny * h_off))
+        pygame.draw.line(surface.surface, highlight, h0, h1, max(1, round(r * 0.42)))
+
+
+def draw_grip_hand(surface, center, angle_rad, facing, radius, fill, shade, outline):
+    """Draw a compact cel-shaded gloved fist oriented along the weapon axis."""
+    sc = surface.point(center)
+    r = max(2, surface.length(radius))
+    pad = max(1, surface.length(0.95))
+    # Slightly oval proportion along the wrist/barrel avoids a lollipop sphere silhouette.
+    rx, ry = r + max(0, round(r * 0.18)), max(2, round(r * 0.88))
+    w, h = (rx + pad) * 2 + 2, (ry + pad) * 2 + 2
+    glove = pygame.Surface((w, h), pygame.SRCALPHA)
+    cx, cy = w // 2, h // 2
+    pygame.draw.ellipse(glove, outline, (cx - rx - pad, cy - ry - pad, (rx + pad) * 2, (ry + pad) * 2))
+    pygame.draw.ellipse(glove, shade, (cx - rx, cy - ry, rx * 2, ry * 2))
+    irx, iry = max(1, round(rx * 0.84)), max(1, round(ry * 0.78))
+    pygame.draw.ellipse(glove, fill, (cx - irx + round(facing * rx * 0.08), cy - iry - max(1, round(ry * 0.16)),
+                                      irx * 2, iry * 2))
+    # Small knuckle ridge highlight on the top face.
+    kx = cx + round(facing * rx * 0.18)
+    ky = cy - max(1, round(ry * 0.34))
+    pygame.draw.circle(glove, tuple(min(255, c + 30) for c in fill), (kx, ky), max(1, round(r * 0.24)))
+    deg = -round(math.degrees(angle_rad) * facing)
+    if deg:
+        glove = pygame.transform.rotate(glove, deg)
+    surface.blit_pixels(glove, glove.get_rect(center=sc))
 
 
 def sprite(surface, art, x, y, w, h, reverse=False):
@@ -195,11 +293,13 @@ def draw_weapon_pickups(surface, actor, camera):
             continue
         y = floor - 10 - round(3 * math.sin(actor.tick / 12))
         gun = GUN_ART[key]
-        scenery_sprite(surface, 'contact_shadow', (x-24,floor-3,48,8))
-        bitmap_ui.stamp(surface, 'meter', (x-21,floor-2,42,3), weapon.color)
+        pw, ph = round(gun.width * 0.82), gun.height * 0.82
+        sw = max(48, round(pw * 1.1))
+        scenery_sprite(surface, 'contact_shadow', (x - sw / 2, floor - 3, sw, 8))
+        bitmap_ui.stamp(surface, 'meter', (x - sw * 0.42, floor - 2, sw * 0.84, 3), weapon.color)
         art = image_asset(f'weapons/weapon_{gun.asset}.png')
         if art is not None:
-            sprite(surface, trim_transparent(art)[0], x, y, gun.width, gun.height, gun.flip)
+            sprite(surface, trim_transparent(art)[0], x, y, pw, ph, gun.flip)
         world_label(surface, x, y - 53, f'拾取{weapon.name}', weapon.color, 115, urgent=True)
 
 
@@ -338,8 +438,9 @@ def draw_landmarks(surface, actor, camera):
             scenery_sprite(surface, 'objective_valve_indicator', box, tint=tint)
             if 0 < value < VALVE_TICKS:
                 bar(surface, (valve-13,367,26,3), value/VALVE_TICKS, tint)
-            if actor.stage in (3, 7) and value < VALVE_TICKS:
-                world_label(surface, valve, 303, '地热阀' if actor.stage == 7 else '落桥绞盘', tint, 78)
+            if actor.stage in (3, 7, 10) and value < VALVE_TICKS:
+                label = {3: '落桥绞盘', 7: '地热阀', 10: '排风阀'}[actor.stage]
+                world_label(surface, valve, 303, label, tint, 78)
     elif actor.stage in CORE_STAGES:
         for i, value in enumerate(actor.objectives):
             if value < CORE_DAMAGE:
@@ -355,8 +456,9 @@ def draw_landmarks(surface, actor, camera):
         status_lamp(surface, (lx,301), 10+2*(actor.objectives[0]//7), (255,238,174))
         if ready and actor.stage == 6:
             effect_beam(surface, 'beam', (lx,301), (lx+320,223+38*math.sin(actor.tick/46)), 12, tint=(254,227,157))
-        if actor.stage == 9:
-            world_label(surface, lx, 257, '撤离舱信标', MINT if ready else AMBER, 90)
+        if actor.stage in (9, 11):
+            label = '撤离舱信标' if actor.stage == 9 else '空运艇信标'
+            world_label(surface, lx, 257, label, MINT if ready else AMBER, 90)
 
 
 def draw_mortar_round(surface, zone, clock, camera):
@@ -496,9 +598,16 @@ def boss_pose(asset, unit, clock):
     if asset == 'boss_shieldfish':
         row = 1 if moving else 2 if charging or since < 26 else 0
         return ShieldfishBoss.pose(row, clock // 8 % 6)
+    if asset == 'zongzong':
+        if charging or since < 30 or moving:
+            move = unit.get('move', '')
+            action = 'bomb' if move == '粽弹连投' else 'wave' if move in ('双钳浪', '风眼', '双雷环') else 'attack'
+            index = 1 if charging else 2 if moving or since < 12 else 3
+            return animation.frame(f'boss_zongzong_{action}', index)
+        return None
     if charging or since < 30 or moving:
         index = 1 if charging else 2 if moving or since < 12 else 3
-        beam = unit.get('move') in ('系缆', '落雷', '交叉雷')
+        beam = unit.get('move') in ('系缆', '落雷', '交叉雷', '深渊吐息')
         return animation.frame(asset + ('_laser' if beam else '_attack'), index)
     return None
 
@@ -604,39 +713,83 @@ def draw_hero(surface, x, y, tick, character, facing, low, moving, grounded, wea
     if not alive:
         low, pose = True, 'low'
     art = image_asset(hero_asset(character, pose))
-    height = 43 if low else 65
+    is_climb = pose in CLIMB_POSES
+    height = 43 if low else (80 if is_climb else 65)
     width = height * art.get_width() / art.get_height() if art else 52
-    feet = y - (pose == 'run')
+    feet = y + (3 if is_climb else -(pose == 'run'))
     if not climbing:
         scenery_sprite(surface, 'contact_shadow', (x-24,y-3,48,9))
     if now < boost and alive:
         effect_sprite(surface, 'water_aura', x, y - 7, 67, 29, opacity=152 + 38 * math.sin(tick * .2))
-    body = sprite(surface, art, x, feet, width, height, facing < 0)
-    if pose == 'cast' or not alive:
-        return
+    armed_rig = alive and pose in ('idle', 'run', 'low') and art is not None
     gun = GUN_ART[weapon]
     image = image_asset(f'weapons/weapon_{gun.asset}.png')
+    if is_climb and alive:
+        # Rear-view climb: draw the back of the hero first, then the weapon slung across the back.
+        sprite(surface, art, x, feet, width, height, facing < 0)
+        if image is not None:
+            holster_w = surface.length(gun.width * 0.84)
+            holster_h = surface.length(gun.height * 0.84)
+            slung = aimed_gun(image, holster_w, holster_h, gun.flip, -55, facing)
+            back = surface.point((x - facing * 2.0, feet - 40))
+            surface.blit_pixels(slung, slung.get_rect(center=back))
+        return
+    if not armed_rig:
+        sprite(surface, art, x, feet, width, height, facing < 0)
+        if pose == 'cast' or not alive:
+            return
     aim = aim or (facing, 0)
     hand = hand_position(x, feet, character, pose, facing)
+    strength = (1 - shot_age / 90) if firing else 0.0
+    recoil = RECOIL[weapon] * strength
+    kick = RECOIL_KICK[weapon] * strength
+    base_rad = math.atan2(aim[1], facing * aim[0])
+    render_rad = base_rad - math.radians(kick)
+    render_aim = (facing * math.cos(render_rad), math.sin(render_rad))
+    pivot = gun_pivot(hand, gun, facing, render_aim)
+    recoil_x, recoil_y = aim[0] * recoil, aim[1] * recoil
+    grip_world = (pivot[0] - recoil_x, pivot[1] - recoil_y)
+    forend_pt = gun.forend or gun.grip
+    fx, fy = gun_offset(gun, forend_pt, render_aim, facing)
+    forend_world = (pivot[0] + fx - recoil_x, pivot[1] + fy - recoil_y)
+    key = character if character in HERO_LIMBS else 'fisher'
+    outline, sleeve, sleeve_hi, cuff, forearm, palm, palm_shade = HERO_LIMBS[key]
+    bend_hint = (-facing * 0.55, 1.0)
+    if armed_rig:
+        near_sh = shoulder_position(x, feet, key, pose, facing)
+        far_sh = (near_sh[0] + facing * 3.0, near_sh[1] - 1.0)
+        arm_scale = 0.88 if pose == 'low' else 1.0
+        far_el = solve_ik_2bone(far_sh, forend_world, 11.8 * arm_scale, 11.8 * arm_scale, bend_hint=bend_hint)
+        near_el = solve_ik_2bone(near_sh, grip_world, 10.0 * arm_scale, 10.0 * arm_scale, bend_hint=bend_hint)
+        # Layer 1: Far-side support arm (behind body & gun).
+        draw_limb_segment(surface, far_sh, far_el, 2.7, _darken(sleeve, 0.72), _darken(sleeve_hi, 0.72), outline)
+        draw_limb_segment(surface, far_el, forend_world, 2.4, _darken(forearm, 0.78), _darken(palm, 0.82), outline)
+        # Layer 2: Arm-trimmed hero body.
+        sprite(surface, armed_body_art(art, key, pose), x, feet, width, height, facing < 0)
+    # Layer 3: Weapon sprite.
     if image is not None:
-        angle = round(math.degrees(math.atan2(aim[1], facing * aim[0])))
+        angle = round(math.degrees(render_rad))
         gun_image = aimed_gun(image, surface.length(gun.width), surface.length(gun.height), gun.flip, angle, facing)
-        ox, oy = gun_offset(gun, (.5, .5), aim, facing)
-        recoil = RECOIL[weapon] * (1 - shot_age / 90) if firing else 0
-        center = surface.point((hand[0] + ox - aim[0] * recoil, hand[1] + oy - aim[1] * recoil))
+        ox, oy = gun_offset(gun, (.5, .5), render_aim, facing)
+        center = surface.point((pivot[0] + ox - recoil_x, pivot[1] + oy - recoil_y))
         surface.blit_pixels(gun_image, gun_image.get_rect(center=center))
-        if body is not None:
-            body_image, body_rect = body
-            grip = pygame.Rect(0, 0, surface.length(8), surface.length(6))
-            grip.center = surface.point(hand)
-            grip = grip.clip(body_rect)
-            surface.surface.blit(body_image, grip, grip.move(-body_rect.x, -body_rect.y))
+    if armed_rig:
+        # Layer 4: Front support hand cradling the handguard / pump / forend.
+        draw_grip_hand(surface, forend_world, render_rad, facing, 2.6, _darken(palm, 0.92), _darken(palm_shade, 0.9), outline)
+        # Layer 5: Near-side shooting arm tucked in front of the buttstock + trigger hand.
+        draw_limb_segment(surface, near_sh, near_el, 3.2, sleeve, sleeve_hi, outline)
+        cuff_pt = (near_el[0] + (grip_world[0] - near_el[0]) * 0.22,
+                   near_el[1] + (grip_world[1] - near_el[1]) * 0.22)
+        draw_limb_segment(surface, near_el, cuff_pt, 3.1, cuff, sleeve_hi, outline)
+        draw_limb_segment(surface, cuff_pt, grip_world, 2.6, forearm, palm, outline)
+        draw_grip_hand(surface, grip_world, render_rad, facing, 2.7, palm, palm_shade, outline)
     if firing:
-        mx, my = muzzle_position(hand, gun, aim, facing)
-        strength = 1 - shot_age / 90
-        reach = 14 + (20 if weapon == 'sniper' else 12) * strength
-        effect_beam(surface, 'muzzle', (mx, my), (mx + aim[0] * reach, my + aim[1] * reach),
-                    17 + (6 if weapon == 'shotgun' else 0), opacity=250 * strength)
+        mx, my = muzzle_position(hand, gun, render_aim, facing)
+        mx -= recoil_x
+        my -= recoil_y
+        reach = 16 + (22 if weapon == 'sniper' else 14) * strength
+        effect_beam(surface, 'muzzle', (mx, my), (mx + render_aim[0] * reach, my + render_aim[1] * reach),
+                    18 + (6 if weapon == 'shotgun' else 0), opacity=250 * strength)
 
 
 def draw_rescue(surface, x, y, progress, label):

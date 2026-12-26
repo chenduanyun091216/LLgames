@@ -23,14 +23,26 @@ class GunArt:
     flip: bool
     grip: tuple[float, float]
     muzzle: tuple[float, float]
+    mount: tuple[float, float] = (0.0, 0.0)
+    forend: tuple[float, float] | None = None
 
 
 # Gun anchors are normalized to the trimmed image facing right.
 GUN_ART = {
-    'pistol': GunArt('pistol', 24, 24 * 52 / 77, True, (.28, .63), (.98, .24)),
-    'rifle': GunArt('rifle', 38, 38 * 36 / 108, False, (.34, .58), (.99, .22)),
-    'shotgun': GunArt('shortgun', 36, 36 * 28 / 108, True, (.29, .61), (.98, .32)),
-    'sniper': GunArt('awm', 44, 44 * 37 / 108, True, (.23, .67), (.99, .45)),
+    'pistol': GunArt('pistol', 28, 28 * 184 / 269, True, (.26, .66), (.99, .20), (-1.0, 3.0), (.30, .74)),
+    'rifle': GunArt('rifle', 54, 54 * 128 / 376, False, (.31, .66), (.99, .31), (-4.5, 5.2), (.55, .54)),
+    'shotgun': GunArt('shortgun', 52, 52 * 101 / 376, True, (.30, .70), (.99, .38), (-4.5, 5.2), (.54, .60)),
+    'sniper': GunArt('awm', 64, 64 * 132 / 376, True, (.31, .72), (.99, .51), (-4.0, 6.2), (.52, .62)),
+}
+
+
+# Near-side shoulder socket in normalized sprite bounds (aspect, px, py).
+HERO_SHOULDERS = {
+    'fisher': {'idle': (.51, .50), 'run': (.52, .51), 'low': (.50, .57)},
+    'ice': {'idle': (.49, .49), 'run': (.51, .52), 'low': (.49, .57)},
+    'fire': {'idle': (.48, .48), 'run': (.50, .51), 'low': (.49, .57)},
+    'water': {'idle': (.48, .49), 'run': (.51, .51), 'low': (.49, .57)},
+    'radiation': {'idle': (.48, .49), 'run': (.50, .51), 'low': (.49, .57)},
 }
 
 
@@ -61,6 +73,41 @@ def hand_position(x, feet, character, pose, facing):
     return x + facing * (px - .5) * height * ratio, feet - (1 - py) * height
 
 
+def shoulder_position(x, feet, character, pose, facing):
+    if pose in CLIMB_POSES:
+        ratio = CLIMB_GRIP[0]
+        px, py = (.48, .47)
+    else:
+        key = character or 'fisher'
+        ratio = HERO_GRIPS[key][pose][0]
+        px, py = HERO_SHOULDERS[key][pose]
+    height = 43 if pose == 'low' else 65
+    return x + facing * (px - .5) * height * ratio, feet - (1 - py) * height
+
+
+def solve_ik_2bone(origin, target, len1, len2, bend_hint=(0, 1)):
+    """Analytical 2-bone law-of-cosines IK returning the elbow position."""
+    ox, oy = origin
+    tx, ty = target
+    dx, dy = tx - ox, ty - oy
+    dist = math.hypot(dx, dy)
+    if dist < 1e-4:
+        bx, by = bend_hint
+        bl = math.hypot(bx, by) or 1.0
+        return ox + bx / bl * len1, oy + by / bl * len1
+    min_d = abs(len1 - len2) + 0.5
+    max_d = len1 + len2 - 0.1
+    d = max(min_d, min(max_d, dist))
+    cos_a = max(-1.0, min(1.0, (len1 * len1 + d * d - len2 * len2) / (2.0 * len1 * d)))
+    sin_a = math.sqrt(max(0.0, 1.0 - cos_a * cos_a))
+    ux, uy = dx / dist, dy / dist
+    # Pick the perpendicular most aligned with bend_hint in screen space (Y down).
+    px, py = -uy, ux
+    if px * bend_hint[0] + py * bend_hint[1] < 0:
+        px, py = -px, -py
+    return ox + (ux * cos_a + px * sin_a) * len1, oy + (uy * cos_a + py * sin_a) * len1
+
+
 def gun_offset(gun, point, aim, facing):
     """Rotate a gun-space offset about its grip before mirroring the pose."""
     ax, ay = aim
@@ -71,9 +118,29 @@ def gun_offset(gun, point, aim, facing):
     return facing * (x * cosine - y * sine), x * sine + y * cosine
 
 
+def gun_pivot(hand, gun, facing, aim=None):
+    dx, dy = gun.mount
+    if aim is not None:
+        length = math.hypot(aim[0], aim[1])
+        if length > 1e-6:
+            sin_a = aim[1] / length
+            cos_a = max(0.0, facing * aim[0] / length)
+            up = max(0.0, -sin_a)
+            down = max(0.0, sin_a)
+            arc = 1.0 - cos_a
+            if gun.width >= 40:
+                dx += 5.0 * up + 3.0 * down
+                dy += -10.5 * up - 2.0 * down
+            else:
+                dx += 1.5 * up - 3.5 * arc * down
+                dy += -16.5 * up + 9.5 * down
+    return hand[0] + facing * dx, hand[1] + dy
+
+
 def muzzle_position(hand, gun, aim, facing):
+    pivot = gun_pivot(hand, gun, facing, aim)
     mx, my = gun_offset(gun, gun.muzzle, aim, facing)
-    return hand[0] + mx, hand[1] + my
+    return pivot[0] + mx, pivot[1] + my
 
 
 def aim_vector(x, y):
@@ -89,11 +156,15 @@ def aim_facing(aim, previous):
 
 
 def aim_at_point(hand, gun, facing, target):
-    dx, dy = (target[0] - hand[0]) * facing, target[1] - hand[1]
-    distance = math.hypot(dx, dy)
-    # The artwork's barrel is above the grip. Aim the barrel's line through the point.
     offset = (gun.muzzle[1] - gun.grip[1]) * gun.height
-    if distance < max(6, abs(offset)):
-        return None
-    angle = math.atan2(dy, dx) - math.asin(offset / distance)
-    return aim_vector(facing * math.cos(angle), math.sin(angle))
+    aim = None
+    # Fixed-point refinement keeps the angle-adaptive pivot aligned with target.
+    for _ in range(6):
+        pivot = gun_pivot(hand, gun, facing, aim)
+        dx, dy = (target[0] - pivot[0]) * facing, target[1] - pivot[1]
+        distance = math.hypot(dx, dy)
+        if distance < max(6, abs(offset)):
+            return None
+        angle = math.atan2(dy, dx) - math.asin(offset / distance)
+        aim = aim_vector(facing * math.cos(angle), math.sin(angle))
+    return aim

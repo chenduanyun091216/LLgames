@@ -126,11 +126,11 @@ def nearby_interaction(actor, teammates=()):
     if actor.stage in VALVE_STAGES:
         for i, value in enumerate(mission.objectives):
             if value < VALVE_TICKS and mission.operated((actor,), actor.EXIT - 155 + i * 120, 400, VALVE_REACH):
-                name = {1: '泄压阀', 3: '落桥绞盘', 7: '地热阀'}[actor.stage]
+                name = {1: '泄压阀', 3: '落桥绞盘', 7: '地热阀', 10: '排风阀'}[actor.stage]
                 return InteractionHint('操作', f'{name} {value * 100 // VALVE_TICKS}%', True)
     if (actor.stage in SIGNAL_STAGES and mission.objectives[0] < SIGNAL_TICKS and
             mission.operated((actor,), actor.EXIT - 130, 400, SIGNAL_REACH)):
-        task = '点亮主灯' if actor.stage == 6 else '呼叫撤离舱'
+        task = {6: '点亮主灯', 9: '呼叫撤离舱', 11: '呼叫空运艇'}[actor.stage]
         return InteractionHint('启动', f'{task} {mission.objectives[0] * 100 // SIGNAL_TICKS}%', True)
     return None
 
@@ -182,14 +182,18 @@ def objective(actor, interaction=None):
             1: ('开启泄压阀', '借升降台跨越 · 避开蒸汽'),
             3: ('操作落桥绞盘', '突破船坞 · 击败潮锚章王'),
             7: ('关闭地热阀', '夺回总闸 · 击败熔甲龙虾'),
+            10: ('关闭排风阀', '穿越菌林 · 击败沧龙潜王'),
         }[actor.stage]
         done = sum(value >= VALVE_TICKS for value in mission.objectives)
         return (f'{use}  {action}   {done} / 2' if world.boss['hp'] <= 0 else approach), AMBER
     if actor.stage == 4:
         return '穿越极冰峡谷 · 击败霜脊猎鲨', AMBER
     if actor.stage in SIGNAL_STAGES:
-        action, approach = (('点亮主灯', '登上塔冠 · 击败风眼雷龙') if actor.stage == 6
-                            else ('呼叫撤离舱', '夺回发射台 · 击败深渊盾鱼'))
+        action, approach = {
+            6: ('点亮主灯', '登上塔冠 · 击败风眼雷龙'),
+            9: ('呼叫撤离舱', '夺回发射台 · 击败深渊盾鱼'),
+            11: ('呼叫空运艇', '登上云巅 · 击败天穹粽皇'),
+        }[actor.stage]
         return (f'按住 {use} {action}   {mission.objectives[0] * 100 // SIGNAL_TICKS}%'
                 if world.boss['hp'] <= 0 else approach), AMBER
     done = sum(value >= CORE_DAMAGE for value in mission.objectives)

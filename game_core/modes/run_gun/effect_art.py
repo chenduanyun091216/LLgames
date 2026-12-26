@@ -28,8 +28,11 @@ def effect_sprite(target, name, x, y, w, h, *, angle=0, opacity=255, tint=None):
     if not (-radius <= px <= target.surface.get_width() + radius and
             -radius <= py <= target.surface.get_height() + radius):
         return
-    path = name if name.endswith('.png') else f'modes/run_gun/effects/{name}.png'
-    image = image_asset(path)
+    if isinstance(name, pygame.Surface):
+        image = name
+    else:
+        path = name if name.endswith('.png') else f'modes/run_gun/effects/{name}.png'
+        image = image_asset(path)
     if image is None:
         return
     if tint is not None:
@@ -66,10 +69,12 @@ def effect_trail(target, name, x, y, dx, dy, length, height, *, tint=None):
 
 
 def draw_steam(target, x, floor, w, h, tick, *, active):
-    swell = .91 + .09 * math.sin(tick * .18)
-    height = h * swell if active else min(36, h / 3) * swell
-    width = w * swell if active else w * .43
+    swell = .92 + .08 * math.sin(tick * .18)
+    height = h * swell if active else min(42, h * .38) * swell
+    width = w * (.96 + .06 * math.sin(tick * .23)) if active else w * .48
     if active:
-        effect_sprite(target, 'steam', x, floor - 9, w, 22, angle=180, opacity=150)
-    effect_sprite(target, 'steam', x, floor - height / 2, width, height,
-                  opacity=230 if active else 158)
+        drift = 4 * math.sin(tick * .15)
+        effect_sprite(target, 'steam', x + drift, floor - height * .52, width, height, opacity=228)
+        effect_sprite(target, 'steam', x - drift * .6, floor - height * .28, width * 1.08, height * .46, opacity=155)
+    else:
+        effect_sprite(target, 'steam', x, floor - height * .5, width, height, opacity=152)

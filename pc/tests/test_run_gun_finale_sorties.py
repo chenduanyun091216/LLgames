@@ -76,7 +76,7 @@ class FinaleSortiesTests(unittest.TestCase):
         self.assertEqual((scene.height, scene.armor, scene.debris), (LIFT_DOCK, 3, []))
 
     def test_new_midsections_share_inputs_and_return_to_the_main_route(self):
-        for stage in range(10):
+        for stage in range(12):
             with self.subTest(stage=stage):
                 room = RunGunRoom()
                 room.start_stage(stage)

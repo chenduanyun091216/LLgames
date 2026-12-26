@@ -9,3 +9,4 @@ if __name__ == '__main__':
         run_native_host()
     else:
         main(start_fullscreen='--windowed' not in sys.argv)
+

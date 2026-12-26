@@ -401,6 +401,7 @@ class Enemy:
         self.frozen_until = 0
         self.snowflake_until = 0
         self.water_mark_until = 0
+        self.fire_mark_until = 0
         self.chase_color = None
         self.chase_side = 0
         self.chase_partner = None
@@ -649,9 +650,7 @@ class Enemy:
         self.breath_base = None
         self._breath_src = None
 
-    def apply_slow(self, now, duration=4000, mult=0.7):
-        if self.max_hp is not None and self.is_zongzong:
-            duration //= 2
+    def apply_slow(self, now, duration=2000, mult=0.5):
         self.slowed_until = max(self.slowed_until, now + duration)
         self.slow_mult = min(self.slow_mult, mult)
 
@@ -700,6 +699,13 @@ class Enemy:
         shot = BossProjectile(self.x, self.y + self.h - 8, angle, 3.2)
         shot.max_lifetime = None
         return shot
+
+    def max_health(self, weapon_name='pistol'):
+        if self.max_hp is not None:
+            return float(self.max_hp)
+        w = WEAPON_DEFS[weapon_name]
+        needed = w.large_shots if self.is_large else w.normal_shots
+        return float(max(1, math.ceil(needed * self.health_mult)))
 
     def remaining_health(self, weapon_name):
         if self.max_hp is not None:
@@ -844,8 +850,8 @@ class Enemy:
                             accent, 48 if trench else 105,
                             source=source or asset, logical_size=(bsw, bsh),
                             breathing_size=(sw * visual_scale, sh * visual_scale))
-        # 燃烧效果
-        if self.burning:
+        # 燃烧 / 火标记效果
+        if self.burning or now < self.fire_mark_until:
             x, y = self.x, self.y - 7
             tip = math.sin(now * 0.016) * 2
             _polygon(surf, (255, 105, 28),
@@ -3283,6 +3289,7 @@ class Boss:
         self._last_attack_skill = None
         self.slowed_until = 0
         self.slow_mult = 1.0
+        self.fire_mark_until = 0
         self.laser_warning_start = 0
         self.laser_warning_ms = 1500
         self.laser_active_until = 0
@@ -3424,8 +3431,6 @@ class Boss:
             effective_interval = max(900, self.attack_interval / (1 + elapsed * 0.035))
         else:
             effective_interval = self.attack_interval
-        if now < self.slowed_until:
-            effective_interval /= self.slow_mult
         return now - self.last_attack_time >= effective_interval
     def attack(self, now, player_x):
         self.last_attack_time = now
@@ -3510,9 +3515,9 @@ class Boss:
                 Draw.circle(sparks, (255, 243, 211, round(alpha * (1 - progress / .3))), (24, 24), 3)
             blit_effect(surf, sparks, (round(x - 24), round(y - 24)))
 
-    def apply_slow(self, now, duration=4000, mult=0.7):
+    def apply_slow(self, now, duration=2000, mult=0.5):
         self.slowed_until = max(self.slowed_until, now + duration)
-        self.slow_mult = min(self.slow_mult, max(0.8, mult) if 'campaign_tier' in self.bdef else mult)
+        self.slow_mult = min(self.slow_mult, mult)
 
     def is_killed(self):
         return self.hp <= 0
@@ -3666,6 +3671,17 @@ class Boss:
             draw_electric_arc(beam, (cx, 2), (cx, lr.h - 2), skill_color, 215, now,
                               seed=lr.x, thickness=3)
             blit_effect(surf, beam, (lr.x - 27, lr.y))
-        if config.game_ticks() < self.slowed_until:
+        now_ticks = config.game_ticks()
+        if now_ticks < self.slowed_until:
             _circle(surf, (160, 90, 255, 110), (int(self.x), int(self.y + self.h // 2)),
                     round(82 * size_scale), max(1, round(3 * size_scale)))
+        if now_ticks < getattr(self, 'fire_mark_until', 0):
+            fx, fy = self.x, self.y - 10
+            tip = math.sin(now_ticks * 0.016) * 2
+            _polygon(surf, (255, 105, 28),
+                     ((fx, fy + 5), (fx - 8, fy + 1), (fx - 8, fy - 5),
+                      (fx - 4, fy - 11), (fx + tip, fy - 18), (fx + 3, fy - 8),
+                      (fx + 7, fy - 12), (fx + 9, fy), (fx + 5, fy + 4)))
+            _polygon(surf, (255, 221, 106),
+                     ((fx, fy + 4), (fx - 4, fy + 1), (fx - 3, fy - 4),
+                      (fx + tip, fy - 9), (fx + 5, fy), (fx + 3, fy + 3)))

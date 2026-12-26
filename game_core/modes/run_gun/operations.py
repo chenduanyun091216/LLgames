@@ -67,6 +67,18 @@ ROUTES = (
      Operation(25100, '护送检压探机', 'escort', ('jelly', 'skimmer', 'sentry')),
      Operation(30900, '通风井封锁', 'assault', ('burrower', 'mortar', 'prism')),
      Operation(38400, '发射台指挥官', 'command', ('bulwark', 'skimmer', 'sapper'))),
+    (Operation(6900, '孢网封锁', 'breach', ('burrower', 'prism', 'sapper')),
+     Operation(13200, '菌桥伏击', 'assault', ('skimmer', 'jelly', 'bulwark')),
+     Operation(19900, '回收滤芯电瓶', 'recover', ('sapper', 'burrower', 'prism')),
+     Operation(26900, '护送采样探机', 'escort', ('jelly', 'skimmer', 'mortar')),
+     Operation(33100, '巨伞卫队', 'assault', ('bulwark', 'prism', 'burrower')),
+     Operation(40400, '菌林守望长', 'command', ('prism', 'burrower', 'skimmer'))),
+    (Operation(7100, '风帆阻击', 'assault', ('skimmer', 'prism', 'sentry')),
+     Operation(13600, '风力联锁塔', 'breach', ('turret', 'skimmer', 'mortar')),
+     Operation(20600, '护送气象探机', 'escort', ('jelly', 'skimmer', 'prism')),
+     Operation(28200, '回收浮空电池', 'recover', ('sapper', 'skimmer', 'turret')),
+     Operation(34800, '云巅防线', 'assault', ('bulwark', 'mortar', 'prism')),
+     Operation(42100, '天穹巡航长', 'command', ('skimmer', 'bulwark', 'prism'))),
 )
 
 

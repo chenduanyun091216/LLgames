@@ -32,6 +32,8 @@ CREW_SUPPLIES = (
     CrewSupply('泵站技师', '磁吸爆弹', 8, RESCUE_BERTHS[7], 'fire', MAGNET, 'magnet_shell'),
     CrewSupply('神殿勘探员', '导链电钉', 10, RESCUE_BERTHS[8], 'water', ARC, 'arc_bolt'),
     CrewSupply('升降站调度员', '蜂群拦截弹', 8, RESCUE_BERTHS[9], 'radiation', SWARM, 'swarm_pod'),
+    CrewSupply('菌林采样员', '回旋锯', 8, RESCUE_BERTHS[10], 'water', SAW, 'return_saw'),
+    CrewSupply('云端领航员', '蜂群拦截弹', 10, RESCUE_BERTHS[11], 'fire', SWARM, 'swarm_pod'),
 )
 
 
