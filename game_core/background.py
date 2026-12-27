@@ -220,6 +220,43 @@ def draw_scrolling_background_art(target, offset, level, size, progress):
     return True
 
 
+def restore_scrolling_background_art(target, offset, areas, level, size, progress, margin_color='black'):
+    """Restore only dirty regions of an unchanged scrolling background frame."""
+    panorama = _background_panorama(level, size)
+    if panorama is None:
+        return False
+    position = (panorama.get_height() - size[1]) * (1 - max(0, min(1, progress)))
+    y, phase = divmod(round(position * 4), 4)
+    bounds = pygame.Rect(offset, size)
+    if not phase:
+        frame = _panorama_frame(panorama, size, y)
+        for area in areas:
+            if not bounds.contains(area):
+                target.fill(margin_color, area)
+            visible = area.clip(bounds)
+            if visible:
+                target.blit(frame, visible.topleft, visible.move(-bounds.x, -bounds.y))
+        return True
+    strip_height = (size[1] + 7) // 8
+    for area in areas:
+        if not bounds.contains(area):
+            target.fill(margin_color, area)
+        visible = area.clip(bounds)
+        if not visible:
+            continue
+        rel_x = visible.x - bounds.x
+        y0 = y + visible.y - bounds.y
+        y1 = y0 + visible.h
+        for top in range(y0 - y0 % strip_height, y1, strip_height):
+            strip = _filtered_rows(panorama, top, strip_height, phase)
+            start = max(y0, top)
+            end = min(y1, top + strip.get_height())
+            if end > start:
+                target.blit(strip, (visible.x, bounds.y + start - y),
+                            (rel_x, start - top, visible.w, end - start))
+    return True
+
+
 def make_background(level=1, *, art_size=None, scrolling=False):
     cache_key = (level, config.SCREEN_WIDTH, config.SCREEN_HEIGHT)
     # Prepare the display-sized art even if a logical surface survived a previous visit.

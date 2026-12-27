@@ -1,6 +1,7 @@
 """Single authority for each stage's interactions and the harbor defense timer."""
 from ... import config
 from .stage import CARGO_FLOOR, CARGO_X, CREW_RECRUITS, WEAPON_PICKUPS
+from .stage_mechanics import LOOT_ORDER
 from .supplies import CREW_SUPPLIES
 from .operations import Operations
 from .sorties import Sortie
@@ -74,14 +75,18 @@ class Evacuation:
                 operator.command('hero', recruit)
             for ally in living:
                 ally.support_ammo += supply.charges
+            # Metal Slug-style hostage drop: spawn a heavy weapon crate right beside the rescued crew.
+            drop_kind = LOOT_ORDER[(self.stage + i) % 4]
+            encounter.pickups.append([float(x + 26), float(floor - 14), drop_kind, encounter.clock])
             encounter.effect('evac_cargo', (x, floor - 32), supply.color)
             encounter.call_airstrike(operator)
         for i, (weapon, x, floor) in enumerate(self.weapon_pickups):
-            if weapon in inventory.owned_weapons:
+            if self.weapon_collected[i] is not None:
                 continue
-            picker = next((actor for actor in grounded if self.operated((actor,), x, floor, 28)), None)
+            picker = next((actor for actor in grounded
+                           if weapon not in actor.player.owned_weapons and self.operated((actor,), x, floor, 28)), None)
             if picker is not None:
-                inventory.owned_weapons.append(weapon)
+                picker.player.owned_weapons.append(weapon)
                 self.weapon_collected[i] = encounter.clock
                 picker.command('weapon', weapon)
                 encounter.effect('evac_objective', (x, floor - 21), config.WEAPON_DEFS[weapon].color)

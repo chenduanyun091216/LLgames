@@ -16,14 +16,19 @@ FEEDBACK_TICKS = 26
 RIFLE_FIREBALL_COLOR = (255, 55, 45)
 # Keep the first impacts at full detail. A dense blast still marks each subsequent contact.
 TOUCH_FULL_EXPLOSIONS = 4
+DESKTOP_MAX_EXPLOSIONS = 16
+DESKTOP_MAX_PARTICLES = 18
+DESKTOP_MAX_FRAGMENTS = 12
+MAX_CASINGS = 28
 RING_EVENTS = {'evac_blast': (85, 27), 'evac_grenade_blast': (85, 29), 'evac_fire_block': (72, 18),
-               'evac_mortar_impact': (54, 16),
+               'evac_mortar_impact': (54, 16), 'evac_cover_break': (42, 16),
                'evac_rocket': (46, 17), 'evac_rifle_blast': (RIFLE_BLAST_RADIUS, 24),
                'evac_boss_phase': (95, 32), 'evac_cargo': (46, 26), 'evac_wave': (48, 24),
                'evac_objective': (58, 28), 'evac_alarm': (44, 27), 'evac_boss_down': (137, 48)}
-CAMERA_IMPULSES = {'kill': 2, 'evac_shield_break': 3, 'evac_rocket': 3, 'evac_mortar_impact': 4,
-                   'evac_blast': 5, 'evac_airstrike_impact': 6, 'evac_boss_down': 7}
-KICK_TICKS = 10
+CAMERA_IMPULSES = {'kill': 2.5, 'evac_shield_break': 3.5, 'evac_rocket': 3.5, 'evac_mortar_impact': 4.5,
+                   'evac_blast': 5.5, 'evac_airstrike_impact': 6.5, 'evac_boss_down': 8.5,
+                   'evac_cover_break': 2.5, 'evac_player_hit': 5.0}
+KICK_TICKS = 11
 AIRSTRIKE_IMPACT_TICKS = 39
 
 
@@ -33,12 +38,22 @@ class CombatFeedback:
         self.particles = []
         self.rings = []
         self.fragments = []
+        self.casings = []
         self.airstrike_impacts = []
         self.kick_at, self.kick_strength = -KICK_TICKS, 0
+        self.kick_y_strength = 0
         self.clock = 0
         self.last_event = 0
         self.last_sortie_audio = 0
         self.sound_at = {}
+
+    def spawn_casing(self, x, y, facing, seed=0):
+        """Eject a spinning brass shell casing behind the shooter."""
+        vx = -facing * (1.8 + (seed % 5) * 0.35)
+        vy = -3.4 - (seed % 4) * 0.45
+        self.casings.append([self.clock, x, y, vx, vy, (seed * 37) % 360, -facing * (14 + (seed % 3) * 5)])
+        if len(self.casings) > MAX_CASINGS:
+            del self.casings[:-MAX_CASINGS]
 
     def sortie_audio(self, episode, audible):
         serial, sound = getattr(episode, 'audio', (0, None))
@@ -52,6 +67,9 @@ class CombatFeedback:
     def camera_kick(self):
         age = self.clock - self.kick_at
         return round(self.kick_strength * self.kick_envelope(self.kick_at) * math.cos(age * .98))
+
+    def camera_kick_2d(self):
+        return 0, 0
 
     @staticmethod
     def age(effects, ticks):
@@ -67,9 +85,17 @@ class CombatFeedback:
 
     def sync(self, events, clock, camera, width, *, audible=True, touch=False):
         if clock > self.clock:
-            self.age(self.explosions, clock - self.clock)
-            self.age(self.particles, clock - self.clock)
+            dt = clock - self.clock
+            self.age(self.explosions, dt)
+            self.age(self.particles, dt)
+            for c in self.casings:
+                for _ in range(min(dt, 6)):
+                    c[1] += c[3]
+                    c[2] += c[4]
+                    c[4] += 0.28
+                    c[5] = (c[5] + c[6]) % 360
             self.clock = clock
+        self.casings[:] = [c for c in self.casings if clock - c[0] < 32]
         self.rings[:] = [ring for ring in self.rings if clock - ring[0] < ring[-1]]
         self.fragments[:] = [fragment for fragment in self.fragments if clock - fragment[0] < FEEDBACK_TICKS]
         self.airstrike_impacts[:] = [impact for impact in self.airstrike_impacts
@@ -87,16 +113,21 @@ class CombatFeedback:
             if kind == 'kill' and heavy:
                 sound = 'evac_boss_down'
                 color = (255, 183, 107)
-            elif kind in ('evac_grenade_blast', 'evac_rifle_blast'):
+            elif kind in ('evac_grenade_blast', 'evac_rifle_blast', 'evac_cover_break'):
                 sound = 'evac_blast'
             elif kind in ('cover', 'evac_fire_block'):
                 sound = 'evac_ricochet'
-            elif kind == 'evac_warning':
+            elif kind in ('evac_warning', 'evac_player_hit', 'evac_shot_heavy'):
                 color = None
+                if kind in ('evac_player_hit', 'evac_shot_heavy'):
+                    sound = None
 
+            if kind == 'shell_eject':
+                self.spawn_casing(x, y, 1 if heavy else -1, number)
+                continue
             if kind == 'evac_airstrike_impact':
                 self.airstrike_impacts.append((at, x, y, number))
-            elif touch and len(self.explosions) >= TOUCH_FULL_EXPLOSIONS:
+            elif (touch and len(self.explosions) >= TOUCH_FULL_EXPLOSIONS) or len(self.explosions) >= DESKTOP_MAX_EXPLOSIONS:
                 if color is not None or kind == 'kill':
                     tint = color or ((137, 220, 255) if element == 'ice' else (255, 185, 70))
                     explosions.append(Explosion(x, y, tint, 5 if heavy or kind == 'kill' else 2,
@@ -111,21 +142,28 @@ class CombatFeedback:
                 add_hit_effect(explosions, particles, x, y - 9, (255, 213, 133), True, element='fire')
             elif color is not None:
                 add_hit_effect(explosions, particles, x, y, color, heavy, element=element)
-            if kind in ('evac_blast', 'evac_shield_break', 'kill'):
+            if kind in ('evac_blast', 'evac_shield_break', 'evac_cover_break', 'kill'):
                 self.fragments.append((at, x, y, number, element == 'ice'))
-            strength = CAMERA_IMPULSES.get(sound, 0)
+                if len(self.fragments) > DESKTOP_MAX_FRAGMENTS:
+                    del self.fragments[:-DESKTOP_MAX_FRAGMENTS]
+            strength = CAMERA_IMPULSES.get(sound, 0) or CAMERA_IMPULSES.get(kind, 0)
             if (strength and strength * self.kick_envelope(at) >
                     abs(self.kick_strength) * self.kick_envelope(self.kick_at)):
                 self.kick_at = at
                 self.kick_strength = strength if x >= camera + width / 2 else -strength
+                self.kick_y_strength = strength * 0.72
             ring = RING_EVENTS.get(kind) or RING_EVENTS.get(sound)
             if ring:
                 self.rings.append((at, x, y, color, *ring))
             self.age(explosions, age)
             self.age(particles, age)
             self.explosions.extend(explosions)
+            if len(self.explosions) > DESKTOP_MAX_EXPLOSIONS + 6:
+                del self.explosions[:-(DESKTOP_MAX_EXPLOSIONS + 6)]
             self.particles.extend(particles)
-            if audible and age <= 9 and at >= self.sound_at.get(sound, -10) + 4:
+            if len(self.particles) > DESKTOP_MAX_PARTICLES:
+                del self.particles[:-DESKTOP_MAX_PARTICLES]
+            if sound and audible and age <= 9 and at >= self.sound_at.get(sound, -10) + 4:
                 sounds.add(sound)
                 self.sound_at[sound] = at
         for sound in sounds:
@@ -150,8 +188,10 @@ class CombatFeedback:
             for spark in group.particles[::4]:
                 fade = spark['life'] / spark['max_life']
                 size = spark['size'] * 2
+                c = spark['color']
+                qtint = (c[0] & ~15, c[1] & ~15, c[2] & ~15)
                 effect_sprite(target, 'muzzle', spark['x'], spark['y'], size, size,
-                              opacity=220 * fade, tint=spark['color'])
+                              opacity=220 * fade, tint=qtint)
         for start, x, y, color, radius, duration in self.rings:
             life = (self.clock - start) / duration
             size = radius * (.48 + life)
@@ -159,6 +199,12 @@ class CombatFeedback:
                           tint=color)
         for start, x, y, seed, frozen in self.fragments:
             draw_fragments(target, x, y, self.clock - start, seed, frozen)
+        for start, cx, cy, _vx, _vy, angle, _spin in self.casings:
+            age = self.clock - start
+            fade = max(0, 235 * (1 - age / 32))
+            q_angle = (15 * round((angle % 360) / 15)) % 360
+            q_fade = 64 * max(1, min(4, round(fade / 64))) if fade > 0 else 0
+            effect_sprite(target, 'amber_bolt', cx, cy, 8, 3, angle=q_angle, opacity=q_fade, tint=(255, 218, 108))
 
 
 def draw_airstrike_impact(target, x, y, age, seed):
@@ -223,7 +269,17 @@ FLIGHT_ART = {
 }
 
 
+AIR_ROUND_ART = {'NOVA': (36, 16), 'PRISM': (46, 12), 'OVERDRIVE': (46, 18), 'METEOR': (62, 28)}
+
+
 def draw_round(target, bullet):
+    code = getattr(bullet, 'air_art', None)
+    if code in AIR_ROUND_ART:
+        length, height = AIR_ROUND_ART[code]
+        angle = math.radians(bullet.angle)
+        effect_trail(target, f'modes/run_gun/supply/round_{code.lower()}.png', bullet.x, bullet.y,
+                     math.sin(angle), -math.cos(angle), length, height)
+        return
     if getattr(bullet, 'rifle_explosive', False):
         rad = math.radians(bullet.angle)
         dx, dy = -math.sin(rad), math.cos(rad)
@@ -270,6 +326,18 @@ def draw_skill(target, effect, camera, tick):
     age = max(0, tick - start)
     if kind == 'ice_link':
         effect_beam(target, 'effects/skills/ice-link.png', (x, y), (dx - camera, dy), 13, opacity=220)
+        return
+    if kind == 'ice_freeze_link':
+        fade = max(0.0, 1.0 - age / 22.0)
+        ex, ey = dx - camera, dy
+        view_w = target.get_size()[0]
+        if not (-80 <= ex <= view_w + 80) or math.hypot(ex - x, ey - y) > view_w + 160:
+            return
+        # Fixed beam height keeps scale/rotation caches hot instead of re-scaling every frame.
+        effect_beam(target, 'effects/skills/lightning-chain.png', (x, y), (ex, ey),
+                    18, tint=(138, 226, 255), opacity=240 * fade)
+        effect_sprite(target, 'effects/skills/emp-burst-ring.png', ex, ey,
+                      44, 44, tint=(152, 232, 255), opacity=210 * fade)
         return
     if kind == 'arc_link':
         effect_beam(target, 'beam', (x, y), (dx - camera, dy), 16, tint=ARC, opacity=235 - age * 20)
@@ -321,14 +389,17 @@ def _fire_armor_frames(atlas):
                  for row in range(4) for column in range(6))
 
 
-def draw_fire_shield(target, x, y, tick, low):
-    center_y = y - (20 if low else 32)
-    size = (86 if not low else 76) + 4 * math.sin(tick * .2)
-    height = size * (.76 if low else 1.0)
-    atlas = image_asset('effects/skills/fire-armor-frames.png')
-    if atlas is not None:
-        frames = _fire_armor_frames(atlas)
-        frame = frames[(tick // 2) % len(frames)]
-        effect_sprite(target, frame, x, center_y, size * 1.15, height * 1.15, opacity=200)
-    effect_sprite(target, 'effects/skills/fire-armor-ring.png', x, center_y, size, height,
-                  angle=(tick * 3) % 360, opacity=235)
+def draw_fire_shield(target, x, y, tick, low, hits=2):
+    center_y = y - (22 if low else 33)
+    scale = 0.86 if low else 1.0
+    pulse = .84 + .16 * math.sin(tick * .22)
+    size = 118 * scale
+    count = max(1, int(hits))
+    effect_sprite(target, 'effects/skills/fire-aegis-aura.png', x, center_y, size, size,
+                  opacity=int(min(195, 92 + count * 38) * pulse))
+    orbit = 50 * scale
+    for n in range(count):
+        a = tick * .09 + n * math.tau / count
+        effect_sprite(target, 'effects/skills/fire-aegis-node.png',
+                      x + math.cos(a) * orbit, center_y + math.sin(a) * orbit,
+                      12, 16, opacity=210)

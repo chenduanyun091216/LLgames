@@ -1,5 +1,92 @@
 # 横版撤离 PNG 素材清单
 
+## 2026-12-26 2K 画质复查
+
+本轮以 2560 × 1440 游戏画面、960 × 540 逻辑场景为验收基准，计算出约 2.67 倍的像素投影比例。主线背景额外留出 14% 视差范围，因此 2K 主线背景需覆盖约 2918 × 1440 像素。独立小物件按其实际世界尺寸检查，天气粒子、细线条、九宫格 UI 及小提示图标采用低像素源也可能符合投影需求。共享武器、角色、敌人、Boss 图集不计入下表的模式专用数量。
+
+| 分类 | 清点数量 | 本轮处理 |
+| --- | ---: | --- |
+| 主线背景 | 12 | 全部重绘并导出为 3072 × 1728 PNG |
+| 撤离中段背景 | 12 | 全部重绘并导出为 2560 × 1440 PNG |
+| 旧潜航背景 | 1 | 重绘并导出为 3072 × 1728 PNG |
+| 地面图集与深层贴图 | 24 | 6 种材质全部重绘，按原碰撞几何以 2 倍尺寸重新烘焙 |
+| 模式根目录 | 56 | 重绘主要大图地标、救生舱、ROV，以及地表材质 |
+| scenery 前景与机关 | 84 | 重绘菌林平台、云端平台，缺图备用画面优先读取新港口图 |
+| rescue 中段道具 | 6 | 新增孢囊净化装置、能量风环 |
+| supply 补给与效果 | 22 | 全新飞梭、尾焰、5 种拾取核心、5 种增益特效、4 种特殊投射物、6 种通用掉落 |
+| effects 战斗贴图 | 18 | 复查用于战斗的小尺寸效果，继续使用已有贴图 |
+| climb 攀爬帧 | 20 | 184 × 260，角色的 2K 投影高度小于源图高度 |
+| harbor 港口交互物件 | 13 | 按场景投影检查，保留已有港口专用道具 |
+| ui 图标 | 33 | 以实际显示尺寸为验收标准 |
+| skin 界面图集 | 28 | 保留九宫格、按钮和进度图集 |
+| **合计** | **329** | **304 张模式专用 PNG + 25 张背景 PNG** |
+
+### 已重绘的大型或额外低清素材
+
+| 素材 | 原尺寸 | 新尺寸 |
+| --- | ---: | ---: |
+| `route_mushroom.png` | 520 × 400 | 846 × 516 |
+| `route_windmill.png` | 269 × 560 | 850 × 585 |
+| `route_wreck.png` | 560 × 333 | 746 × 402 |
+| `route_locomotive.png` | 560 × 453 | 741 × 349 |
+| `route_glacier.png` | 560 × 423 | 759 × 378 |
+| `route_lighthouse.png` | 514 × 610 | 526 × 599 |
+| `crane.png` | 519 × 443 | 737 × 678 |
+| `lift.png` | 426 × 528 | 410 × 696 |
+| `tunnel.png` | 656 × 368 | 797 × 580 |
+| `escort_rov.png` | 168 × 91 | 643 × 358 |
+| `escape_capsule.png` | 256 × 221 | 595 × 474 |
+| `scenery/fungal_cap.png` | 820 × 250 | 861 × 186 |
+| `scenery/sky_deck.png` | 838 × 254 | 865 × 211 |
+| `sortie_water.png` | 1040 × 405 | 3072 × 1196 |
+| `tide_floor.png` | 1024 × 353 | 2560 × 882 |
+| `rescue/spore_canister.png` | 新增 | 415 × 591 |
+| `rescue/wind_ring.png` | 新增 | 585 × 568 |
+
+关卡地面图片从 1920 像素宽的索引图集升级到 3840 像素宽，深层地面由 480 × 240 升级到 960 × 480。新增缺失的冰面材质，修复以前的冰关烘焙入口。菌林地面和平台统一为菌岩材质，云端地面和平台统一为风蚀砂岩及悬浮岛材质。大型装饰物按素材宽高比适配逻辑显示边界。
+
+### 空中补给
+
+| 增益 | 飞梭/核心识别 | 持续效果与武器表现 |
+| --- | --- | --- |
+| 星穹双翼 NOVA | 蓝紫双翼核心 | 两架绕角色移动的轨道无人机，蓝紫等离子飞弹 |
+| 棱镜折光 PRISM | 绿色晶体核心 | 旋转棱镜光环，翡翠色贯穿光束 |
+| 量子超频 OVERDRIVE | 金紫闪电核心 | 金紫电弧环，额外高能弧光弹 |
+| 星盾力场 AEGIS | 绿色盾牌核心 | 半透明能量盾和剩余次数的环绕核心 |
+| 轨道陨星 METEOR | 红橙熔岩核心 | 上空轨道信标，火焰陨石尾迹 |
+
+飞梭本体、尾迹、核心与增益光效均从 `assets/images/modes/run_gun/supply/` 加载透明 PNG。H/R/F/L 重武器、电池式强化核心、医疗包和金币使用独立实体图形及可读标签。新增特殊投射物的联机显示字段，兼容缺少该字段的旧快照。
+
+### 交付与验证
+
+- 场景由内置 ImageGen 参考原有配色、构图、环境主题重新绘制。当前工具实际返回的背景图是 1672 × 941，交付时使用 Lanczos 采样和轻度锐化输出上述 2K/3K 规格。画面是新绘制内容，源图原生分辨率仍受工具限制。
+- Web 标准品质输出约 1672 像素宽的背景及 1 倍地面图集，高清品质分发完整 PNG 和 2 倍地面图集。PC 源文件保留完整尺寸。生成后背景源 PNG 共约 153 MiB，地面约 56 MiB，高清包体会增大。
+- 使用 Pygame 的 2560 × 1440 离屏渲染入口实际检查了全部 12 个主线、12 个中段场景及五种增益图像。地面碰撞边缘、默认/高清资源导出、特殊投射物的联机序列化与旧快照兼容通过定向检查。
+- 27 项相关自动化测试中 26 项通过。旧的全程禁止运行时几何绘制检查会在现有角色 IK 手臂的 `draw_limb_segment` 中触发 `pygame.draw.line`。这是本轮开始前工作树中的角色渲染行为；仍有必要对人物关节、武器共享图集和真实设备性能进行单独验收。
+- 120 帧第 11 关 2K 离屏滚动渲染采样（五种飞梭、五种掉落及超频光环同时出现），预加载后渲染中位耗时 7.54 ms，P95 为 8.35 ms。该数值只反映本机 Pygame 离屏绘制。
+- 全部 329 张模式专用 PNG 文件均通过文件完整性检查，22 张补给图均包含有效透明 Alpha。
+- 真实 PC 显示器、浏览器整包启动、真实手机帧率、所有中段实际完成流程及在线双机房间尚未验收。
+
+### 生成提示与素材位置
+
+使用内置 ImageGen 的背景重绘与透明 PNG 模式。各组提示围绕以下规格生成，背景逐张独立绘制，其余按图集中的独立对象裁切并保留真实 Alpha 通道。
+
+- 背景：Redraw the referenced original side-scrolling game environment at maximum native 16:9 resolution, preserving theme, architectural silhouettes, lighting, palette, composition and gameplay readability; crisp professional environmental detail, no characters, UI or text. 中段额外明确固定平台位置、地面高度、可交互目标所在空间。第 11 关为青色生物荧光菌岩与铜管培养设施，第 12 关为风车、悬浮岩岛、吊桥和金色天空。
+- 补给飞梭与增益图集：right-facing sleek armored unmanned flying supply shuttle, five visually distinct colored energy cartridges, orbital drone, faceted prism ring, crackling lightning aura, shield rim, meteor targeting beacon and plasma exhaust; transparent background.
+- 掉落图集：gold rapid-fire capacitor, explosive warhead crate, amber flame cartridge, cyan piercing lens, mint medical kit, gold coins; consistent painted metallic material and clear small-scale silhouettes.
+- 特殊投射物：blue-violet plasma missile, emerald prismatic beam, golden-violet electrical bolt, fiery red-orange meteor, all rightward-facing with tapered energy trails, transparent background.
+- 材质图集：weathered riveted steel, rugged ocean cavern rock, ancient masonry, fractured glacial ice, fungal rock with teal veins, sandy floating-island sandstone; separately redrawn rolling deep teal ocean surface and turquoise temple slab with golden carved border.
+- 地标与撤离图集：teal giant mushroom cluster, rustic stone windmill workshop, fungal platform, floating island platform, wrecked cargo ship, steam locomotive, glacial outcrop, stone lighthouse, industrial crane and cargo lift, underwater tunnel entrance, wind ring, spore purification canister, rescue capsule and underwater ROV. All isolated, no text, hand-painted semi-realistic game assets, genuine transparent background.
+
+目标目录为 [背景](../assets/images/backgrounds)、[模式素材](../assets/images/modes/run_gun)、[补给图集](../assets/images/modes/run_gun/supply)、[撤离部件](../assets/images/modes/run_gun/rescue) 和 [地面图集](../assets/images/modes/run_gun/ground)。
+
+---
+
+## 前次十幕素材替换的历史记录
+
+下面保存早期十幕版本的清点与验收记录，其数量、图形调用情况和资源版本以当时工作树为准。
+
+
 ## 绘制入口
 
 PC 单机、主 Web 和联机客户端共用横版撤离绘制模块。以下数量按改动前源码中直接调用 `Draw` 或 `pygame.draw` 的位置计算，每处只计一次。改动后再次扫描，十一项均为零。

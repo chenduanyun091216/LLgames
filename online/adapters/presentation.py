@@ -334,6 +334,14 @@ class _IntegratedView(_View):
                     self._handle_keydown(event)
 
 
+_ALLOWED_SOUNDS = frozenset((
+    'shoot_pistol', 'shoot_rifle', 'shoot_shotgun', 'shoot_sniper', 'hit', 'boss_hit',
+    'niu_shield_hit', 'niu_axe_impact', 'coin', 'buy', 'error', 'level_up', 'game_over',
+    'boss_appear', 'fire_cast', 'ice_cast', 'player_hit', 'water_cast', 'grenade', 'lightning',
+    'whale_call', 'orochi_thunder', 'storm', 'laser', 'laser_hit', 'dart_cast', 'dart_burst', 'kill',
+))
+
+
 class Presentation:
     def __init__(self, surface, *, integrated=False, **view_options):
         self.orientation = next((key for key, size in WORLD_SIZES.items()
@@ -438,8 +446,14 @@ class Presentation:
             for attr in ('edef','bdef'):
                 if any(k not in DEFINITION_KEYS for k in r.get(attr,{})): raise ValueError('Unknown definition field')
             old = self.objects.get(r['id'])
-            same_definition = all(getattr(old, attr, None) == r[attr] for attr in ('edef','bdef') if attr in r)
-            live[r['id']] = old if type(old) is CLASSES[r['type']] and same_definition else self._construct(r)
+            if old is not None and type(old) is CLASSES[r['type']]:
+                same_definition = (
+                    ('edef' not in r or getattr(old, 'edef', None) == r['edef'])
+                    and ('bdef' not in r or getattr(old, 'bdef', None) == r['bdef'])
+                )
+                live[r['id']] = old if same_definition else self._construct(r)
+            else:
+                live[r['id']] = self._construct(r)
         def value(v):
             return _restore_value(v, live)
         for r in records:
@@ -449,9 +463,10 @@ class Presentation:
             # attack/clone phase when its authoritative attribute disappears.
             fields = r['fields']
             schema = _VISUAL_FIELDS[r['type']]
-            for k in schema.difference(fields) if len(fields) != len(schema) else ():
-                if hasattr(obj, k):
-                    delattr(obj, k)
+            if len(fields) != len(schema):
+                for k in schema:
+                    if k not in fields and hasattr(obj, k):
+                        delattr(obj, k)
             for attr in ('edef', 'bdef'):
                 if attr in r and getattr(obj, attr, None) != r[attr]:
                     setattr(obj, attr, value(r[attr]))
@@ -524,15 +539,12 @@ class Presentation:
             else:
                 start_music(level, boss=music[1])
             self._music_boss = music
-        allowed_sounds = {'shoot_pistol','shoot_rifle','shoot_shotgun','shoot_sniper','hit','boss_hit','niu_shield_hit','niu_axe_impact',
-            'coin','buy','error','level_up','game_over','boss_appear','fire_cast','ice_cast','player_hit',
-            'water_cast','grenade','lightning','whale_call','orochi_thunder','storm','laser','laser_hit','dart_cast','dart_burst','kill'}
         for event in full_snapshot.get('events',[]):
             ident = event.get('id')
             if type(ident) is not int or ident <= self._last_sound_id:
                 continue
             self._last_sound_id = ident
-            if event.get('type') == 'sound' and event.get('key') in allowed_sounds:
+            if event.get('type') == 'sound' and event.get('key') in _ALLOWED_SOUNDS:
                 play_sound(event['key'])
 
     def draw(self, target=None, *, clear=True, ui_labels=None):

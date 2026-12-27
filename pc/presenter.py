@@ -62,9 +62,9 @@ class WindowsPresenter:
                 surface = surface.subsurface(source)
             frame = self.frame
             if frame is None or frame.get_rect().size != source.size:
-                frame = self.frame = Texture.from_surface(self.renderer, surface)
-            else:
-                frame.update(surface)
+                frame = self.frame = Texture(self.renderer, source.size, depth=32, streaming=True)
+                frame.blend_mode = pygame.BLENDMODE_NONE
+            frame.update(surface)
             if destination.size != self.window.size:
                 self.renderer.clear()
             frame.draw(dstrect=destination)
@@ -100,12 +100,32 @@ class WindowsPresenter:
         areas = foreground.collect_damage()
         bands = []
         if areas:
+            # Cluster nearby dirty tiles per horizontal band so scattered small sprites
+            # (like ambient bubbles) do not coalesce into a full-screen streaming upload.
             band_h = max(1, (source.height + 5) // 6)
+            merge_gap = max(48, source.width // 24)
             for top in range(source.top, source.bottom, band_h):
                 band = pygame.Rect(source.left, top, source.width, band_h).clip(source)
                 visible = [area.clip(band) for area in areas if area.colliderect(band)]
-                if visible:
-                    bands.append(visible[0].unionall(visible[1:]))
+                if not visible:
+                    continue
+                visible.sort(key=lambda rect: rect.left)
+                cluster = visible[0]
+                for rect in visible[1:]:
+                    if rect.left <= cluster.right + merge_gap:
+                        cluster = cluster.union(rect)
+                    else:
+                        bands.append(cluster)
+                        cluster = rect
+                bands.append(cluster)
+            if len(bands) > 36:
+                merged = []
+                for top in range(source.top, source.bottom, band_h):
+                    band = pygame.Rect(source.left, top, source.width, band_h).clip(source)
+                    visible = [area.clip(band) for area in areas if area.colliderect(band)]
+                    if visible:
+                        merged.append(visible[0].unionall(visible[1:]))
+                bands = merged
             if sum(band.width * band.height for band in bands) > source.width * source.height * .70:
                 bands = [source]
         regions = [band.move(-source.x, -source.y) for band in bands]

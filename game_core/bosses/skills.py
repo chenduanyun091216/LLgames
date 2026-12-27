@@ -314,6 +314,14 @@ class BossSignature:
         width, height = round(boss.w * 1.47), round(boss.h * 1.45)
         size = round(width * visual_scale), round(height * visual_scale)
         source = BOSS_BITE_UP_IMAGE if self.chasing_up else BOSS_BITE_IMAGE
+        if isinstance(surface, RenderSurface):
+            image = image_asset(source)
+            if image is None:
+                return False
+            blit_lit_sprite(surface, image, (boss.x - size[0] / 2,
+                                            boss.y - boss.h * .22 + (height - size[1]) / 2), (130, 189, 207), 84,
+                            source=image, logical_size=size)
+            return True
         image = image_asset(source, size)
         if image is None:
             return False

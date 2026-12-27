@@ -70,7 +70,7 @@ def waterline(s, y):
     scenery_strip(s, 'scratch', (bounds.left, y-1, bounds.w, 4), 46)
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=8)
 def flooded_cavern(size, variant):
     return cover_image_asset('backgrounds/sortie-flooded.png', size, variant=variant)
 

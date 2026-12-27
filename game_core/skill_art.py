@@ -7,7 +7,7 @@ import sys
 import pygame
 
 from .asset_loader import image_asset, scale_surface_cached
-from .render import RenderSurface
+from .render import RenderSurface, trim_transparent
 
 
 _BROWSER = sys.platform in ('emscripten', 'wasi')
@@ -97,6 +97,27 @@ def _rotate_cached(image, angle):
     return _store_rotated(key, rotated, cost)
 
 
+def _rotate_trimmed_cached(image, angle):
+    """Rotate and crop dead transparent corners (up to 50% smaller on circular art)."""
+    key = ('t', image, angle)
+    entry = _ROTATED_CACHE.get(key)
+    if entry is not None:
+        _ROTATED_CACHE.move_to_end(key)
+        return entry[0]
+    rotated = pygame.transform.rotate(image, angle)
+    bounds = rotated.get_bounding_rect()
+    if bounds and bounds.size != rotated.get_size():
+        trimmed = rotated.subsurface(bounds).copy()
+        dx = bounds.x - rotated.get_width() // 2
+        dy = bounds.y - rotated.get_height() // 2
+    else:
+        trimmed = rotated
+        dx = -rotated.get_width() // 2
+        dy = -rotated.get_height() // 2
+    cost = trimmed.get_pitch() * trimmed.get_height()
+    return _store_rotated(key, (trimmed, dx, dy), cost)
+
+
 def _rotate_strip_slices_cached(image, angle, segments, vertical):
     key = ('slices', image, angle, segments, vertical)
     entry = _ROTATED_CACHE.get(key)
@@ -148,17 +169,24 @@ def draw_sprite(surface, image, center, size, *, angle=0, opacity=255):
         draw_region(surface, image, rect, bounds.clip(canvas.get_clip()), opacity=opacity)
         return
     art = scale_surface_cached(image, pixels)
+    if 0 < opacity < 248 and pixels[0] * pixels[1] >= 4096:
+        # Fade the smaller unrotated base before rotating so constant-opacity spinning
+        # sprites (fire armor, magnetic vortex) run _pre_fade once instead of 30-40x.
+        faded, opacity = _fade_cached(art, opacity)
+        if faded is None:
+            return
+        art = faded
     if angle:
         if max(pixels) <= 1024:
-            if 0 < opacity < 248 and pixels[0] * pixels[1] >= 4096:
-                faded, opacity = _fade_cached(art, opacity)
-                if faded is None:
-                    return
-                art = faded
-            art = _rotate_cached(art, angle)
-        else:
-            art = pygame.transform.rotate(art, angle)
-    _blit(blit, art, art.get_rect(center=center).topleft, opacity)
+            art, dx, dy = _rotate_trimmed_cached(art, angle)
+            _blit(blit, art, (center[0] + dx, center[1] + dy), opacity)
+            return
+        art = pygame.transform.rotate(art, angle)
+        _blit(blit, art, art.get_rect(center=center).topleft, opacity)
+        return
+    trimmed, dx, dy = trim_transparent(art)
+    if trimmed.get_width() and trimmed.get_height():
+        _blit(blit, trimmed, (center[0] + dx, center[1] + dy), opacity)
 
 
 def skill_sprite(surface, name, center, size, *, angle=0, opacity=255):
@@ -335,6 +363,15 @@ def skill_strip(surface, name, start, end, width, *, vertical=False, opacity=255
             tile_px = (max(1, length(q_width)), max(2, length(tile_len * 2))) if vertical else (max(2, length(tile_len * 2)), max(1, length(q_width)))
             tile_art = scale_surface_cached(image, tile_px)
             slices = _rotate_strip_slices_cached(tile_art, angle, 2, vertical)
+            blit_opacity = opacity
+            if 0 < opacity < 248:
+                faded_slices = []
+                for s_img in slices:
+                    f_img, blit_opacity = _fade_cached(s_img, opacity)
+                    if f_img is None:
+                        return True
+                    faded_slices.append(f_img)
+                slices = tuple(faded_slices)
             p0, p1 = point(start), point(end)
             pdx, pdy = p1[0] - p0[0], p1[1] - p0[1]
             pdist = math.hypot(pdx, pdy)
@@ -354,7 +391,7 @@ def skill_strip(surface, name, start, end, width, *, vertical=False, opacity=255
                 rw, rh = rotated.get_size()
                 left, top = cx - rw // 2, cy - rh // 2
                 if left + rw > clip.left and left < clip.right and top + rh > clip.top and top < clip.bottom:
-                    _blit(blit, rotated, (left, top), opacity)
+                    _blit(blit, rotated, (left, top), blit_opacity)
                 offset += stride
                 index += 1
             rotated = slices[index & 1]
@@ -364,17 +401,31 @@ def skill_strip(surface, name, start, end, width, *, vertical=False, opacity=255
             rw, rh = rotated.get_size()
             left, top = cx - rw // 2, cy - rh // 2
             if left + rw > clip.left and left < clip.right and top + rh > clip.top and top < clip.bottom:
-                _blit(blit, rotated, (left, top), opacity)
+                _blit(blit, rotated, (left, top), blit_opacity)
             return True
         art = scale_surface_cached(image, pixels)
         segments = max(2, min(8, math.ceil(dist / 120))) if (diagonal and major > 256) else 1
         if segments == 1:
             rotated = _rotate_cached(art, angle)
-            _blit(blit, rotated, rotated.get_rect(center=pos).topleft, opacity)
+            blit_opacity = opacity
+            if 0 < opacity < 248 and rotated.get_width() * rotated.get_height() >= 4096:
+                rotated, blit_opacity = _fade_cached(rotated, opacity)
+                if rotated is None:
+                    return True
+            _blit(blit, rotated, rotated.get_rect(center=pos).topleft, blit_opacity)
             return True
         p0, p1 = point(start), point(end)
         ux, uy = (p1[0] - p0[0]) / segments, (p1[1] - p0[1]) / segments
         slices = _rotate_strip_slices_cached(art, angle, segments, vertical)
+        blit_opacity = opacity
+        if 0 < opacity < 248:
+            faded_slices = []
+            for s_img in slices:
+                f_img, blit_opacity = _fade_cached(s_img, opacity)
+                if f_img is None:
+                    return True
+                faded_slices.append(f_img)
+            slices = tuple(faded_slices)
         for i, rotated in enumerate(slices):
             cx = round(p0[0] + ux * (i + 0.5))
             cy = round(p0[1] + uy * (i + 0.5))
@@ -382,7 +433,7 @@ def skill_strip(surface, name, start, end, width, *, vertical=False, opacity=255
             left, top = cx - rw // 2, cy - rh // 2
             if left + rw <= clip.left or left >= clip.right or top + rh <= clip.top or top >= clip.bottom:
                 continue
-            _blit(blit, rotated, (left, top), opacity)
+            _blit(blit, rotated, (left, top), blit_opacity)
         return True
     draw_sprite(surface, image, center, size, angle=angle, opacity=opacity)
     return True
@@ -419,6 +470,31 @@ def _straight_ribbon(image):
     return texture
 
 
+@lru_cache(maxsize=24)
+def _tapered_ribbon(art, height, profile):
+    """Pre-render a tapered vertical ribbon once per (texture, height, radius profile)."""
+    max_w = max(1, max(w for _, w in profile))
+    tapered = pygame.Surface((max_w, height), pygame.SRCALPHA)
+    texture = scale_surface_cached(art, (art.get_width(), height))
+    tex_w = texture.get_width()
+    for (y0, w0), (y1, w1) in zip(profile, profile[1:]):
+        dy = y1 - y0
+        if dy <= 0:
+            continue
+        if w0 == w1:
+            strip = pygame.transform.smoothscale(texture.subsurface((0, y0, tex_w, dy)), (w0, dy))
+            tapered.blit(strip, ((max_w - w0) // 2, y0))
+        else:
+            step = 2
+            for row in range(y0, y1, step):
+                depth = min(step, y1 - row)
+                progress = (row + depth / 2 - y0) / dy
+                width = max(1, round(w0 + (w1 - w0) * progress))
+                strip = pygame.transform.smoothscale(texture.subsurface((0, row, tex_w, depth)), (width, depth))
+                tapered.blit(strip, ((max_w - width) // 2, row))
+    return tapered
+
+
 def _draw_ribbon_rows(surface, image, points, opacity):
     canvas, point, length, blit = _target(surface)
     knots = [(*point((x, y)), length(radius)) for x, y, radius in points]
@@ -430,24 +506,60 @@ def _draw_ribbon_rows(surface, image, points, opacity):
     if bottom <= clip.top or top >= clip.bottom:
         return
     art = _straight_ribbon(image)
-    texture = scale_surface_cached(art, (art.get_width(), height))
-    for (x, y, radius), (nx, ny, next_radius) in zip(knots, knots[1:]):
-        dy = ny - y
-        first, stop = max(y, clip.top), min(ny, clip.bottom)
-        if first >= stop:
-            continue
-        dx = nx - x
-        step = max(1, min(4, int(4 / (1 + abs(dx) / dy))))
-        for row in range(first, stop, step):
-            depth = min(step, stop - row)
-            progress = (row + depth / 2 - y) / dy
-            width = max(1, round(2 * (radius + (next_radius - radius) * progress)))
-            left = round(x + dx * progress) - width // 2
-            if left >= clip.right or left + width <= clip.left:
+    rendered = isinstance(surface, RenderSurface)
+    raw_blit = canvas.blit
+    blit_flags = surface.blit_flags if rendered else 0
+    widths = [max(1, 2 * radius) for _, _, radius in knots]
+    constant_w = widths[0] if all(w == widths[0] for w in widths) else None
+    if constant_w is not None:
+        source_tex = scale_surface_cached(art, (constant_w, height))
+        tex_center_w = constant_w
+    else:
+        profile = tuple((y - top, w) for (_, y, _), w in zip(knots, widths))
+        source_tex = _tapered_ribbon(art, height, profile)
+        tex_center_w = source_tex.get_width()
+    blit_opacity = opacity
+    if 0 < opacity < 248:
+        faded, blit_opacity = _fade_cached(source_tex, opacity)
+        if faded is None:
+            return
+        source_tex = faded
+    prev_alpha = source_tex.get_alpha()
+    if blit_opacity < 255:
+        source_tex.set_alpha(blit_opacity)
+    try:
+        for (x, y, radius), (nx, ny, next_radius) in zip(knots, knots[1:]):
+            dy = ny - y
+            first, stop = max(y, clip.top), min(ny, clip.bottom)
+            if first >= stop:
                 continue
-            strip = texture.subsurface((0, row - top, texture.get_width(), depth))
-            strip = pygame.transform.smoothscale(strip, (width, depth))
-            _blit(blit, strip, (left, row), opacity)
+            dx = nx - x
+            step = max(1, min(4, int(4 / (1 + abs(dx) / dy))))
+            min_left = clip.right
+            max_right = clip.left
+            for row in range(first, stop, step):
+                depth = min(step, stop - row)
+                progress = (row + depth / 2 - y) / dy
+                width = constant_w if constant_w is not None else max(1, round(2 * (radius + (next_radius - radius) * progress)))
+                left = round(x + dx * progress) - width // 2
+                if left >= clip.right or left + width <= clip.left:
+                    continue
+                src_x = (tex_center_w - width) // 2
+                if rendered:
+                    raw_blit(source_tex, (left, row), (src_x, row - top, width, depth), special_flags=blit_flags)
+                    if left < min_left:
+                        min_left = left
+                    if left + width > max_right:
+                        max_right = left + width
+                else:
+                    raw_blit(source_tex, (left, row), (src_x, row - top, width, depth))
+            if rendered and min_left < max_right:
+                bounds = pygame.Rect(min_left, first, max_right - min_left, stop - first).clip(clip)
+                if bounds:
+                    surface.mark(bounds)
+    finally:
+        if blit_opacity < 255:
+            source_tex.set_alpha(prev_alpha)
 
 
 def skill_ribbon(surface, name, points, *, vertical=True, opacity=255):

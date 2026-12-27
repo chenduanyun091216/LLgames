@@ -3,6 +3,8 @@ from functools import lru_cache
 
 import pygame
 
+from .asset_loader import scale_surface_cached
+
 
 def scale_rect(rect, scale):
     resized = pygame.Rect(0, 0, round(rect.w * scale), round(rect.h * scale))
@@ -24,15 +26,16 @@ def scaled_surface(target, anchor, scale):
                          desktop_ui=target.desktop_ui, blit_flags=target.blit_flags)
     view._dirty_rows = target._dirty_rows
     view.tile = target.tile
+    view._max_row = target._max_row
+    view._max_col = target._max_col
     return view
 
 
-@lru_cache(maxsize=24)
 def _scaled_static_image(image, size):
-    return pygame.transform.smoothscale(image, size)
+    return scale_surface_cached(image, size)
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=512)
 def trim_transparent(image):
     bounds = image.get_bounding_rect()
     return (image.subsurface(bounds), bounds.x - image.get_width() // 2,
@@ -49,11 +52,14 @@ class RenderSurface:
         self.view_size = view_size
         self.scale = view_size[0] / logical_size[0]
         self.offset = offset
+        self._ox, self._oy = offset
         self.desktop_ui = desktop_ui
         self.blit_flags = blit_flags
         self.tile = 32 if not desktop_ui else self.TILE
         self._dirty_rows = ([0] * ((surface.get_height() + self.tile - 1) // self.tile)
                             if track_damage else None)
+        self._max_row = (len(self._dirty_rows) - 1) if self._dirty_rows is not None else -1
+        self._max_col = (surface.get_width() - 1) // self.tile
         self._previous_areas = []
 
     def get_size(self):
@@ -64,18 +70,22 @@ class RenderSurface:
                                desktop_ui=self.desktop_ui, blit_flags=self.blit_flags)
         target._dirty_rows = self._dirty_rows
         target.tile = self.tile
+        target._max_row = self._max_row
+        target._max_col = self._max_col
         return target
 
     def point(self, position):
-        x, y = position
-        ox, oy = self.offset
-        return round(x * self.scale) + ox, round(y * self.scale) + oy
+        s = self.scale
+        return round(position[0] * s) + self._ox, round(position[1] * s) + self._oy
 
     def length(self, value):
         return max(1, round(value * self.scale)) if value else 0
 
     def rect(self, rect):
-        return (*self.point(rect[:2]), *(self.length(value) for value in rect[2:]))
+        s = self.scale
+        w, h = rect[2], rect[3]
+        return (round(rect[0] * s) + self._ox, round(rect[1] * s) + self._oy,
+                max(1, round(w * s)) if w else 0, max(1, round(h * s)) if h else 0)
 
     def blit(self, image, position, *, static=False, logical_size=None):
         width, height = logical_size or image.get_size()
@@ -98,8 +108,9 @@ class RenderSurface:
             right = (rect.right - 1) // tile
             top = rect.top // tile
             bottom = (rect.bottom - 1) // tile
-            max_row = len(rows) - 1
-            if right < 0 or bottom < 0 or top > max_row:
+            max_row = self._max_row
+            max_col = self._max_col
+            if right < 0 or bottom < 0 or top > max_row or left > max_col:
                 return rect
             if left < 0:
                 left = 0
@@ -107,14 +118,14 @@ class RenderSurface:
                 top = 0
             if bottom > max_row:
                 bottom = max_row
-            max_col = (self.surface.get_width() - 1) // tile
-            if left > max_col:
-                return rect
             if right > max_col:
                 right = max_col
             mask = ((1 << (right - left + 1)) - 1) << left
-            for row in range(top, bottom + 1):
-                rows[row] |= mask
+            if top == bottom:
+                rows[top] |= mask
+            else:
+                for row in range(top, bottom + 1):
+                    rows[row] |= mask
         return rect
 
     def blit_pixels(self, image, position, area=None):

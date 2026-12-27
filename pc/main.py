@@ -28,9 +28,23 @@ async def run_native(*, start_fullscreen=True):
 
 
 def main(*, start_fullscreen=True):
+    winmm = None
+    if sys.platform == 'win32':
+        try:
+            import ctypes
+            winmm = ctypes.windll.winmm
+            if winmm.timeBeginPeriod(1) != 0:
+                winmm = None
+        except Exception:
+            winmm = None
     try:
         asyncio.run(run_native(start_fullscreen=start_fullscreen))
     finally:
+        if winmm is not None:
+            try:
+                winmm.timeEndPeriod(1)
+            except Exception:
+                pass
         pygame.quit()
 
 

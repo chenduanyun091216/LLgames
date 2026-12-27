@@ -441,3 +441,136 @@ class WebRenderPerformanceTests(unittest.TestCase):
             asset_loader.clear_style_caches()
             config.SCREEN_WIDTH, config.SCREEN_HEIGHT = prev_size
             config.WEB_SAFE_INSETS = prev_insets
+
+    def test_presenter_clusters_sparse_water_drift_damage_without_full_width_bands(self):
+        from game_core import visuals
+        from pc.presenter import WindowsPresenter
+
+        if pygame.display.get_surface() is None:
+            pygame.display.set_mode((1, 1))
+        fg = pygame.Surface((1280, 720), pygame.SRCALPHA)
+        rs = RenderSurface(fg, (960, 720), (1280, 720), (0, 0), track_damage=True, desktop_ui=True)
+        visuals.draw_water_drift(rs, 10000)
+
+        class _FakeTexture:
+            def __init__(self, size):
+                self._rect = pygame.Rect((0, 0), size)
+                self.updates = []
+                self.blend_mode = 0
+                self.alpha = 255
+                self.color = (255, 255, 255, 255)
+
+            def get_rect(self):
+                return self._rect.copy()
+
+            def update(self, surf, area=None):
+                self.updates.append(pygame.Rect((0, 0), surf.get_size()) if area is None else pygame.Rect(area))
+
+            def draw(self, srcrect=None, dstrect=None):
+                pass
+
+        bg = pygame.Surface((1280, 720))
+        presenter = WindowsPresenter.__new__(WindowsPresenter)
+        presenter.window = SimpleNamespace(size=(1280, 720))
+        presenter.renderer = SimpleNamespace(
+            draw_color=None, clear=lambda: None, fill_rect=lambda r: None,
+            draw_blend_mode=0, present=lambda: None, target=None,
+        )
+        presenter.target_textures = True
+        presenter.background_surface = bg
+        presenter.background = _FakeTexture((1280, 720))
+        presenter.foreground = _FakeTexture((1280, 720))
+        presenter.scene = None
+        presenter.frame = None
+        presenter.prepared_surface = None
+        presenter.prepared_background = None
+        presenter.prepared_rows = 0
+        ok = presenter.draw_layers(bg, rs, pygame.Rect(0, 0, 1280, 720), pygame.Rect(0, 0, 1280, 720))
+        self.assertTrue(ok)
+        uploaded = sum(r.w * r.h for r in presenter.foreground.updates)
+        self.assertGreater(uploaded, 0)
+        self.assertLess(uploaded, 1280 * 720 * 0.20)
+
+    def test_run_gun_stage_picker_caches_all_twelve_stage_previews(self):
+        from game_core.game import Game
+        from game_core.modes.run_gun.game import RunGun
+        from game_core.modes.run_gun import menu as rg_menu
+
+        pygame.font.init()
+        if pygame.display.get_surface() is None:
+            pygame.display.set_mode((1, 1))
+        prev_size = (config.SCREEN_WIDTH, config.SCREEN_HEIGHT)
+        prev_insets = config.WEB_SAFE_INSETS
+        prev_scr = config.SCR
+        try:
+            config.SCREEN_WIDTH, config.SCREEN_HEIGHT = 960, 540
+            config.WEB_SAFE_INSETS = (0, 0, 0, 0)
+            config.SCR = pygame.Surface((960, 540))
+            game = Game(desktop_controls=True, web=False)
+            actor = RunGun(0, touch=False)
+            target = pygame.Surface((1280, 720))
+            rg_menu._stage_art.cache_clear()
+            with rg_menu.menu_target(target):
+                rg_menu.draw_picker(game, actor)
+                misses_after_first = rg_menu._stage_art.cache_info().misses
+                rg_menu.draw_picker(game, actor)
+                misses_after_second = rg_menu._stage_art.cache_info().misses
+            self.assertEqual(misses_after_first, misses_after_second)
+        finally:
+            config.SCR = prev_scr
+            config.SCREEN_WIDTH, config.SCREEN_HEIGHT = prev_size
+            config.WEB_SAFE_INSETS = prev_insets
+
+    def test_run_gun_diagonal_beam_slices_and_reuses_cache(self):
+        from game_core.modes.run_gun import effect_art
+
+        if pygame.display.get_surface() is None:
+            pygame.display.set_mode((1, 1))
+        pixels = pygame.Surface((1920, 1080), pygame.SRCALPHA)
+        target = RenderSurface(pixels, (960, 540), pixels.get_size(), (0, 0))
+        effect_art._rotated_beam_slices.cache_clear()
+        effect_art.effect_beam(target, 'beam', (120, 460), (840, 100), 20, opacity=160)
+        self.assertTrue(pixels.get_bounding_rect())
+        with patch('pygame.transform.rotate', side_effect=AssertionError('unexpected uncached rotate')):
+            pixels.fill((0, 0, 0, 0))
+            effect_art.effect_beam(target, 'beam', (120, 460), (840, 100), 20, opacity=160)
+        self.assertTrue(pixels.get_bounding_rect())
+
+    def test_tapered_and_constant_skill_ribbons_cache_without_per_row_scaling(self):
+        from game_core import skill_art
+
+        if pygame.display.get_surface() is None:
+            pygame.display.set_mode((1, 1))
+        pixels = pygame.Surface((960, 720), pygame.SRCALPHA)
+        target = RenderSurface(pixels, (960, 720), pixels.get_size(), (0, 0))
+        tapered = [(480 + i * 4, 100 + i * 20, max(6, 26 - i)) for i in range(16)]
+        constant = [(520 - i * 3, 100 + i * 20, 20) for i in range(16)]
+        skill_art._tapered_ribbon.cache_clear()
+        skill_art.skill_ribbon(target, 'octopus-whip', tapered, vertical=True)
+        skill_art.skill_ribbon(target, 'plasma-rail', constant, vertical=True)
+        with patch('pygame.transform.smoothscale', side_effect=AssertionError('unexpected per-row smoothscale')):
+            pixels.fill((0, 0, 0, 0))
+            skill_art.skill_ribbon(target, 'octopus-whip', tapered, vertical=True)
+            skill_art.skill_ribbon(target, 'plasma-rail', constant, vertical=True)
+        self.assertTrue(pixels.get_bounding_rect())
+
+    def test_zong_wobble_quantizes_and_reuses_lit_outlines(self):
+        from game_core import sprites
+        from game_core.bosses.special import ZongBoss
+
+        if pygame.display.get_surface() is None:
+            pygame.display.set_mode((1, 1))
+        definition = next(boss for boss in config.BOSS_DEFS if boss['key'] == 'boss_zongzong')
+        boss = ZongBoss(definition, config.DIFFICULTY_PRESETS['easy'])
+        pixels = pygame.Surface((1280, 720), pygame.SRCALPHA)
+        target = RenderSurface(pixels, (960, 540), pixels.get_size(), (0, 0), desktop_ui=True)
+        sprites._render_lit_sprite.cache_clear()
+        # Warm full wobble cycle (-7..+7 degrees).
+        for t in range(0, 1400, 16):
+            with patch.object(config, 'game_ticks', return_value=t):
+                boss.draw(target)
+        with patch.object(sprites, '_make_lit_sprite', side_effect=AssertionError('unexpected mask rebuild')):
+            for t in range(1400, 2200, 16):
+                with patch.object(config, 'game_ticks', return_value=t):
+                    boss.draw(target)
+        self.assertTrue(pixels.get_bounding_rect())

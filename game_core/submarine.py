@@ -20,7 +20,21 @@ SONAR_DIAL_OFFSET = (0, -19)
 SONAR_DIAL_SIZE = 24
 PILOT_AVATAR_SIZE = 22
 _DIAL_BASE_CACHE = {}
+_DIAL_TEXT_CACHE = {}
 _AVATAR_CACHE = {}
+
+
+def _dial_digit_surfaces(label, font_size, text_color):
+    key = (label, font_size, text_color)
+    cached = _DIAL_TEXT_CACHE.get(key)
+    if cached is not None:
+        return cached
+    font = config.make_font(font_size, bold=True)
+    pair = (font.render(label, True, (4, 14, 22)), font.render(label, True, text_color))
+    if len(_DIAL_TEXT_CACHE) >= 48:
+        _DIAL_TEXT_CACHE.clear()
+    _DIAL_TEXT_CACHE[key] = pair
+    return pair
 _CHARACTER_HEAD_CROPS = {
     'fire': (0.56, 0.25, 0.44),
     'ice': (0.52, 0.24, 0.46),
@@ -170,52 +184,61 @@ class Submarine:
                 p1 = (c + math.cos(angle) * r1, c + math.sin(angle) * r1)
                 color = (145, 245, 255, 200) if major else (82, 175, 192, 130)
                 pygame.draw.line(base, color, p0, p1, 2 if major else 1)
+            ring_r = hi // 2 - 10
+            pygame.draw.arc(base, (22, 62, 76, 210), pygame.Rect(c - ring_r, c - ring_r, ring_r * 2, ring_r * 2),
+                            0, math.tau, 4)
             _DIAL_BASE_CACHE[hi] = base
 
-        dial = base.copy()
-        c = hi // 2
-        ring_r = hi // 2 - 10
-        ring_rect = pygame.Rect(c - ring_r, c - ring_r, ring_r * 2, ring_r * 2)
-        # Background track arc
-        pygame.draw.arc(dial, (22, 62, 76, 210), ring_rect, 0, math.tau, 4)
+        rendered = isinstance(surface, RenderSurface)
+        target_px = surface.length(size) if rendered else size
+        sweep_step = round(((now * 0.0045) % math.tau) * 16)
+        frac_step = round(fraction * 72)
+        dial_key = (target_px, seconds, ready_soon, frac_step, sweep_step)
+        cached_dial = getattr(self, '_dial_rendered', None)
+        if cached_dial is not None and cached_dial[0] == dial_key:
+            out = cached_dial[1]
+        else:
+            dial = getattr(self, '_dial_scratch', None)
+            if dial is None or dial.get_size() != (hi, hi):
+                dial = self._dial_scratch = pygame.Surface((hi, hi), pygame.SRCALPHA)
+            dial.fill((0, 0, 0, 0))
+            dial.blit(base, (0, 0))
+            c = hi // 2
+            ring_r = hi // 2 - 10
+            ring_rect = pygame.Rect(c - ring_r, c - ring_r, ring_r * 2, ring_r * 2)
 
-        # Sweeping sonar beam line inside face
-        sweep_angle = -math.pi / 2 + (now * 0.0045) % math.tau
-        sweep_end = (c + math.cos(sweep_angle) * (ring_r - 3), c + math.sin(sweep_angle) * (ring_r - 3))
-        pygame.draw.line(dial, (92, 245, 255, 95), (c, c), sweep_end, 2)
+            # Sweeping sonar beam line inside face
+            sweep_angle = -math.pi / 2 + (now * 0.0045) % math.tau
+            sweep_end = (c + math.cos(sweep_angle) * (ring_r - 3), c + math.sin(sweep_angle) * (ring_r - 3))
+            pygame.draw.line(dial, (92, 245, 255, 95), (c, c), sweep_end, 2)
 
-        # Active cooldown progress arc starting at 12 o'clock clockwise
-        if fraction > 0.01:
-            arc_color = (255, 224, 118, 255) if ready_soon else (78, 242, 255, 255)
-            start = math.pi / 2 - fraction * math.tau
-            end = math.pi / 2
-            pygame.draw.arc(dial, arc_color, ring_rect, start, end, 4)
-            # Glowing head dot on arc tip
-            tip_angle = -math.pi / 2 + fraction * math.tau
-            tip = (round(c + math.cos(tip_angle) * ring_r), round(c + math.sin(tip_angle) * ring_r))
-            pygame.draw.circle(dial, (235, 255, 255, 255), tip, 3)
+            # Active cooldown progress arc starting at 12 o'clock clockwise
+            if fraction > 0.01:
+                arc_color = (255, 224, 118, 255) if ready_soon else (78, 242, 255, 255)
+                start = math.pi / 2 - fraction * math.tau
+                end = math.pi / 2
+                pygame.draw.arc(dial, arc_color, ring_rect, start, end, 4)
+                # Glowing head dot on arc tip
+                tip_angle = -math.pi / 2 + fraction * math.tau
+                tip = (round(c + math.cos(tip_angle) * ring_r), round(c + math.sin(tip_angle) * ring_r))
+                pygame.draw.circle(dial, (235, 255, 255, 255), tip, 3)
 
-        # Center countdown numeral
-        label = str(seconds)
-        font_size = round(hi * (0.40 if len(label) <= 1 else 0.34))
-        fonts = getattr(self, '_dial_fonts', None)
-        if fonts is None:
-            fonts = self._dial_fonts = {}
-        font = fonts.get(font_size)
-        if font is None:
-            font = config.make_font(font_size, bold=True)
-            fonts[font_size] = font
-        text_color = (255, 236, 150) if ready_soon else (225, 255, 255)
-        shadow = font.render(label, True, (4, 14, 22))
-        text = font.render(label, True, text_color)
-        dial.blit(shadow, shadow.get_rect(center=(c + 1, c + 2)))
-        dial.blit(text, text.get_rect(center=(c, c + 1)))
+            # Center countdown numeral (cached glyphs)
+            label = str(seconds)
+            font_size = round(hi * (0.40 if len(label) <= 1 else 0.34))
+            text_color = (255, 236, 150) if ready_soon else (225, 255, 255)
+            shadow, text = _dial_digit_surfaces(label, font_size, text_color)
+            dial.blit(shadow, shadow.get_rect(center=(c + 1, c + 2)))
+            dial.blit(text, text.get_rect(center=(c, c + 1)))
+
+            out = pygame.transform.smoothscale(dial, (target_px, target_px))
+            self._dial_rendered = (dial_key, out)
 
         pos = (cx - size // 2, cy - size // 2)
-        if isinstance(surface, RenderSurface):
-            surface.blit(dial, pos, logical_size=(size, size))
+        if rendered:
+            surface.blit_pixels(out, surface.point(pos))
         else:
-            surface.blit(pygame.transform.smoothscale(dial, (size, size)), pos)
+            surface.blit(out, pos)
 
 
 class Torpedo:
@@ -347,9 +370,32 @@ class Sonar:
 
     @staticmethod
     def intersects(rect, sector):
-        if any(rect.clipline(a, b) for a, b in zip(sector, sector[1:] + sector[:1])):
-            return True
+        # Fast AABB broad-phase rejection before checking convex polygon edges.
+        if not sector:
+            return False
+        min_x = max_x = sector[0][0]
+        min_y = max_y = sector[0][1]
+        for px, py in sector[1:]:
+            if px < min_x:
+                min_x = px
+            elif px > max_x:
+                max_x = px
+            if py < min_y:
+                min_y = py
+            elif py > max_y:
+                max_y = py
+        if rect.right < min_x or rect.left > max_x or rect.bottom < min_y or rect.top > max_y:
+            return False
+        ax, ay = sector[-1]
+        for bx, by in sector:
+            if rect.clipline((ax, ay), (bx, by)):
+                return True
+            ax, ay = bx, by
         # A rectangle wholly inside the convex sector does not intersect its edges.
         x, y = rect.center
-        return all((bx - ax) * (y - ay) >= (by - ay) * (x - ax)
-                   for (ax, ay), (bx, by) in zip(sector, sector[1:] + sector[:1]))
+        ax, ay = sector[-1]
+        for bx, by in sector:
+            if (bx - ax) * (y - ay) < (by - ay) * (x - ax):
+                return False
+            ax, ay = bx, by
+        return True

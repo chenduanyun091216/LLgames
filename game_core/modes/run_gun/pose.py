@@ -129,11 +129,12 @@ def gun_pivot(hand, gun, facing, aim=None):
             down = max(0.0, sin_a)
             arc = 1.0 - cos_a
             if gun.width >= 40:
-                dx += 5.0 * up + 3.0 * down
-                dy += -10.5 * up - 2.0 * down
+                # Keep shouldered rifles tucked closer to torso at steep angles to avoid arm hyperextension.
+                dx += 3.2 * up + 2.0 * down - 2.2 * arc
+                dy += -7.5 * up + 1.5 * down
             else:
-                dx += 1.5 * up - 3.5 * arc * down
-                dy += -16.5 * up + 9.5 * down
+                dx += 1.0 * up - 2.4 * arc * down
+                dy += -11.0 * up + 6.5 * down
     return hand[0] + facing * dx, hand[1] + dy
 
 
@@ -141,6 +142,26 @@ def muzzle_position(hand, gun, aim, facing):
     pivot = gun_pivot(hand, gun, facing, aim)
     mx, my = gun_offset(gun, gun.muzzle, aim, facing)
     return pivot[0] + mx, pivot[1] + my
+
+
+def shell_eject_position(hand, gun, aim, facing):
+    """Receiver ejection port position in world coordinates."""
+    pivot = gun_pivot(hand, gun, facing, aim)
+    ex, ey = gun_offset(gun, (0.46, 0.34), aim, facing)
+    return pivot[0] + ex, pivot[1] + ey
+
+
+def body_tilt_degrees(aim, facing, grounded, vy=0.0):
+    """Subtle torso lean for jumping/falling and steep aim elevation."""
+    tilt = 0.0
+    if aim is not None:
+        length = math.hypot(aim[0], aim[1])
+        if length > 1e-6:
+            sin_a = aim[1] / length
+            tilt += -sin_a * 4.5
+    if not grounded:
+        tilt += -5.5 if vy < -120 else (4.5 if vy > 120 else -1.5)
+    return max(-9.0, min(9.0, tilt))
 
 
 def aim_vector(x, y):

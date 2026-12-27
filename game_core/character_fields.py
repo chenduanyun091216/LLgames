@@ -180,8 +180,8 @@ def _field_radius(bounds, scale, fire=False):
     return round(radius * 1.2) if fire else radius
 
 
-def draw_player_fire_armor(surface, bounds, scale, now):
-    _draw_fire_armor(surface, bounds.center, _field_radius(bounds, scale, fire=True), now)
+def draw_player_fire_armor(surface, bounds, scale, now, hits=2):
+    _draw_fire_armor(surface, bounds.center, _field_radius(bounds, scale, fire=True), now, hits=hits)
 
 
 def draw_player_fields(surface, player, bounds, scale, now, font, *, ice_until=0, obstacles=(),
@@ -221,21 +221,37 @@ def draw_player_fields(surface, player, bounds, scale, now, font, *, ice_until=0
                               badge_scale, queue_text)
 
 
-def _draw_fire_armor(surface, center, radius, now):
+def _draw_fire_armor(surface, center, radius, now, hits=2):
     if config.reduced_effects:
-        Draw.circle(surface, (*_FIELD_COLORS['fire'], 220), center, radius, 4)
-        Draw.circle(surface, (255, 232, 165, 190), center, max(2, radius - 4), 2)
+        Draw.circle(surface, (255, 88, 64, 210), center, radius, 3)
+        Draw.circle(surface, (255, 198, 165, 175), center, max(2, radius - 3), 2)
+        return
+    aura = skill_image('fire-aegis-aura')
+    node = skill_image('fire-aegis-node')
+    pulse = .86 + .14 * math.sin(now * .013)
+    count = max(1, int(hits))
+    if aura is not None:
+        size = round(radius * 2.55)
+        draw_sprite(surface, aura, center, (size, size),
+                    opacity=int(min(210, 108 + count * 38) * pulse))
+        if node is not None:
+            orbit = radius * 1.15
+            cx, cy = center
+            node_h = max(12, round(radius * .34))
+            node_w = max(9, round(node_h * .72))
+            for n in range(count):
+                a = now * .0054 + n * math.tau / count
+                draw_sprite(surface, node, (cx + math.cos(a) * orbit, cy + math.sin(a) * orbit),
+                            (node_w, node_h), opacity=215)
         return
     ring = skill_image('fire-armor-ring')
     atlas = skill_image('fire-armor-frames')
     if atlas is not None:
         frames = _fire_armor_frames(atlas)
         frame = frames[now // 40 % len(frames)]
-        # Leave the flickering tongues and embers visible beyond the textured ring.
         size = round(radius * 192 / 72)
         draw_sprite(surface, frame, center, (size, size), opacity=190 if ring is not None else 255)
     if ring is not None:
-        # The middle of the fire band is one third of a frame width from its center.
         size = 3 * radius
         angle = now // 48 * 9 % 360
         draw_sprite(surface, ring, center, (size, size), angle=angle, opacity=224)

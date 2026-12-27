@@ -60,12 +60,20 @@ EMP_ORB_COUNT = 8
 EMP_ORB_ASSET = 'bosses/mecha_lizard/effects/mecha_emp_iron_ball.png'
 WHALE_HEAD_ASSET = 'bosses/ancient_whale/whale-head.png'
 BOSS_EFFECT_IMAGES = {
+    'boss_niu': (
+        'bosses/niu/boss_niu_swim.png',
+        'bosses/niu/boss_niu_actions.png',
+        'bosses/niu/boss_niu_axe_sequence.png',
+        'bosses/niu/effects/boss_niu_shield.png',
+        'bosses/niu/effects/boss_niu_slam_axe.png',
+    ),
     'boss_mecha_lizard': (EFFECT_ASSETS['guided_missile'], EFFECT_ASSETS['molten_burst'],
                           EMP_ORB_ASSET, 'bosses/mecha_lizard/anim_boss_mecha_lizard.png'),
     'boss_ancient_whale': (EFFECT_ASSETS['tidal_crescent'], EFFECT_ASSETS['rune_geyser'],
                            EFFECT_ASSETS['ancient_pearl'], EFFECT_ASSETS['pearl_fragment'],
                            EFFECT_ASSETS['fluke_wave'], EFFECT_ASSETS['whale_ember'],
-                           WHALE_HEAD_ASSET, 'enemies/enemy_ancient_rift.png'),
+                           WHALE_HEAD_ASSET, 'enemies/enemy_ancient_rift.png',
+                           'bosses/ancient_whale/anim_boss_ancient_whale.png'),
 }
 
 
@@ -89,9 +97,14 @@ def _molten_frame(image, size, angle):
     return rotated.subsurface(bounds)
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=24)
 def _whale_swim_frame(image, direction):
     return pygame.transform.rotate(image, 7 * direction)
+
+
+@lru_cache(maxsize=16)
+def _whale_flip_frame(image):
+    return pygame.transform.flip(image, True, False)
 
 
 @lru_cache(maxsize=64)
@@ -392,8 +405,9 @@ class AbyssProjectile(BossProjectile):
         center = (self.x - math.sin(rad) * height * .40,
                   self.y - math.cos(rad) * height * .40)
         image = scale_surface_cached(image, (round(width * scale), round(height * scale)))
-        if self.angle:
-            image = _rotate_cached(image, self.angle)
+        q_angle = round(self.angle)
+        if q_angle:
+            image = _rotate_cached(image, q_angle)
         return image, center
 
     def draw(self, surf):
@@ -527,9 +541,14 @@ class AbyssProjectile(BossProjectile):
                       (self.x + math.sin(rad) * 65, self.y + math.cos(rad) * 65), 2)
             Draw.circle(surf, color, (round(self.x), round(self.y)), max(2, round(self.r + 5)), 1)
             if image is not None and self.skill not in LANES + RINGS:
-                preview = image.copy()
-                preview.set_alpha(100)
-                _blit(surf, preview, (self.x, self.y), (self.r * 3, self.r * 3))
+                scaled_preview = scale_surface_cached(
+                    image, (max(1, round(self.r * 3 * scale)), max(1, round(self.r * 3 * scale))))
+                prev_alpha = scaled_preview.get_alpha()
+                scaled_preview.set_alpha(100)
+                try:
+                    _blit(surf, scaled_preview, (self.x, self.y))
+                finally:
+                    scaled_preview.set_alpha(prev_alpha)
             return
         if image is None:
             Draw.rect(surf, color, self.bounds(), 2)
@@ -901,7 +920,7 @@ class AncientWhaleBoss(AbyssBoss):
             edge = atlas.get_width() // 8
             art = scale_surface_cached(animation.square_frame(atlas, frame, edge, row=action), (height, height))
         if skill == 'tidal_crescent' and self.swim_direction < 0:
-            art = pygame.transform.flip(art, True, False)
+            art = _whale_flip_frame(art)
         elif not skill:
             turn = min(1, max(0, (now - self.swim_turn_at) / 420))
             if turn == 1:

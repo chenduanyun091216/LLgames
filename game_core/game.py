@@ -168,7 +168,7 @@ class Game:
         self.clock = pygame.time.Clock()
         self._ui_labels = None
         self._pixel_fonts = {}
-        self._label_images = lru_cache(maxsize=256)(self._rasterize_label)
+        self._label_images = lru_cache(maxsize=512)(self._rasterize_label)
         self._ui_font_styles = {}
         self.font_large = self._ui_font(48, 'title')
         self.font_heading = self._ui_font(28, 'title')
@@ -2230,6 +2230,8 @@ class Game:
         return False
 
     def _handle_bullet_gift_hit(self, b, now):
+        if not self.gift_boxes:
+            return False
         br = b.rect()
         for box in self.gift_boxes[:]:
             if not box.is_tossing() and br.colliderect(box.rect()):
@@ -2587,6 +2589,8 @@ class Game:
                 return
 
     def _pull_projectiles_to_storms(self, projectiles):
+        if not self.magnetic_storms or not projectiles:
+            return
         now = config.game_ticks()
         for p in projectiles[:]:
             if getattr(p, 'unblockable', False) or getattr(p, 'detonate_at', 0):
@@ -2601,6 +2605,8 @@ class Game:
                     break
 
     def _blocked_by_ice_floor(self, projectile):
+        if not self.ice_floors:
+            return False
         now = config.game_ticks()
         for ice in self.ice_floors[:]:
             if ice.block_projectile(projectile):
@@ -2926,9 +2932,12 @@ class Game:
         elif self.state == GameState.BOSS_FIGHT: self._update_boss_fight(now)
 
     def _nearest_player(self, x, y=None):
+        players = self.players
+        if len(players) == 1:
+            return players[0]
         if y is None:
-            return min(self.players, key=lambda player: abs(player.x - x))
-        return min(self.players, key=lambda player: math.hypot(player.x - x, player.y - y))
+            return min(players, key=lambda player: abs(player.x - x))
+        return min(players, key=lambda player: (player.x - x) ** 2 + (player.y - y) ** 2)
 
     def _hit_player(self, rect):
         for player in self.players:
@@ -3626,11 +3635,11 @@ class Game:
                         and self._explode_enemy_bomb(ep, now)):
                     return True
                 self.enemy_projectiles.remove(ep)
-            elif not getattr(ep, 'unblockable', False) and self._blocked_by_fire_wall(ep.rect(), fire_wall_rects):
+            elif not getattr(ep, 'unblockable', False) and fire_wall_rects and self._blocked_by_fire_wall(ep.rect(), fire_wall_rects):
                 self.enemy_projectiles.remove(ep)
-            elif not getattr(ep, 'unblockable', False) and self._blocked_by_ice_floor(ep):
+            elif not getattr(ep, 'unblockable', False) and self.ice_floors and self._blocked_by_ice_floor(ep):
                 self.enemy_projectiles.remove(ep)
-            elif not getattr(ep, 'unblockable', False) and self._blocked_by_dart_shield(ep.block_rect(), now):
+            elif not getattr(ep, 'unblockable', False) and self.dart_shields and self._blocked_by_dart_shield(ep.block_rect(), now):
                 self._spawn_hit_effect(ep.x, ep.y, (140, 255, 150), False)
                 self.enemy_projectiles.remove(ep)
             elif ocean_shot and (fragments := ep.shatter_near(target)):
@@ -4385,11 +4394,11 @@ class Game:
                     self._add_boss_projectiles(bp.pearl_fragments())
                 if (getattr(bp, 'bomb', False) and (not isinstance(bp, ZongBomb) or bp.proximity_detonated)
                         and self._explode_enemy_bomb(bp, now)): return
-            elif not getattr(bp, 'unblockable', False) and self._blocked_by_fire_wall(bp.block_rect(), fire_wall_rects):
+            elif not getattr(bp, 'unblockable', False) and fire_wall_rects and self._blocked_by_fire_wall(bp.block_rect(), fire_wall_rects):
                 self.boss_projectiles.remove(bp)
-            elif not getattr(bp, 'unblockable', False) and self._blocked_by_ice_floor(bp):
+            elif not getattr(bp, 'unblockable', False) and self.ice_floors and self._blocked_by_ice_floor(bp):
                 self.boss_projectiles.remove(bp)
-            elif not getattr(bp, 'unblockable', False) and self._blocked_by_dart_shield(bp.block_rect(), now):
+            elif not getattr(bp, 'unblockable', False) and self.dart_shields and self._blocked_by_dart_shield(bp.block_rect(), now):
                 self._spawn_hit_effect(bp.x, bp.y, (140, 255, 150), False)
                 self.boss_projectiles.remove(bp)
             elif getattr(bp, 'bomb', False) and self._hit_player(bp.rect()):
@@ -5824,23 +5833,24 @@ class Game:
         for index, (start, end) in enumerate(minion_encounters.trench_shield_links(self.enemies, now)):
             draw_minion_link(config.SCR, start, end, (115, 244, 251), now, index, shield=True)
         mobile_solo = self.mobile_web and not self.online_view
+        combat_zoom = self._combat_zoom()
+        warning_seconds = None if self.infinite_mode else (1.4, 1.2, 1.0)[self._campaign_tier()]
         for e in self.enemies:
             enemy_scale = actor_scale * 1.10 if mobile_solo and e.edef['key'] == 'octopus' else actor_scale
-            e.draw(self._combat_surface(e.rect().center, actor=True), visual_scale=enemy_scale,
+            erect = e.rect()
+            e.draw(self._combat_surface(erect.center, actor=True), visual_scale=enemy_scale,
                    warning_surface=config.SCR)
             if freeze_until > e.frozen_until and now < freeze_until + 420:
-                bounds = scale_rect(e.rect(), enemy_scale)
+                bounds = scale_rect(erect, enemy_scale)
                 draw_ice_status(self._combat_surface(bounds.center, actor=True), *bounds.center, bounds.w, bounds.h, now,
                                 frozen=now < freeze_until, frozen_until=freeze_until)
-            if not self.infinite_mode:
+            if warning_seconds is not None:
                 if self.boss and self.boss.absorb_target is e:
-                    Draw.rect(config.SCR, (190, 85, 255), e.rect().inflate(12, 12), 2)
-                warning_seconds = (1.4, 1.2, 1.0)[self._campaign_tier()]
+                    Draw.rect(config.SCR, (190, 85, 255), erect.inflate(12, 12), 2)
                 if (not getattr(e, 'factory_link_until', 0)
                         and getattr(e, 'factory_kind', '') != 'mini_boss'
                         and config.GAME_AREA_BOTTOM + 20 - e.y <= e.movement_speed(now) * 60 * warning_seconds):
-                    bounds = e.rect()
-                    draw_leak_warning(config.SCR, bounds.left, bounds.right, config.GAME_AREA_BOTTOM - 3, now)
+                    draw_leak_warning(config.SCR, erect.left, erect.right, config.GAME_AREA_BOTTOM - 3, now)
         for c in self.coins: c.draw(config.SCR)
         for boat in self.gift_boats: boat.draw(config.SCR)
         for box in self.gift_boxes: box.draw(config.SCR)
@@ -5890,12 +5900,15 @@ class Game:
         self._draw_laser_impacts()
         for lt in self.lightnings:
             if not lt.is_expired(): self._draw_combat_entity(lt)
-        for bp in self.boss_projectiles:
-            previous = getattr(bp, 'lightning_previous', None)
-            if previous is not None and previous in self.boss_projectiles:
-                draw_electric_arc(config.SCR, (previous.x, previous.y), (bp.x, bp.y),
-                                  (255, 190, 75), 230, now, bp.angle, visual_scale=self._combat_zoom())
-        for bp in self.boss_projectiles: self._draw_combat_entity(bp)
+        if self.boss_projectiles:
+            bp_ids = {id(bp) for bp in self.boss_projectiles}
+            for bp in self.boss_projectiles:
+                previous = getattr(bp, 'lightning_previous', None)
+                if previous is not None and id(previous) in bp_ids:
+                    draw_electric_arc(config.SCR, (previous.x, previous.y), (bp.x, bp.y),
+                                      (255, 190, 75), 230, now, bp.angle, visual_scale=combat_zoom)
+            for bp in self.boss_projectiles:
+                self._draw_combat_entity(bp)
         if self.boss:
             signature = self.boss.signature
             boss_surface = (config.SCR if isinstance(self.boss, LeviathanBoss)
@@ -5943,7 +5956,8 @@ class Game:
                     continue
                 visual_scale = config.ACTOR_BASE_SCALE if self.online_view else self._player_visual_scale(player)
                 player_surface = self._combat_surface((player.x, player.y), actor=True)
-                draw_player_fire_armor(player_surface, player.rect(), visual_scale, now)
+                draw_player_fire_armor(player_surface, player.rect(), visual_scale, now,
+                                       hits=player.fire_shield_hits)
         self._draw_hud()
         if self.boss is not None and not self.online_view:
             self._draw_boss_hud()
@@ -6155,19 +6169,31 @@ class Game:
         self._draw_text_fit(hp_text, self.font_number, (209, 237, 246), hp_rect, align='right')
 
         bar = pygame.Rect(0, 0, hp_rect.left - name_rect.right - 2 * gap, 6)
-        layer = effect_layer(config.SCR, bar.size)
         ratio = max(0, min(1, boss.hp / boss.max_hp))
         color = (40, 200, 80) if ratio > 0.5 else (240, 200, 40) if ratio > 0.25 else (240, 60, 50)
-        Draw.rect(layer, (13, 28, 44, 125), bar, border_radius=2)
         filled = round(bar.w * ratio)
-        if filled:
-            Draw.rect(layer, (*color, 185), (0, 0, filled, bar.h), border_radius=2)
-        if isinstance(boss, LeviathanBoss):
-            for index, threshold in enumerate(boss.THRESHOLDS):
-                mark = round(bar.w * threshold)
-                ink = (248, 223, 144) if index >= boss.gate else (112, 125, 132)
-                Draw.line(layer, ink, (mark, 0), (mark, bar.h - 1), 2)
-        blit_effect(config.SCR, layer, (name_rect.right + gap, row.centery - bar.h // 2))
+        gate = boss.gate if isinstance(boss, LeviathanBoss) else None
+        rendered = isinstance(config.SCR, RenderSurface)
+        bar_px = (config.SCR.length(bar.w), config.SCR.length(bar.h)) if rendered else bar.size
+        bar_key = (bar_px, filled, color, gate)
+        cached_bar = getattr(self, '_boss_hp_bar_cache', None)
+        if cached_bar is None or cached_bar[0] != bar_key:
+            surf_bar = pygame.Surface(bar_px, pygame.SRCALPHA)
+            view_bar = RenderSurface(surf_bar, bar.size, bar_px, (0, 0)) if rendered else surf_bar
+            Draw.rect(view_bar, (13, 28, 44, 125), bar, border_radius=2)
+            if filled:
+                Draw.rect(view_bar, (*color, 185), (0, 0, filled, bar.h), border_radius=2)
+            if gate is not None:
+                for index, threshold in enumerate(boss.THRESHOLDS):
+                    mark = round(bar.w * threshold)
+                    ink = (248, 223, 144) if index >= gate else (112, 125, 132)
+                    Draw.line(view_bar, ink, (mark, 0), (mark, bar.h - 1), 2)
+            self._boss_hp_bar_cache = (bar_key, surf_bar)
+        pos = (name_rect.right + gap, row.centery - bar.h // 2)
+        if rendered:
+            config.SCR.blit_pixels(self._boss_hp_bar_cache[1], config.SCR.point(pos))
+        else:
+            config.SCR.blit(self._boss_hp_bar_cache[1], pos)
 
         label, label_color = '', (255, 229, 181)
         whale = self.finale_whale
@@ -6211,34 +6237,44 @@ class Game:
         if now >= self.rage_banner_until:
             return
         w, h = 408, 96
-        layer = effect_layer(config.SCR, (w, h))
-        outline = ((18, 0), (w - 1, 0), (w - 1, h - 21),
-                   (w - 23, h - 1), (0, h - 1), (0, 20))
-        Draw.polygon(layer, (49, 21, 23), outline)
-        Draw.polygon(layer, (101, 40, 25), ((18, 0), (126, 0), (81, h - 1), (0, h - 1), (0, 20)))
-        Draw.polygon(layer, (255, 171, 87), outline, 2)
-        Draw.line(layer, (137, 71, 48), (320, 22), (320, 74))
+        rendered = isinstance(config.SCR, RenderSurface)
+        banner_px = (config.SCR.length(w), config.SCR.length(h)) if rendered else (w, h)
+        cached = getattr(self, '_rage_banner_cache', None)
+        if cached is None or cached[0] != banner_px:
+            canvas = pygame.Surface(banner_px, pygame.SRCALPHA)
+            layer = RenderSurface(canvas, (w, h), banner_px, (0, 0)) if rendered else canvas
+            outline = ((18, 0), (w - 1, 0), (w - 1, h - 21),
+                       (w - 23, h - 1), (0, h - 1), (0, 20))
+            Draw.polygon(layer, (49, 21, 23), outline)
+            Draw.polygon(layer, (101, 40, 25), ((18, 0), (126, 0), (81, h - 1), (0, h - 1), (0, 20)))
+            Draw.polygon(layer, (255, 171, 87), outline, 2)
+            Draw.line(layer, (137, 71, 48), (320, 22), (320, 74))
 
-        badge = ((32, 23), (60, 23), (74, 48), (60, 73), (32, 73), (18, 48))
-        Draw.polygon(layer, (144, 57, 32), badge)
-        Draw.polygon(layer, (229, 126, 65), badge, 1)
-        flame = ((46, 29), (54, 41), (57, 36), (63, 50), (59, 61),
-                 (51, 66), (40, 65), (33, 58), (31, 49), (37, 39), (40, 46))
-        Draw.polygon(layer, (255, 187, 102), flame)
-        Draw.polygon(layer, (255, 231, 169), ((47, 48), (54, 57), (51, 63), (43, 63), (40, 57)))
+            badge = ((32, 23), (60, 23), (74, 48), (60, 73), (32, 73), (18, 48))
+            Draw.polygon(layer, (144, 57, 32), badge)
+            Draw.polygon(layer, (229, 126, 65), badge, 1)
+            flame = ((46, 29), (54, 41), (57, 36), (63, 50), (59, 61),
+                     (51, 66), (40, 65), (33, 58), (31, 49), (37, 39), (40, 46))
+            Draw.polygon(layer, (255, 187, 102), flame)
+            Draw.polygon(layer, (255, 231, 169), ((47, 48), (54, 57), (51, 63), (43, 63), (40, 57)))
 
-        title, detail = '终极狂暴', '射速与移速提升'
-        blit_label(layer, self.font_large, title, (255, 232, 181),
-                   (95 + self.font_large.size(title)[0] // 2, 35), 48, face='title')
-        blit_label(layer, self.font_small, detail, (255, 205, 160),
-                   (97 + self.font_small.size(detail)[0] // 2, 70), 20)
-        blit_label(layer, self.font_stat, str(RAGE_DURATION_MS // 1000), (255, 193, 112), (351, 47), 28, face='number')
-        blit_label(layer, self.font_tiny, '秒', (255, 193, 112), (378, 51), 16)
-
-        canvas = layer.surface if isinstance(layer, RenderSurface) else layer
-        canvas.set_alpha(min(255, round((self.rage_banner_until - now) * 255 / 650)))
-        blit_effect(config.SCR, layer, ((config.SCREEN_WIDTH - w) // 2, (config.SCREEN_HEIGHT - h) // 2))
-        canvas.set_alpha(255)
+            title, detail = '终极狂暴', '射速与移速提升'
+            blit_label(layer, self.font_large, title, (255, 232, 181),
+                       (95 + self.font_large.size(title)[0] // 2, 35), 48, face='title')
+            blit_label(layer, self.font_small, detail, (255, 205, 160),
+                       (97 + self.font_small.size(detail)[0] // 2, 70), 20)
+            blit_label(layer, self.font_stat, str(RAGE_DURATION_MS // 1000), (255, 193, 112), (351, 47), 28, face='number')
+            blit_label(layer, self.font_tiny, '秒', (255, 193, 112), (378, 51), 16)
+            self._rage_banner_cache = (banner_px, canvas)
+        canvas = self._rage_banner_cache[1]
+        alpha = min(255, round((self.rage_banner_until - now) * 255 / 650))
+        canvas.set_alpha(None if alpha >= 255 else alpha)
+        pos = ((config.SCREEN_WIDTH - w) // 2, (config.SCREEN_HEIGHT - h) // 2)
+        if rendered:
+            config.SCR.blit_pixels(canvas, config.SCR.point(pos))
+        else:
+            config.SCR.blit(canvas, pos)
+        canvas.set_alpha(None)
 
     def _draw_skill_nameplate(self):
         items = getattr(self, 'skill_nameplates', None)
@@ -6590,61 +6626,164 @@ class Game:
     def _draw_hud(self):
         now = config.game_ticks()
         sx, sy = config.WEB_SAFE_INSETS[0], self.hud_top_inset
-        self._draw_panel(*self._diagnostics_rect(),
-                         accent=(89, 188, 206), fill=(6, 23, 37), r=10, alpha=219)
-        if self.desktop_controls and isinstance(config.SCR, RenderSurface):
-            source = image_asset('ui/coin.png') or self.coin_surface
-            config.SCR.blit(source, (sx + 16, sy + 13), logical_size=self.coin_surface.get_size(), static=True)
+        scr = config.SCR
+        diag = self._diagnostics_rect()
+        if isinstance(scr, RenderSurface) and self._ui_labels is None:
+            elapsed_sec = (now - self.infinite_start_time) // 1000 if self.infinite_mode else 0
+            diag_key = (
+                diag.x, diag.y, diag.w, diag.h, sx, sy, scr._ox, scr._oy, round(scr.scale, 4), scr.desktop_ui,
+                self.player.gold, self.player.current_weapon, self.chapter, self.kill_count,
+                self.infinite_mode, self.score if self.infinite_mode else self.current_level,
+                self.infinite_deaths if self.infinite_mode else self.lives, elapsed_sec,
+                self.difficulty.name if self.difficulty else '', self.desktop_controls,
+                asset_loader.image_variant(), config.visual_style,
+            )
+            cached = getattr(self, '_hud_diag_cache', None)
+            if cached is None or cached[0] != diag_key:
+                px_rect = pygame.Rect(scr.rect(diag)).inflate(2, 2)
+                buf = pygame.Surface(px_rect.size, pygame.SRCALPHA)
+                local_scr = RenderSurface(buf, scr.logical_size, scr.view_size,
+                                          (scr._ox - px_rect.x, scr._oy - px_rect.y),
+                                          desktop_ui=scr.desktop_ui)
+                config.SCR = local_scr
+                try:
+                    self._draw_panel(*diag, accent=(89, 188, 206), fill=(6, 23, 37), r=10, alpha=219)
+                    if self.desktop_controls:
+                        source = image_asset('ui/coin.png') or self.coin_surface
+                        config.SCR.blit(source, (sx + 16, sy + 13),
+                                        logical_size=self.coin_surface.get_size(), static=True)
+                    else:
+                        config.SCR.blit(self.coin_surface, (sx + 16, sy + 13))
+                    self._draw_text_fit(str(self.player.gold), self.font_number, GOLD_COLOR,
+                                        pygame.Rect(sx + 42, sy + 10, 46, 26))
+                    if self.player.current_weapon:
+                        self._draw_text_fit(WEAPON_DEFS[self.player.current_weapon].name, self.font_tiny,
+                                            (166, 213, 228), pygame.Rect(sx + 77, sy + 11, 83, 24), align='right')
+                    Draw.line(config.SCR, (55, 102, 121), (sx + 17, sy + 38), (sx + 160, sy + 38))
+                    self._draw_text_fit(f'第 {self.chapter} 章  ·  击杀 {self.kill_count}', self.font_tiny, WHITE,
+                                        pygame.Rect(sx + 17, sy + 43, 143, 21))
+                    if self.infinite_mode:
+                        self._draw_hud_stat('积分', self.score, (180, 220, 232),
+                                            pygame.Rect(sx + 17, sy + 66, 68, 21))
+                        self._draw_text_fit(f'死亡次数 {self.infinite_deaths}', self.font_tiny, (180, 220, 232),
+                                            pygame.Rect(sx + 87, sy + 66, 73, 21), align='right')
+                        minutes, seconds = divmod(elapsed_sec, 60)
+                        self._draw_hud_stat('用时', f'{minutes:02d}:{seconds:02d}', (180, 220, 232),
+                                            pygame.Rect(sx + 17, sy + 88, 90, 21))
+                    else:
+                        self._draw_text_fit(f'第 {self.current_level} 关  ·  生命 {self.lives}', self.font_tiny,
+                                            (180, 220, 232), pygame.Rect(sx + 17, sy + 66, 90, 21))
+                    if self.difficulty:
+                        y = 110 if self.infinite_mode else 88
+                        difficulty_label = '无限' if self.infinite_mode else self.difficulty.name
+                        self._draw_text_fit(f'难度 {difficulty_label}', self.font_tiny,
+                                            (180, 220, 232), pygame.Rect(sx + 17, sy + y, 143, 21))
+                finally:
+                    config.SCR = scr
+                self._hud_diag_cache = (diag_key, buf, px_rect.topleft)
+            scr.blit_pixels(self._hud_diag_cache[1], self._hud_diag_cache[2])
         else:
-            config.SCR.blit(self.coin_surface, (sx + 16, sy + 13))
-        self._draw_text_fit(str(self.player.gold), self.font_number, GOLD_COLOR, pygame.Rect(sx + 42, sy + 10, 46, 26))
-        if self.player.current_weapon:
-            self._draw_text_fit(WEAPON_DEFS[self.player.current_weapon].name, self.font_tiny,
-                                (166, 213, 228), pygame.Rect(sx + 77, sy + 11, 83, 24), align='right')
-        Draw.line(config.SCR, (55, 102, 121), (sx + 17, sy + 38), (sx + 160, sy + 38))
-        self._draw_text_fit(f'第 {self.chapter} 章  ·  击杀 {self.kill_count}', self.font_tiny, WHITE,
-                            pygame.Rect(sx + 17, sy + 43, 143, 21))
-        if self.infinite_mode:
-            self._draw_hud_stat('积分', self.score, (180, 220, 232), pygame.Rect(sx + 17, sy + 66, 68, 21))
-            self._draw_text_fit(f'死亡次数 {self.infinite_deaths}', self.font_tiny, (180, 220, 232),
-                                pygame.Rect(sx + 87, sy + 66, 73, 21), align='right')
-            minutes, seconds = divmod((now - self.infinite_start_time) // 1000, 60)
-            self._draw_hud_stat('用时', f'{minutes:02d}:{seconds:02d}', (180, 220, 232),
-                                pygame.Rect(sx + 17, sy + 88, 90, 21))
-        else:
-            self._draw_text_fit(f'第 {self.current_level} 关  ·  生命 {self.lives}', self.font_tiny,
-                                (180, 220, 232), pygame.Rect(sx + 17, sy + 66, 90, 21))
-        if self.difficulty:
-            y = 110 if self.infinite_mode else 88
-            difficulty_label = '无限' if self.infinite_mode else self.difficulty.name
-            self._draw_text_fit(f'难度 {difficulty_label}', self.font_tiny,
-                                (180, 220, 232), pygame.Rect(sx + 17, sy + y, 143, 21))
+            self._draw_panel(*diag, accent=(89, 188, 206), fill=(6, 23, 37), r=10, alpha=219)
+            if self.desktop_controls and isinstance(config.SCR, RenderSurface):
+                source = image_asset('ui/coin.png') or self.coin_surface
+                config.SCR.blit(source, (sx + 16, sy + 13), logical_size=self.coin_surface.get_size(), static=True)
+            else:
+                config.SCR.blit(self.coin_surface, (sx + 16, sy + 13))
+            self._draw_text_fit(str(self.player.gold), self.font_number, GOLD_COLOR, pygame.Rect(sx + 42, sy + 10, 46, 26))
+            if self.player.current_weapon:
+                self._draw_text_fit(WEAPON_DEFS[self.player.current_weapon].name, self.font_tiny,
+                                    (166, 213, 228), pygame.Rect(sx + 77, sy + 11, 83, 24), align='right')
+            Draw.line(config.SCR, (55, 102, 121), (sx + 17, sy + 38), (sx + 160, sy + 38))
+            self._draw_text_fit(f'第 {self.chapter} 章  ·  击杀 {self.kill_count}', self.font_tiny, WHITE,
+                                pygame.Rect(sx + 17, sy + 43, 143, 21))
+            if self.infinite_mode:
+                self._draw_hud_stat('积分', self.score, (180, 220, 232), pygame.Rect(sx + 17, sy + 66, 68, 21))
+                self._draw_text_fit(f'死亡次数 {self.infinite_deaths}', self.font_tiny, (180, 220, 232),
+                                    pygame.Rect(sx + 87, sy + 66, 73, 21), align='right')
+                minutes, seconds = divmod((now - self.infinite_start_time) // 1000, 60)
+                self._draw_hud_stat('用时', f'{minutes:02d}:{seconds:02d}', (180, 220, 232),
+                                    pygame.Rect(sx + 17, sy + 88, 90, 21))
+            else:
+                self._draw_text_fit(f'第 {self.current_level} 关  ·  生命 {self.lives}', self.font_tiny,
+                                    (180, 220, 232), pygame.Rect(sx + 17, sy + 66, 90, 21))
+            if self.difficulty:
+                y = 110 if self.infinite_mode else 88
+                difficulty_label = '无限' if self.infinite_mode else self.difficulty.name
+                self._draw_text_fit(f'难度 {difficulty_label}', self.font_tiny,
+                                    (180, 220, 232), pygame.Rect(sx + 17, sy + y, 143, 21))
         left, health, right = self._hud_controls()
         labels = self._ui_labels
         # Keep the bottom controls and their text behind the player on every frame.
         self._ui_labels = None
-        self._draw_button('-', *left, (50, 105, 125))
-        self._draw_button('+', *right, (50, 105, 125))
-        if self.desktop_controls:
-            for rect, key in zip((left, right), DESKTOP_HUD_KEYS):
-                self._draw_keycap(key, (rect.centerx, rect.top - 11))
-            if self.infinite_mode or self.difficulty is not DIFFICULTY_PRESETS['medium']:
-                self._draw_keycap(RAGE_KEY, (health.centerx, health.top - 11))
-        width = health.w - 12
-        x, y = health.x + 6, health.y + 2
-        self._draw_panel(*health, accent=(89, 188, 206), fill=(6, 23, 37), r=8, alpha=225)
-        bar = pygame.Rect(x, y + 16, width, 7)
-        Draw.rect(config.SCR, (66, 41, 57), bar, border_radius=4)
-        Draw.rect(config.SCR, (128, 94, 108), bar, width=1, border_radius=4)
-        fill = bar.inflate(-2, -2)
-        fill.w = max(0, min(fill.w, int(fill.w * self.player_hp / self.max_player_hp)))
-        if fill.w > 0:
-            Draw.rect(config.SCR, (78, 216, 166), fill, border_radius=3)
-            if fill.w > 5:
-                Draw.line(config.SCR, (166, 255, 216),
-                                 (fill.left + 2, fill.top + 1), (fill.right - 3, fill.top + 1))
-        self._draw_text_fit(f'HP {self.player_hp}/{self.max_player_hp}', self.font_tiny, WHITE,
-                            pygame.Rect(x, y, width, 16), align='center')
+        if isinstance(scr, RenderSurface):
+            show_rage = self.desktop_controls and (self.infinite_mode or self.difficulty is not DIFFICULTY_PRESETS['medium'])
+            hovered = (self._hit(*self.cursor_pos, *left), self._hit(*self.cursor_pos, *right))
+            hp_key = (
+                tuple(left), tuple(health), tuple(right), scr._ox, scr._oy, round(scr.scale, 4), scr.desktop_ui,
+                self.desktop_controls, show_rage, hovered, self.player_hp, self.max_player_hp,
+                config.visual_style,
+            )
+            cached_hp = getattr(self, '_hud_hp_cache', None)
+            if cached_hp is None or cached_hp[0] != hp_key:
+                union = left.union(health).union(right)
+                top_pad = 22 if self.desktop_controls else 2
+                logical_box = pygame.Rect(union.x - 4, union.y - top_pad, union.w + 8, union.h + top_pad + 6)
+                px_rect = pygame.Rect(scr.rect(logical_box))
+                buf = pygame.Surface(px_rect.size, pygame.SRCALPHA)
+                local_scr = RenderSurface(buf, scr.logical_size, scr.view_size,
+                                          (scr._ox - px_rect.x, scr._oy - px_rect.y),
+                                          desktop_ui=scr.desktop_ui)
+                config.SCR = local_scr
+                try:
+                    self._draw_button('-', *left, (50, 105, 125))
+                    self._draw_button('+', *right, (50, 105, 125))
+                    if self.desktop_controls:
+                        for rect, key in zip((left, right), DESKTOP_HUD_KEYS):
+                            self._draw_keycap(key, (rect.centerx, rect.top - 11))
+                        if show_rage:
+                            self._draw_keycap(RAGE_KEY, (health.centerx, health.top - 11))
+                    width = health.w - 12
+                    x, y = health.x + 6, health.y + 2
+                    self._draw_panel(*health, accent=(89, 188, 206), fill=(6, 23, 37), r=8, alpha=225)
+                    bar = pygame.Rect(x, y + 16, width, 7)
+                    Draw.rect(config.SCR, (66, 41, 57), bar, border_radius=4)
+                    Draw.rect(config.SCR, (128, 94, 108), bar, width=1, border_radius=4)
+                    fill = bar.inflate(-2, -2)
+                    fill.w = max(0, min(fill.w, int(fill.w * self.player_hp / self.max_player_hp)))
+                    if fill.w > 0:
+                        Draw.rect(config.SCR, (78, 216, 166), fill, border_radius=3)
+                        if fill.w > 5:
+                            Draw.line(config.SCR, (166, 255, 216),
+                                             (fill.left + 2, fill.top + 1), (fill.right - 3, fill.top + 1))
+                    self._draw_text_fit(f'HP {self.player_hp}/{self.max_player_hp}', self.font_tiny, WHITE,
+                                        pygame.Rect(x, y, width, 16), align='center')
+                finally:
+                    config.SCR = scr
+                self._hud_hp_cache = (hp_key, buf, px_rect.topleft)
+            scr.blit_pixels(self._hud_hp_cache[1], self._hud_hp_cache[2])
+        else:
+            self._draw_button('-', *left, (50, 105, 125))
+            self._draw_button('+', *right, (50, 105, 125))
+            if self.desktop_controls:
+                for rect, key in zip((left, right), DESKTOP_HUD_KEYS):
+                    self._draw_keycap(key, (rect.centerx, rect.top - 11))
+                if self.infinite_mode or self.difficulty is not DIFFICULTY_PRESETS['medium']:
+                    self._draw_keycap(RAGE_KEY, (health.centerx, health.top - 11))
+            width = health.w - 12
+            x, y = health.x + 6, health.y + 2
+            self._draw_panel(*health, accent=(89, 188, 206), fill=(6, 23, 37), r=8, alpha=225)
+            bar = pygame.Rect(x, y + 16, width, 7)
+            Draw.rect(config.SCR, (66, 41, 57), bar, border_radius=4)
+            Draw.rect(config.SCR, (128, 94, 108), bar, width=1, border_radius=4)
+            fill = bar.inflate(-2, -2)
+            fill.w = max(0, min(fill.w, int(fill.w * self.player_hp / self.max_player_hp)))
+            if fill.w > 0:
+                Draw.rect(config.SCR, (78, 216, 166), fill, border_radius=3)
+                if fill.w > 5:
+                    Draw.line(config.SCR, (166, 255, 216),
+                                     (fill.left + 2, fill.top + 1), (fill.right - 3, fill.top + 1))
+            self._draw_text_fit(f'HP {self.player_hp}/{self.max_player_hp}', self.font_tiny, WHITE,
+                                pygame.Rect(x, y, width, 16), align='center')
         self._ui_labels = labels
 
     def _draw_shop_overlay(self):

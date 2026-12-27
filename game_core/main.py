@@ -5,6 +5,7 @@ import json
 import math
 from pathlib import Path
 import platform
+import sys
 from time import perf_counter, sleep
 
 import pygame
@@ -27,18 +28,25 @@ def _load_desktop_level_art(level, size, variant, title_assets, effect_assets):
 
     if level == 12:
         from .bosses.whale_scene import background, jaw_layers
+        from .bosses.whale_motion import _body_columns
         panorama = background('outside', size, variant)
         if panorama is not None:
             panorama = panorama.get_abs_parent()
         background('inhaling', size, variant)
         background('inside', size, variant)
         jaw_layers(size, size, variant)
+        effect_assets = (*effect_assets, 'ui/leviathan.png')
     else:
         panorama = load_panorama(level, size, variant)
     images = asset_loader.prepare_images(title_assets, variant)
     for surface, _ in images.values():
         trim_transparent(surface)
     images.update(asset_loader.prepare_images(effect_assets, variant))
+    if level == 12:
+        for path, (surface, _) in images.items():
+            if path.endswith('leviathan.png'):
+                _body_columns(surface)
+                break
     return panorama, images
 
 
@@ -48,11 +56,16 @@ def _load_browser_level_art(level, size, variant, effect_assets):
     yield load_panorama(level, size, variant)
     if level == 12:
         from .bosses.whale_scene import background, jaw_layers
+        from .bosses.whale_motion import _body_columns
 
         for phase in ('inhaling', 'inside'):
             background(phase, size, variant)
             yield
         jaw_layers(size, size, variant)
+        yield
+        leviathan = asset_loader.image_asset('ui/leviathan.png')
+        if leviathan is not None:
+            _body_columns(leviathan)
         yield
     for filename in effect_assets:
         asset_loader.image_asset(filename)
@@ -137,8 +150,15 @@ def _desktop_skill_art():
 
 
 def _enemy_images(view):
-    return [enemy.get("sprite_asset") or f"enemies/enemy_{enemy['key']}.png"
-            for enemy in view.level_enemy_defs]
+    assets = []
+    for enemy in view.level_enemy_defs:
+        assets.append(enemy.get("sprite_asset") or f"enemies/enemy_{enemy['key']}.png")
+        key = enemy['key']
+        if key in config.ENEMY_ACTION_KEYS:
+            assets.append(f'animations/enemies/enemy_{key}_action.png')
+        if key == 'ancient_nautilus':
+            assets.append('effects/ocean/ancient_nautilus_tucked.png')
+    return assets
 
 
 def _boss_entry_images(level, *, browser=False):
@@ -146,6 +166,15 @@ def _boss_entry_images(level, *, browser=False):
 
     boss = config.BOSS_DEFS[config.LEVEL_CONFIGS[level - 1]['boss_idx']]['key']
     base = level_title_assets(level)[-1]
+    if boss == 'boss_niu':
+        return (
+            base,
+            'bosses/niu/boss_niu_swim.png',
+            'bosses/niu/boss_niu_actions.png',
+            'bosses/niu/boss_niu_axe_sequence.png',
+            'bosses/niu/effects/boss_niu_shield.png',
+            'bosses/niu/effects/boss_niu_slam_axe.png',
+        )
     if boss == 'boss_zongzong':
         return base, asset_loader.sprite_sheet_path('boss_zongzong_expressions')
     if boss == 'boss_mecha_lizard':
@@ -405,7 +434,8 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     from .animation import clear_sprite_cache, frame as animation_frame, player_combat_sheets
     from .asset_loader import image_asset
     from .background import (background_art, clear_background_cache, draw_scrolling_background_art,
-                             make_background, set_web_panorama_reduction, trench_boss_art)
+                             make_background, restore_scrolling_background_art,
+                             set_web_panorama_reduction, trench_boss_art)
     from .bosses.skills import SKILL_IMAGES
     from .ocean_skills import OCEAN_EFFECT_IMAGES
     from .sounds import _SOUND_BUILDERS, advance_music, make_sound, music_pending, start_music
@@ -426,6 +456,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
         'emp-burst-ring', 'emp-link', 'lightning-chain', 'radiation-hit',
         'magnetic-vortex', 'purge-wave', 'radiation-beam',
         'fireball', 'fire-rocket', 'fire-wall', 'fire-impact', 'fire-armor-frames', 'fire-armor-ring',
+        'fire-aegis-aura', 'fire-aegis-node',
         'ice-orb', 'ice-link', 'ice-wall', 'frozen-shell', 'snowflake', 'thaw-shards',
         'defeat-splash', 'sniper-plasma',
     ))
@@ -465,6 +496,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     foreground = None
     rendered = None
     previous_background = None
+    previous_scroll_key = None
     resize_events = (pygame.VIDEORESIZE, pygame.WINDOWSIZECHANGED)
     step = 1 / FPS
     update_tolerance = FRAME_TIMING_TOLERANCE if browser_window is not None else 0.0
@@ -473,6 +505,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     slow_frames = 0
     reduce_default = False
     previous_frame = perf_counter()
+    next_frame_at = None
     was_hidden = False
     advancing_states = (GameState.PLAYING, GameState.BOSS_FIGHT,
                         GameState.LEVEL_TRANSITION, GameState.VICTORY)
@@ -516,6 +549,8 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
         # Synthesize music in the time left before the next frame.
         # Outside combat, give pending silence enough budget so menu music starts promptly.
         remaining = step - (perf_counter() - frame_started) - 0.001
+        if remaining <= 0 and not urgent and not music_pending():
+            return
         if urgent and music_pending():
             budget = max(0.012, min(0.020, remaining))
         else:
@@ -523,10 +558,22 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
         advance_music(budget)
 
     def limit_frame_rate(frame_started):
+        nonlocal next_frame_at
         if presenter is not None:
-            remaining = step - (perf_counter() - frame_started)
-            if remaining > 0:
-                sleep(remaining)
+            now = perf_counter()
+            if next_frame_at is None or now - next_frame_at > 2 * step:
+                next_frame_at = frame_started + step
+            else:
+                next_frame_at += step
+            remaining = next_frame_at - now
+            if remaining > 0.002:
+                sleep(remaining - 0.0015)
+            prev = perf_counter()
+            while prev < next_frame_at:
+                cur = perf_counter()
+                if cur <= prev:
+                    break
+                prev = cur
             game.clock.tick(0)
         else:
             game.clock.tick(0 if browser_window is not None else FPS)
@@ -681,7 +728,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                 break
             if not lan.drawn_to_window:
                 scaled = _draw_scaled(window, scaled)
-            previous_background = None
+            previous_background = previous_scroll_key = None
             present_frame(combat=lan.ui_state[0] and not lan.ui_state[1])
             if browser_window is not None:
                 lan.record_rendered_frame(perf_counter(), reset=hidden or resized)
@@ -827,7 +874,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                         draw_exit_confirmation(game)
                     finally:
                         config.SCR = scene
-                previous_background = None
+                previous_background = previous_scroll_key = None
                 present_frame()
                 cutscene = 'opening' if game.state == GameState.OPENING else 'ending'
                 cutscene_ui = ([], config.SCREEN_WIDTH, config.SCREEN_HEIGHT, False, False, cutscene)
@@ -852,7 +899,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             if rendered is None or resized:
                 rendered = RenderSurface(foreground, scene.get_size(), config.VIEW_SIZE,
                                          config.VIEW_OFFSET, track_damage=True, desktop_ui=browser_window is None)
-                previous_background = None
+                previous_background = previous_scroll_key = None
             config.SCR = rendered
             background = game.scrolling_background(config.VIEW_SIZE)
             if background is None:
@@ -883,8 +930,15 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                                                      pygame.Rect(config.VIEW_OFFSET, native_view),
                                                      fade=fade, shade=intro_shade, scroll_phase=scroll_phase)
             if not layers_drawn:
+                scroll_key = (level, config.VIEW_SIZE, background, scroll_phase) if scroll_phase else None
                 if scroll_phase:
-                    draw_scrolling_background_art(window, config.VIEW_OFFSET, level, config.VIEW_SIZE, progress)
+                    if (scroll_key == previous_scroll_key
+                            and restore_scrolling_background_art(
+                                window, config.VIEW_OFFSET, rendered._previous_areas,
+                                level, config.VIEW_SIZE, progress, config.OCEAN_DEEP)):
+                        pass
+                    else:
+                        draw_scrolling_background_art(window, config.VIEW_OFFSET, level, config.VIEW_SIZE, progress)
                 elif background is not None and background is previous_background:
                     rendered.restore_background(window, background, config.OCEAN_DEEP)
                 elif background is not None:
@@ -906,6 +960,8 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                     window.fill((brightness,) * 3, pygame.Rect(config.VIEW_OFFSET, config.VIEW_SIZE),
                                 special_flags=pygame.BLEND_RGB_MULT)
             previous_background = None if layers_drawn or fade or intro_shade or scroll_phase or whale_on_background else background
+            previous_scroll_key = (None if layers_drawn or fade or intro_shade or not scroll_phase or whale_on_background
+                                   else (level, config.VIEW_SIZE, background, scroll_phase))
         finally:
             config.SCR = scene
         if show_timings:

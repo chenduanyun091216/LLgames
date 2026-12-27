@@ -551,6 +551,14 @@ class MobileControls:
         safe_left, _, safe_right, safe_bottom = config.WEB_SAFE_INSETS
         if safe_top is None:
             safe_top = game.hud_top_inset
+        cache_key = (
+            width, height, safe_left, safe_right, safe_bottom, safe_top,
+            config.MOBILE_LANDSCAPE_VIEW, game.desktop_controls, game.web,
+            game.player.character, game.hud_diagnostics_y if game.desktop_controls else 0, reserve,
+        )
+        cached = getattr(self, '_buttons_cache', None)
+        if cached is not None and cached[0] == cache_key:
+            return cached[1]
         bottom = height - safe_bottom
         compact = bottom - safe_top < 500
         touch_landscape = config.MOBILE_LANDSCAPE_VIEW and not game.desktop_controls
@@ -628,7 +636,9 @@ class MobileControls:
                 if not action.startswith('weapon:') else (action, (x, y), radius, label, color)
                 for action, (x, y), radius, label, color in button_rows
             ]
-        return button_rows
+        result = tuple(button_rows)
+        self._buttons_cache = (cache_key, result)
+        return result
 
     def _joystick_layout(self):
         safe_left, safe_top, _, safe_bottom = config.WEB_SAFE_INSETS

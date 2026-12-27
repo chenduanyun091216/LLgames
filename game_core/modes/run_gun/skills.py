@@ -6,6 +6,7 @@ import pygame
 
 from ... import config
 from ...combat_stats import attack_credit
+from ...nameplate_hud import record_nameplate
 from . import FISHER_NAME
 from .controls import SKILLS
 from .tactical import landing_point
@@ -13,20 +14,25 @@ from .tactical import landing_point
 
 CAST_POSE_MS = 165
 GRENADE_GRAVITY, GRENADE_FUSE = .22, 84
-ICE_FREEZE_TICKS, BOSS_FREEZE_TICKS = 120, 60
-FIRE_SHIELD_DURATION, FIRE_SHIELD_HITS = 3000, 2
+GRENADE_SLOTS = ('fisher_grenade_0', 'fisher_grenade_1')
+GRENADE_CHAIN_GAP_TICKS = 8
+ICE_FREEZE_TICKS, BOSS_FREEZE_TICKS = 96, 30
+FIRE_SHIELD_DURATION, FIRE_SHIELD_HITS = 2600, 2
 WATER_BOOST_DURATION, WATER_MOVE_MULTIPLIER = 6000, 1.25
 WATER_JUMP_MULTIPLIER = math.sqrt(1.20)
 BOMB_RADIUS, BOMB_DAMAGE = 85, 4
+GLOBAL_SKILL_GAP_TICKS = 22
 
 SKILL_VARIANTS = {
-    None: (config.SkillDef(f'{FISHER_NAME}手雷', 4000, 'U', 'fisher_grenade'),),
-    'fire': (config.SkillDef('火盾', config.CHARACTER_DEFS['fire'].skills[0].cooldown_ms, 'U', 'fire_shield'),
+    None: (config.SkillDef(f'{FISHER_NAME}手雷', 4200, 'U', 'fisher_grenade'),),
+    'fire': (config.SkillDef('火盾', 7500, 'U', 'fire_shield'),
              config.CHARACTER_DEFS['fire'].skills[1]),
-    'ice': (config.SkillDef('全场冰冻', config.CHARACTER_DEFS['ice'].skills[0].cooldown_ms, 'U', 'ice_freeze'),
-            config.CHARACTER_DEFS['ice'].skills[1]),
-    'radiation': (config.SkillDef('激光模式', 18000, 'U', 'radiation_laser'),
-                  config.SkillDef('飞镖护盾', 14000, 'I', 'dart_shield'),
+    'ice': (config.SkillDef('冰球', 10000, 'U', 'ice_balls'),
+            config.SkillDef('全场冰冻', 8000, 'I', 'ice_freeze')),
+    'water': (config.SkillDef('水疗', 11000, 'U', 'water_heal'),
+              config.CHARACTER_DEFS['water'].skills[1]),
+    'radiation': (config.SkillDef('飞镖护盾', 14000, 'U', 'dart_shield'),
+                  config.SkillDef('激光炮', 16000, 'I', 'radiation_laser'),
                   config.SkillDef('轰炸支援', 24000, 'O', 'airstrike')),
 }
 CAST_SOUNDS = {'fisher_grenade': 'grenade', 'fire_shield': 'fire_cast', 'fireball': 'fire_cast',
@@ -34,18 +40,27 @@ CAST_SOUNDS = {'fisher_grenade': 'grenade', 'fire_shield': 'fire_cast', 'firebal
                'water_boost': 'water_cast', 'radiation_laser': 'laser', 'dart_shield': 'dart_cast',
                'airstrike': 'evac_airstrike_arrival'}
 ELEMENT = {'grenade': None, 'fireball': 'fire', 'fire_rocket': 'fire', 'ice_ball': 'ice'}
-FLIGHT = {'grenade': 9.2, 'fireball': 7.5, 'fire_rocket': 7.2, 'ice_ball': 10.8}
+FLIGHT = {'grenade': 5.8, 'fireball': 7.5, 'fire_rocket': 7.2, 'ice_ball': 10.8}
 FANS = {
     'fireball': (('fireball', -31), ('fire_rocket', -15), ('fireball', 0),
                  ('fire_rocket', 15), ('fireball', 31)),
-    'ice_balls': tuple(('ice_ball', angle) for angle in (-49, -35, -21, -7, 7, 21, 35, 49)),
+    'ice_balls': tuple(('ice_ball', angle) for angle in (-26, -18.5, -11, -3.5, 3.5, 11, 18.5, 26)),
 }
+SKILL_NAMEPLATE_MS = 2200
 
 
 def skills_for(character):
     if character in SKILL_VARIANTS:
         return SKILL_VARIANTS[character]
     return config.CHARACTER_DEFS[character].skills
+
+
+def grenade_status(actor):
+    """Return (ready_count, next_ready_tick) for fisher's two independent grenade charges."""
+    tick = actor.tick
+    ready_ticks = [actor.cast_ready.get(slot, 0) for slot in GRENADE_SLOTS]
+    ready_count = sum(1 for ready_at in ready_ticks if ready_at <= tick)
+    return ready_count, min(ready_ticks)
 
 
 def cast_skill(actor, action):
@@ -55,22 +70,36 @@ def cast_skill(actor, action):
         return
     skill = skills[slot]
     kind, tick = skill.skill_type, actor.encounter.clock
-    if tick < actor.cast_ready.get(kind, 0):
-        if kind == 'fisher_grenade':
+    if kind == 'fisher_grenade':
+        ready_ticks = [actor.cast_ready.get(slot_key, 0) for slot_key in GRENADE_SLOTS]
+        open_slot = next((slot_key for slot_key, ready_at in zip(GRENADE_SLOTS, ready_ticks) if ready_at <= tick), None)
+        if open_slot is None:
             grenade = next((effect for effect in actor.effects if effect[0] == 'grenade'), None)
             if grenade is not None and tick - grenade[5] >= 6:
                 actor.effects.remove(grenade)
                 explode(actor, grenade[1:3], 'grenade')
-        return
-
-    now = tick * 1000 // 60
-    actor.cast_ready[kind] = tick + math.ceil(skill.cooldown_ms * .06)
+            return
+        if tick < getattr(actor, 'global_skill_ready', 0):
+            return
+        now = tick * 1000 // 60
+        actor.cast_ready[open_slot] = tick + math.ceil(skill.cooldown_ms * .06)
+        actor.cast_ready[kind] = min(actor.cast_ready.get(slot_key, 0) for slot_key in GRENADE_SLOTS)
+        actor.global_skill_ready = tick + GRENADE_CHAIN_GAP_TICKS
+    else:
+        if tick < actor.cast_ready.get(kind, 0):
+            return
+        if tick < getattr(actor, 'global_skill_ready', 0):
+            return
+        now = tick * 1000 // 60
+        actor.cast_ready[kind] = tick + math.ceil(skill.cooldown_ms * .06)
+        actor.global_skill_ready = tick + GLOBAL_SKILL_GAP_TICKS
     actor.player.animation_skill = kind
     actor.player.animation_skill_at = now
     x, y = actor.x, actor.y - 29
     actor.encounter.effect(CAST_SOUNDS[kind], (x, y))
     if kind == 'airstrike':
         actor.encounter.skill_airstrikes.append(Airstrike(actor))
+        _push_nameplate(actor, 'radiation_airstrike', now, '辐射 · 轰炸机支援')
         return
     if kind in ('radiation_laser', 'dart_shield'):
         actor.radiation.cast(kind, now)
@@ -80,17 +109,19 @@ def cast_skill(actor, action):
             if ally.state == 'playing':
                 ally.player.fire_shield_until = now + FIRE_SHIELD_DURATION
                 ally.player.fire_shield_hits = FIRE_SHIELD_HITS
+        _push_nameplate(actor, 'fire', now, '火人 · 全队火盾')
         return
     if kind == 'ice_freeze':
         freeze_field(actor)
         actor.effects.append([kind, x, y, 0, 0, tick])
+        _push_nameplate(actor, 'ice', now, '冰人 · 冻结敌方单位')
         return
     if kind in ('water_heal', 'water_boost'):
         for ally in actor.party:
             if ally.state != 'playing':
                 continue
             if kind == 'water_heal':
-                ally.hp = min(3, ally.hp + 1)
+                ally.hp = min(getattr(ally, 'MAX_HP', 5), ally.hp + 1)
                 center = (ally.x, ally.y - 27)
                 world = actor.encounter
                 for shot in world.shots[:]:
@@ -100,13 +131,17 @@ def cast_skill(actor, action):
             else:
                 ally.player.apply_fire_speed_buff('water_boost_until', now, WATER_BOOST_DURATION)
             actor.effects.append([kind, ally.x, ally.y - 28, 0, 0, tick])
+        if kind == 'water_heal':
+            _push_nameplate(actor, 'water_k', now, '水人 · 生命恢复 +1')
+        else:
+            _push_nameplate(actor, 'water_l', now, '水人 · 射速/移速/跳跃提升')
         return
 
     ax, ay = actor.aim_direction()
     if kind == 'fisher_grenade':
         facing = ax or actor.facing
         dx = FLIGHT['grenade'] * (.75 if ay else 1) * facing
-        dy = -5.9 + ay * 2.0
+        dy = -5.1 + ay * 1.8
         actor.effects.append(['grenade', x + 17 * facing, y, dx, dy, tick])
     else:
         bearing = math.atan2(ay, ax)
@@ -117,6 +152,13 @@ def cast_skill(actor, action):
             actor.effects.append([projectile, x + 2 * dx, y, dx, dy, tick])
 
 
+def _push_nameplate(actor, kind, now, sub):
+    for ally in getattr(actor, 'party', (actor,)):
+        plates = getattr(ally, 'skill_nameplates', None)
+        if plates is not None:
+            record_nameplate(plates, kind, actor.player, now, sub=sub, duration_ms=SKILL_NAMEPLATE_MS)
+
+
 def freeze_crab(world, crab, duration):
     x = crab[0]
     at, until = world.frozen_crabs.get(x, (world.clock, 0))
@@ -125,14 +167,26 @@ def freeze_crab(world, crab, duration):
 
 def freeze_field(actor):
     world = actor.encounter
-    for kind, enemy, _ in actor.enemy_targets(actor.x, actor.length + 1):
+    origin_x, origin_y = actor.x, actor.y - 30
+    view_left = actor.camera - 40
+    view_right = actor.camera + actor.WIDTH + 40
+    link_targets = []
+    for kind, enemy, box in actor.enemy_targets(actor.x, actor.length + 1):
+        frozen_now = False
         if kind == 'unit':
             if world.clock >= enemy['arrives']:
                 duration = BOSS_FREEZE_TICKS if enemy['kind'] == 'boss' else ICE_FREEZE_TICKS
                 world.freeze(enemy, duration, field=True)
+                frozen_now = True
         else:
             freeze_crab(world, enemy, ICE_FREEZE_TICKS)
             world.freeze_locks['crab', enemy[0]] = world.clock + ICE_FREEZE_TICKS
+            frozen_now = True
+        if frozen_now and view_left <= box.centerx <= view_right:
+            link_targets.append((math.dist((origin_x, origin_y), box.center), box.centerx, box.centery))
+    link_targets.sort(key=lambda item: item[0])
+    for _, ex, ey in link_targets[:8]:
+        actor.effects.append(['ice_freeze_link', origin_x, origin_y, ex, ey, world.clock])
 
 
 def apply_hit(actor, kind, enemy, point, skill, *, credit=None):
@@ -157,9 +211,9 @@ def near_point(box, point):
 
 
 class Airstrike:
-    DROP_TIMES = (22, 60, 98)
+    DROP_TIMES = (16, 38, 60, 82, 104)
     FALL_TICKS = 32
-    FLIGHT_TICKS = 120
+    FLIGHT_TICKS = 128
     ALTITUDE = 128
 
     def __init__(self, actor):
@@ -168,7 +222,8 @@ class Airstrike:
         self.start = actor.encounter.clock
         self.width = actor.WIDTH
         self.left = max(0, min(actor.length - self.width, actor.x - self.width / 2))
-        self.bomb = None
+        self.bombs = []
+        self._drop_index = 0
 
     def position(self, age):
         left = self.actor.camera
@@ -184,27 +239,34 @@ class Airstrike:
             candidates = [box.center for kind, enemy, box in
                           actor.enemy_targets(self.left + self.width / 2, self.width / 2)
                           if kind == 'crab' or enemy['arrives'] <= clock]
-            x = min(actor.length, max(0, origin[0]))
-            point = random.choice(candidates) if candidates else (x, world.landing_floor(x, origin[1]))
-            self.bomb = clock, origin, point
-        if self.bomb is not None and clock - self.bomb[0] == self.FALL_TICKS:
-            point = self.bomb[2]
-            color = (255, 158, 68)
-            world.effect('evac_airstrike_impact', point, color, heavy=True)
-            for kind, enemy, box in actor.enemy_targets(point[0], BOMB_RADIUS + 88):
-                contact = near_point(box, point)
-                if math.dist(point, contact) <= BOMB_RADIUS:
-                    strike = world.damage if kind == 'unit' else actor.damage_crab
-                    strike(enemy, BOMB_DAMAGE, contact, color, 'radiation', credit=self.credit)
-            self.bomb = None
+            x = min(actor.length - 20, max(20, origin[0] + 55))
+            if candidates:
+                point = candidates[self._drop_index % len(candidates)]
+            else:
+                point = (x, world.landing_floor(x, origin[1]))
+            self._drop_index += 1
+            self.bombs.append((clock, origin, point))
+        remaining_bombs = []
+        for bomb in self.bombs:
+            if clock - bomb[0] == self.FALL_TICKS:
+                point = bomb[2]
+                color = (255, 158, 68)
+                world.effect('evac_airstrike_impact', point, color, heavy=True)
+                for kind, enemy, box in actor.enemy_targets(point[0], BOMB_RADIUS + 88):
+                    contact = near_point(box, point)
+                    if math.dist(point, contact) <= BOMB_RADIUS:
+                        strike = world.damage if kind == 'unit' else actor.damage_crab
+                        strike(enemy, BOMB_DAMAGE, contact, color, 'radiation', credit=self.credit)
+            else:
+                remaining_bombs.append(bomb)
+        self.bombs = remaining_bombs
         return age < self.DROP_TIMES[-1] + self.FALL_TICKS
 
     def visuals(self, clock):
         age = clock - self.start
         if age <= self.FLIGHT_TICKS:
             yield ('airstrike_plane', *self.position(age), self.actor.camera, 0, self.start)
-        if self.bomb is not None:
-            start, (x, y), (end_x, end_y) = self.bomb
+        for start, (x, y), (end_x, end_y) in self.bombs:
             progress = (clock - start) / self.FALL_TICKS
             # Carry forward out of the bay, then steer toward the chosen impact point.
             remaining = 1 - progress
@@ -272,14 +334,18 @@ def advance_projectile(actor, effect, age):
     if skill == 'grenade':
         effect[4] += GRENADE_GRAVITY
     targets = []
+    pass_terrain = skill == 'ice_ball'
     for kind, enemy, box in actor.bullet_targets(end[0]):
+        if pass_terrain and kind == 'cover':
+            continue
         area = box if kind == 'cover' else box.inflate(16, 16)
         segment = area.clipline(origin, end)
         if segment:
             targets.append((segment[0], kind, enemy, box))
-    floor = landing_point(actor, origin, end)
-    if floor is not None:
-        targets.append((floor, 'cover', None, None))
+    if not pass_terrain:
+        floor = landing_point(actor, origin, end)
+        if floor is not None:
+            targets.append((floor, 'cover', None, None))
 
     grenade_finished = skill == 'grenade' and (age >= GRENADE_FUSE or not 0 <= end[0] <= actor.length or
                                                end[1] > actor.HEIGHT + 22)
@@ -302,8 +368,8 @@ def advance_effects(actor):
         age = actor.encounter.clock - start
         if kind in FLIGHT:
             expired = advance_projectile(actor, effect, age)
-        elif kind in ('arc_link', 'ice_shatter', 'scatter_clear'):
-            expired = age >= (18 if kind == 'ice_shatter' else 10)
+        elif kind in ('arc_link', 'ice_shatter', 'scatter_clear', 'ice_freeze_link'):
+            expired = age >= (22 if kind == 'ice_freeze_link' else 18 if kind == 'ice_shatter' else 10)
         else:
             expired = age >= 42
         if expired:

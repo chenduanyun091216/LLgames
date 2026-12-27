@@ -77,6 +77,17 @@ class ReturningAxe(BossProjectile):
     def _spin_frame(axe, size, angle):
         return pygame.transform.rotate(scale_surface_cached(axe, size), angle)
 
+    @staticmethod
+    @lru_cache(maxsize=64)
+    def _glow_arc(color, size_px, angle):
+        glow = pygame.Surface((size_px, size_px), pygame.SRCALPHA)
+        view = RenderSurface(glow, (120, 120), (size_px, size_px), (0, 0)) if size_px != 120 else glow
+        phase = math.radians(-angle)
+        for radius, alpha, width in ((51, 55, 9), (49, 205, 3), (42, 85, 2)):
+            Draw.arc(view, (*color, alpha), (60 - radius, 60 - radius, 2 * radius, 2 * radius),
+                     phase, phase + 1.8, width)
+        return glow
+
     def draw(self, surf):
         axe = image_asset('bosses/niu/effects/boss_niu_slam_axe.png')
         if axe is None:
@@ -85,18 +96,15 @@ class ReturningAxe(BossProjectile):
         age = config.game_ticks() - self.spawn_time
         angle = (self.side * (age * 2 // 11) * 15) % 360
         color = (255, 143, 63) if self.red else (107, 203, 255)
-        glow = effect_layer(surf, (120, 120))
-        for radius, alpha, width in ((51, 55, 9), (49, 205, 3), (42, 85, 2)):
-            phase = math.radians(-angle)
-            Draw.arc(glow, (*color, alpha), (60 - radius, 60 - radius, 2 * radius, 2 * radius),
-                     phase, phase + 1.8, width)
-        blit_effect(surf, glow, (round(self.x - 60), round(self.y - 60)))
         scaled = isinstance(surf, RenderSurface)
+        glow_px = surf.length(120) if scaled else 120
+        glow_surf = self._glow_arc(color, glow_px, angle)
+        center = surf.point((self.x, self.y)) if scaled else (round(self.x), round(self.y))
+        blit = surf.blit_pixels if scaled else surf.blit
+        blit(glow_surf, glow_surf.get_rect(center=center).topleft)
         width = surf.length(56) if scaled else 56
         height = max(1, round(width * axe.get_height() / axe.get_width()))
         frame = self._spin_frame(axe, (width, height), angle)
-        center = surf.point((self.x, self.y)) if scaled else (round(self.x), round(self.y))
-        blit = surf.blit_pixels if scaled else surf.blit
         blit(frame, frame.get_rect(center=center).topleft)
 
 
@@ -900,32 +908,46 @@ class NiuBoss(Boss):
         if now < self.lightning_until:
             top = int(self.y + self.h // 2)
             height = max(1, config.SCREEN_HEIGHT - top)
-            beam = effect_layer(surf, (130, height))
-            if now < self.lightning_warning_until:
-                Draw.line(beam, (255, 65, 35, 45), (65, 0), (65, height), 70)
-                Draw.line(beam, (255, 65, 35, 110), (65, 0), (65, height), 24)
-                Draw.line(beam, (255, 230, 120, 220), (65, 0), (65, height), 3)
-                Draw.circle(beam, (255, 120, 55, 230), (65, height - 16), 27, 5)
+            rendered = isinstance(surf, RenderSurface)
+            warning = now < self.lightning_warning_until
+            phase = -1 if warning else now // 90
+            beam_px = (surf.length(130), surf.length(height)) if rendered else (130, height)
+            beam_key = (beam_px, height, warning, phase)
+            cached = getattr(self, '_lightning_cache', None)
+            if cached is None or cached[0] != beam_key:
+                beam_surf = pygame.Surface(beam_px, pygame.SRCALPHA)
+                beam = RenderSurface(beam_surf, (130, height), beam_px, (0, 0)) if rendered else beam_surf
+                if warning:
+                    Draw.line(beam, (255, 65, 35, 45), (65, 0), (65, height), 70)
+                    Draw.line(beam, (255, 65, 35, 110), (65, 0), (65, height), 24)
+                    Draw.line(beam, (255, 230, 120, 220), (65, 0), (65, height), 3)
+                    Draw.circle(beam, (255, 120, 55, 230), (65, height - 16), 27, 5)
+                else:
+                    points = [(65 + (0 if i in (0, 16) else int(math.sin(phase * 2.17 + i * 5.31) * 23)),
+                               int(height * i / 16)) for i in range(17)]
+                    Draw.lines(beam, (130, 65, 255, 45), False, points, 38)
+                    Draw.lines(beam, (105, 165, 255, 110), False, points, 18)
+                    Draw.lines(beam, (190, 225, 255, 230), False, points, 8)
+                    Draw.lines(beam, (255, 255, 255), False, points, 3)
+                    for i in (2, 5, 8, 11, 14):
+                        px, py = points[i]
+                        side = -1 if i % 2 else 1
+                        branch = [(px, py), (px + side * 14, py + 13),
+                                  (px + side * 9, py + 25), (px + side * 27, py + 43)]
+                        Draw.lines(beam, (110, 145, 255, 150), False, branch, 7)
+                        Draw.lines(beam, (230, 245, 255, 235), False, branch, 2)
+                    for i in range(3, 16, 4):
+                        px, py = points[i]
+                        Draw.circle(beam, (210, 240, 255, 210), (px, py), 5)
+                    Draw.circle(beam, (125, 175, 255, 180), (65, height - 18), 32, 4)
+                self._lightning_cache = (beam_key, beam_surf)
+            beam_surf = self._lightning_cache[1]
+            if rendered:
+                for x in self.lightning_xs:
+                    surf.blit_pixels(beam_surf, surf.point((int(x - 65), top)))
             else:
-                phase = now // 90
-                points = [(65 + (0 if i in (0, 16) else int(math.sin(phase * 2.17 + i * 5.31) * 23)),
-                           int(height * i / 16)) for i in range(17)]
-                Draw.lines(beam, (130, 65, 255, 45), False, points, 38)
-                Draw.lines(beam, (105, 165, 255, 110), False, points, 18)
-                Draw.lines(beam, (190, 225, 255, 230), False, points, 8)
-                Draw.lines(beam, (255, 255, 255), False, points, 3)
-                for i in (2, 5, 8, 11, 14):
-                    px, py = points[i]
-                    side = -1 if i % 2 else 1
-                    branch = [(px, py), (px + side * 14, py + 13),
-                              (px + side * 9, py + 25), (px + side * 27, py + 43)]
-                    Draw.lines(beam, (110, 145, 255, 150), False, branch, 7)
-                    Draw.lines(beam, (230, 245, 255, 235), False, branch, 2)
-                for i in range(3, 16, 4):
-                    px, py = points[i]
-                    Draw.circle(beam, (210, 240, 255, 210), (px, py), 5)
-                Draw.circle(beam, (125, 175, 255, 180), (65, height - 18), 32, 4)
-            blit_effects(surf, beam, ((int(x - 65), top) for x in self.lightning_xs))
+                for x in self.lightning_xs:
+                    surf.blit(beam_surf, (int(x - 65), top))
         if now < self.shield_until:
             width = max(1, round(self.w * 2.5))
             height = max(1, round(width / 3))
@@ -1280,6 +1302,15 @@ class ZongBoss(Boss):
         blit_effect(surf, halo, (int(x - 150), int(cy - 150)))
 
     @staticmethod
+    @lru_cache(maxsize=8)
+    def _snow_banner_panel(w_px, h_px, r_px, b_px):
+        panel = pygame.Surface((w_px, h_px), pygame.SRCALPHA)
+        bounds = pygame.Rect(0, 0, w_px, h_px)
+        pygame.draw.rect(panel, (8, 38, 78, 175), bounds, border_radius=r_px)
+        pygame.draw.rect(panel, (180, 235, 255, 190), bounds, b_px, r_px)
+        return panel
+
+    @staticmethod
     def draw_snow(surf, until, font=None, reduction=50):
         now = config.game_ticks()
         if now >= until:
@@ -1311,11 +1342,13 @@ class ZongBoss(Boss):
         message = '极寒暴雪 · 移速与射速减半' if reduction == 50 else f'极寒暴雪 · 移速与射速降低 {reduction}%'
         text_width, text_height = font.size(message)
         box = pygame.Rect(width // 2 - text_width // 2 - 16, 246, text_width + 32, text_height + 12)
-        panel = effect_layer(surf, box.size)
-        bounds = pygame.Rect((0, 0), box.size)
-        Draw.rect(panel, (8, 38, 78, 175), bounds, border_radius=8)
-        Draw.rect(panel, (180, 235, 255, 190), bounds, 2, 8)
-        blit_effect(surf, panel, box.topleft)
+        if isinstance(surf, RenderSurface):
+            px_rect = pygame.Rect(surf.rect(box))
+            banner = ZongBoss._snow_banner_panel(px_rect.w, px_rect.h, surf.length(8), surf.length(2))
+            surf.blit_pixels(banner, px_rect.topleft)
+        else:
+            banner = ZongBoss._snow_banner_panel(box.w, box.h, 8, 2)
+            surf.blit(banner, box.topleft)
         blit_label(surf, font, message, (225, 250, 255), box.center, 20)
 
     def draw(self, surf, *, visual_scale=1):
@@ -1335,12 +1368,13 @@ class ZongBoss(Boss):
                 if label:
                     center = (int(x), int(self.y + self.h + 16) + self.font_hp.get_height() // 2)
                     blit_label(surf, self.font_hp, label, (255, 250, 215), center, 14, bold=True)
+        rendered = isinstance(surf, RenderSurface)
         for x, label in centers:
             cy = self.y + self.h // 2
             self._draw_aura(surf, x, cy, 0 if x < self.x else 1, now)
             scale = 1.45 if self.fusion_mode else 1.0
             size = (int((self.w + 20) * scale), int((self.h + 20) * scale))
-            image = scale_surface_cached(self.surface, size) if self.fusion_mode else self.surface
+            image = self.surface if rendered else (scale_surface_cached(self.surface, size) if self.fusion_mode else self.surface)
             wobble = 0
             sprite = animation.boss_frame(self, now)
             if not self.fusion_mode and self.crescent_started_at is not None:
@@ -1356,16 +1390,19 @@ class ZongBoss(Boss):
                 sprite = animation.frame('boss_zongzong_expressions', 2) or sprite
             if sprite is not None:
                 size = animation.boss_action_size(sprite, self.surface, size)
-                image = scale_surface_cached(sprite, size)
+                if not rendered:
+                    image = scale_surface_cached(sprite, size)
             elif not self.fusion_mode:
                 body_index = 0 if x < self.x else 1
                 sprite = (animation.frame('boss_zongzong_expressions', self.expression_frame(now, body_index))
                           or animation.frame('zongzong_hurt', self.expression_frame(now, body_index)))
                 if sprite is not None:
                     size = animation.boss_action_size(sprite, self.surface, size)
-                    image = scale_surface_cached(sprite, size)
-                wobble = math.sin(now * .004 + body_index * 2) * 4
-                size = image.get_size()
+                    if not rendered:
+                        image = scale_surface_cached(sprite, size)
+                else:
+                    size = self.surface.get_size()
+                wobble = round(math.sin(now * .004 + body_index * 2) * 4)
                 phase = ((now // 3000) + body_index) % 4
                 float_y = cy - self.h * .64 - (now % 3000) / 3000 * 12 * self.size_scale
                 if phase in (0, 2):
@@ -1385,7 +1422,7 @@ class ZongBoss(Boss):
                         and (now - self.crescent_started_at) // 375 in (1, 3))
             source = sprite or self.sprite_asset
             if flashing:
-                if isinstance(surf, RenderSurface):
+                if rendered:
                     source = _zong_crescent_flash(sprite or image_asset(self.sprite_asset) or image)
                 else:
                     image = _zong_crescent_flash(image)
@@ -1393,6 +1430,7 @@ class ZongBoss(Boss):
                 (107, 226, 255) if x <= self.x else (211, 153, 255))
             if visual_scale != 1:
                 size = tuple(round(value * visual_scale) for value in size)
-                image = scale_surface_cached(image, size)
+                if not rendered:
+                    image = scale_surface_cached(image, size)
             blit_lit_sprite(surf, image, (x - size[0] // 2, cy - size[1] // 2), accent, 185,
-                            source=source, angle=wobble)
+                            source=source, angle=wobble, logical_size=size if rendered else None)

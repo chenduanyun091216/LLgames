@@ -13,16 +13,34 @@ evacuation_menu = ContextVar('evacuation_menu', default=False)
 _SKIN = Path(ASSET_DIR) / 'modes/run_gun/skin'
 
 
-@lru_cache(maxsize=32)
+@lru_cache(maxsize=64)
+def _load_skin(name, converted):
+    image = pygame.image.load(str(_SKIN / f'{name}.png'))
+    if converted:
+        try:
+            return image.convert_alpha()
+        except pygame.error:
+            return image
+    return image
+
+
 def source(name):
-    return pygame.image.load(str(_SKIN / f'{name}.png'))
+    return _load_skin(name, pygame.display.get_surface() is not None)
 
 
-@lru_cache(maxsize=100)
+@lru_cache(maxsize=256)
 def tinted(image, color):
     ink = image.copy()
     ink.fill(color, special_flags=pygame.BLEND_RGBA_MULT)
     return ink
+
+
+@lru_cache(maxsize=6)
+def _large_scrim(size, color, converted):
+    art = _load_skin('scrim', converted)
+    if color is not None:
+        art = tinted(art, color)
+    return pygame.transform.smoothscale(art, size)
 
 
 def pixels(target, rect):
@@ -34,6 +52,10 @@ def pixels(target, rect):
 def stamp(target, name, rect, color=None):
     box, blit = pixels(target, rect)
     if min(box.size) <= 0:
+        return
+    if name == 'scrim' and box.w * box.h > 65536:
+        key_color = tuple(color) if color is not None else None
+        blit(_large_scrim(box.size, key_color, pygame.display.get_surface() is not None), box)
         return
     art = source(name)
     if color is not None:
@@ -52,7 +74,7 @@ def rule(target, color, start, end):
     stamp(target, 'rule', (min(x, ex), min(y, ey), abs(ex-x) or 1, abs(ey-y) or 1), color)
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=256)
 def nine_slice(name, size, radius, color):
     src = tinted(source(name), tuple(color))
     w, h = size
@@ -71,7 +93,7 @@ def nine_slice(name, size, radius, color):
     return image
 
 
-@lru_cache(maxsize=72)
+@lru_cache(maxsize=144)
 def panel_image(w, h, edge, fill, radius, alpha, stroke=1):
     size = w, h
     image = nine_slice('panel_face', size, radius, (*fill[:3], alpha)).copy()

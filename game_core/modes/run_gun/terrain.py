@@ -27,9 +27,10 @@ MOVERS = (
 )
 
 
+@lru_cache(maxsize=16)
 def moving_decks(stage, tick):
-    return [pygame.Rect(x + round(ax * math.sin(tick / rate)), y + round(ay * math.sin(tick / rate)), w, 18)
-            for x, y, ax, ay, w, rate in MOVERS[stage]]
+    return tuple(pygame.Rect(x + round(ax * math.sin(tick / rate)), y + round(ay * math.sin(tick / rate)), w, 18)
+                 for x, y, ax, ay, w, rate in MOVERS[stage])
 
 
 # Pairs in thousandths of a sector give each location its own horizontal scale.
@@ -124,6 +125,7 @@ class Terrain:
     def __init__(self, ground, spans, props, sections, transfer_ramps, barriers=()):
         self.ground = tuple(ground)
         self.stations = tuple(x for x, _ in ground)
+        self.min_floor_y = min(y for _, y in ground) if ground else 0
         self.spans = tuple(spans)
         self.props = tuple(props)
         self.sections = tuple(sections)
@@ -151,6 +153,8 @@ class Terrain:
 
     def ground_contact(self, start, end):
         x, y = start
+        if end[1] < self.min_floor_y and y < self.min_floor_y:
+            return None
         dx, dy = end[0] - x, end[1] - y
         if y > self.floor_y(x) + 1 or end[1] < self.floor_y(end[0]):
             return None
@@ -203,7 +207,7 @@ def build_terrain(stage):
     terrain = Terrain(ground, [], [], sections, [])
     for s in spans:
         ladder_x = s.x + min(62, s.width // 3)
-        bottom = terrain.floor_y(ladder_x)
+        bottom = terrain.floor_y(ladder_x + 15)
         props.append(('ladder', ladder_x, bottom, 30, bottom - s.y))
 
     if stage < 3:
@@ -229,7 +233,7 @@ def build_terrain(stage):
         spans = [s for s in spans if s.x + s.width <= x - 76 or s.x > x + 76 or abs(y - s.y) >= 52]
         style = next(style for start, end, style in sections if start <= x < end)
         spans.append(Span(x - 85, y, 180, style))
-        bottom = terrain.floor_y(x - 57)
+        bottom = terrain.floor_y(x - 57 + 14)
         props.append(('ladder', x - 57, bottom, 28, bottom - y))
     barriers = []
     for x in PASSAGE_X[stage]:
@@ -246,6 +250,11 @@ def build_terrain(stage):
             base = terrain.floor_y(ladder_x + 12)
             props.append(('ladder', ladder_x, base, 27, base - top))
     spans.append(Span(length - 1130, 400, 1140, sections[-1][2]))
+    # Two symmetric drop-through elevated platforms above the Boss arena for vertical combat.
+    exit_x = length - 110
+    boss_style = sections[-1][2]
+    spans.append(Span(exit_x - 620, 316, 140, boss_style))
+    spans.append(Span(exit_x - 350, 316, 140, boss_style))
     ramps.append((length - 1375, 474, length - 1090, 400))
     props.extend((('ladder', length - 1065, 474, 38, 74), ('lift', length - 160, 400, 120, 155)))
     return Terrain(ground, spans, props, sections, ramps, barriers)

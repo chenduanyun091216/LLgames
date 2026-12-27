@@ -80,7 +80,8 @@ class Sortie:
         self.stage = stage
         self.station = STATIONS[stage]
         self.episode = None
-        self.finished_at = None
+        # Mainline integration: mid-stage cutaway scenes are disabled so gameplay flows continuously.
+        self.finished_at = 0
         self.bonus = 0
 
     def tick(self, party):

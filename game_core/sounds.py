@@ -575,7 +575,7 @@ _pending_music = None
 _requested_music = None
 _next_campaign_music = None
 _music_cache = OrderedDict()
-_MUSIC_CACHE_LIMIT = 4
+_MUSIC_CACHE_LIMIT = 12
 _MENU_TRACK = (0, False, False, 0)
 _music_volume = 1.0
 _music_volume_percent = 80
@@ -743,6 +743,7 @@ def _music_pcm(level, boss, infinite, variant):
     step_cache = {}
     step_keys = []
     energy = 0
+    peak_sample = 0
     total_samples = 0
     bass_steps = (0, 2, 4, 6) if boss else (0, 4)
     bass_mul = 2 if boss else 4
@@ -769,18 +770,31 @@ def _music_pcm(level, boss, infinite, variant):
                     mixed = bass[offset:offset + step_len]
                 else:
                     lead = yield from _music_note(note_cache, lead_pitch, tempo, wave, 0.105, 0.008, 4.5)
-                    mixed = [b + m for b, m in zip(bass[offset:offset + step_len], lead)]
+                    mixed = []
+                    base_slice = bass[offset:offset + step_len]
+                    for start in range(0, min(len(base_slice), len(lead)), 1024):
+                        end = start + 1024
+                        mixed.extend(b + m for b, m in zip(base_slice[start:end], lead[start:end]))
+                        yield
                 chunk_energy = 0
-                for sample in mixed:
-                    chunk_energy += sample * sample
-                cached = (mixed, chunk_energy)
+                chunk_peak = 0
+                for start in range(0, len(mixed), 1024):
+                    for sample in mixed[start:start + 1024]:
+                        chunk_energy += sample * sample
+                        mag = -sample if sample < 0 else sample
+                        if mag > chunk_peak:
+                            chunk_peak = mag
+                    yield
+                cached = (mixed, chunk_energy, chunk_peak)
                 step_cache[skey] = cached
-                yield
             step_keys.append(skey)
             energy += cached[1]
+            if cached[2] > peak_sample:
+                peak_sample = cached[2]
             total_samples += len(cached[0])
     gain = (_MENU_MUSIC_RMS / math.sqrt(energy / total_samples)) if energy else 1.0
     unit_gain = abs(gain - 1.0) < 1e-4
+    needs_clamp = peak_sample * gain > 32767
     scaled_cache = {}
     pcm = bytearray()
     for skey in step_keys:
@@ -789,14 +803,21 @@ def _music_pcm(level, boss, infinite, variant):
             mixed = step_cache[skey][0]
             if unit_gain:
                 arr = array.array('h', mixed)
+                yield
             else:
-                arr = array.array('h', (
-                    32767 if (v := int(sample * gain)) > 32767 else (-32767 if v < -32767 else v)
-                    for sample in mixed
-                ))
+                arr = array.array('h')
+                for start in range(0, len(mixed), 1024):
+                    block = mixed[start:start + 1024]
+                    if needs_clamp:
+                        arr.extend(
+                            32767 if (v := int(sample * gain)) > 32767 else (-32767 if v < -32767 else v)
+                            for sample in block
+                        )
+                    else:
+                        arr.extend(int(sample * gain) for sample in block)
+                    yield
             chunk_bytes = arr.tobytes()
             scaled_cache[skey] = chunk_bytes
-            yield
         pcm.extend(chunk_bytes)
     # Integer subdivision can trim a sample from the last bass note.
     pcm[-2:] = b'\0\0'

@@ -62,6 +62,7 @@ class SideView:
     @staticmethod
     def snapshot_bullets(world):
         styles = world.get('bullet_styles')
+        air_art = dict(world.get('bullet_air_art', ()))
         missiles = {index: (child, trail) for index, child, trail in world.get('bullet_missiles', ())}
         for i, (x, y, dx, dy, weapon, _) in enumerate(world['bullets']):
             heading = math.degrees(math.atan2(dx, -dy))
@@ -77,6 +78,8 @@ class SideView:
                 child, bullet.sniper_trail = missiles[i]
                 bullet.sniper_missile = not child
                 bullet.sniper_submissile = child
+            if i in air_art:
+                bullet.air_art = air_art[i]
             yield bullet
 
     def frame(self, lan, game, state, events, away, window, *, touch_active=None, resized=False):
@@ -105,7 +108,10 @@ class SideView:
         a.slot = me['slot']
         points = self._positions(state, changed or away or state['paused'] or state['phase'] != 'playing')
         a.x, a.y = points[me['slot']]
+        prev_hp = a.hp
         a.hp = me['hp']
+        if not changed and a.hp < prev_hp:
+            a.last_hurt_tick = world['clock']
         a.facing,a.crouching=me['facing'],me['crouching']
         a.grounded = me.get('grounded', True)
         a.climbing = me.get('climbing', False)
@@ -126,17 +132,26 @@ class SideView:
         a.mission.crew_recruits = world.get('crew_recruits', (None,) * len(a.mission.crew_released))
         a.mission.weapon_collected = world.get('weapon_collected', ())
         a.support_ammo = me.get('support_ammo', 0)
+        a.heavy_weapon = me.get('heavy_weapon')
+        a.heavy_ammo = me.get('heavy_ammo', 0)
+        a.air_buff = me.get('air_buff')
+        a.air_buff_until = me.get('air_buff_until', 0)
+        a.air_shield = me.get('air_shield', 0)
+        a.dodge_ticks = me.get('dodge_ticks', 0)
+        a.melee_ticks = me.get('melee_ticks', 0)
+        a.retries = world.get('retries', a.retries)
         a.score, a.cargo_secured = world.get('score', 0), world.get('cargo_secured', False)
         a.total_ticks = world.get('total_ticks', state['tick'])
         a.player.character=me.get('character')
         a.player.current_weapon=me.get('weapon','pistol')
         a.player.owned_characters = world.get('owned_characters', [])
-        a.player.owned_weapons = world.get('owned_weapons', ['pistol'])
+        a.player.owned_weapons = me.get('owned_weapons', world.get('owned_weapons', ['pistol']))
         a.player.animation_skill=me.get('skill')
         a.player.animation_skill_at=me.get('cast')
         a.player.last_shot_time=me.get('shot',-1000)
         a.player.water_boost_until = me.get('boost', 0)
         a.player.fire_shield_until, a.player.fire_shield_hits = me.get('shield', (0, 0))
+        a.skill_nameplates = list(world.get('skill_nameplates', ()))
         a.radiation.active_until = me.get('laser_until', 0)
         a.radiation.charge = me.get('dart_charge', 0)
         a.safe_until = me.get('guard', 0)
@@ -164,12 +179,28 @@ class SideView:
             for index, origin_x, origin_y in encounter.get('mortar_origins', ()):
                 a.encounter.zones[index] = ['mortar', *encounter['zones'][index][1:], origin_x, origin_y]
             a.encounter.canisters = encounter.get('canisters', [])
+            if 'destructibles_hp' in encounter:
+                for crate, hp in zip(a.encounter.destructibles, encounter['destructibles_hp']):
+                    crate[1] = hp
+            a.encounter.pickups = encounter.get('pickups', [])
+            a.encounter.sky_pods = encounter.get('sky_pods', [])
+            if 'destructible_terrain' in encounter:
+                a.encounter.destructible_terrain.load_snapshot(encounter['destructible_terrain'], a.encounter)
+            if 'mechs' in encounter:
+                for mech_obj, mech_data in zip(a.encounter.mechs, encounter['mechs']):
+                    mech_obj.load_snapshot(mech_data)
+            a.encounter.mech_missiles = encounter.get('mech_missiles', [])
+            my_mech_id = me.get('mech_id')
+            a.mech = (next((m for m in a.encounter.mechs if m.id == my_mech_id), None)
+                      if my_mech_id is not None else None)
             cart_state = encounter.get('rail_cart')
             if cart_state is None:
                 a.encounter.rail_cart = None
-            else:
+            elif a.encounter.rail_cart is not None:
                 a.encounter.rail_cart.x = points['rail_cart'][0]
                 a.encounter.rail_cart.speed = cart_state[1]
+                if len(cart_state) > 2:
+                    a.encounter.rail_cart.armor = cart_state[2]
             a.encounter.units = []
             for unit in encounter['units']:
                 x, y = points.get(('unit', unit.get('id')), (unit['x'], unit['y']))
@@ -241,7 +272,9 @@ class SideView:
                     if away or resized:
                         continue
                     name = a.play_pointer_down(getattr(e, 'finger_id', 'mouse'), pos)
-                    if name not in a.held_keys or name == 'jump':
+                    if name and ':' in name:
+                        command, key = name.split(':', 1)
+                    elif name not in a.held_keys or name == 'jump':
                         command = name
             elif e.type == pygame.FINGERMOTION:
                 if e.finger_id == a.move_pointer or e.finger_id in a.touches:
@@ -296,10 +329,35 @@ class SideView:
         a.consume_presses()
         for command, key in commands:
             action(command, key)
+        if overlay == 'playing' and not away and not resized:
+            if a.web_controls:
+                a.displayed_fps = getattr(lan, 'displayed_fps', 0) or None
+            else:
+                fps = round(game.clock.get_fps())
+                a.displayed_fps = fps if fps > 0 else None
+        elif overlay == 'playing':
+            a.displayed_fps = None
         target=window.subsurface((config.VIEW_OFFSET,config.VIEW_SIZE))
         teammates = [dict(p, x=points[p['slot']][0], y=points[p['slot']][1])
                      for p in state['players'] if p['slot'] != me['slot']]
-        draw_scene(a, target, teammates=teammates, actor_scale=game.actor_scale_percent / 100)
+        if overlay != 'playing':
+            from game_core.asset_loader import image_variant
+            key = (target.get_size(), a.stage, a.tick, round(a.camera, 2),
+                   game.actor_scale_percent, overlay, image_variant(), a.touch)
+            cached = getattr(self, '_frozen_scene', None)
+            if cached is None or cached[0] != key:
+                snap = pygame.Surface(target.get_size())
+                if pygame.display.get_surface() is not None:
+                    try:
+                        snap = snap.convert(target)
+                    except pygame.error:
+                        pass
+                draw_scene(a, snap, teammates=teammates, actor_scale=game.actor_scale_percent / 100)
+                self._frozen_scene = (key, snap)
+            target.blit(self._frozen_scene[1], (0, 0))
+        else:
+            self._frozen_scene = None
+            draw_scene(a, target, teammates=teammates, actor_scale=game.actor_scale_percent / 100)
         if overlay != 'playing' and game.exit_prompt is None:
             with menu_target(target):
                 if overlay == 'paused':
@@ -310,6 +368,6 @@ class SideView:
                                              stage_label=f'第 {a.stage + 1} 幕', multiplayer=True, local_slot=me['slot'])
                     pause_controls(game, a)
                 else:
-                    draw_overlay(game, a, overlay, online=True)
+                    draw_overlay(game, a, overlay, online=True, stats=state.get('combat_stats'))
         lan.ui_state = (overlay == 'playing', overlay == 'paused' and game.exit_prompt is None)
         lan.drawn_to_window=True

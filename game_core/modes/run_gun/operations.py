@@ -210,7 +210,7 @@ class Operations:
         self.cleared_at = world.clock
         world.effect('evac_objective', (spec.gate, 365), (121, 242, 201))
         for actor in living:
-            actor.hp = min(3, actor.hp + 1)
+            actor.hp = min(getattr(actor, 'MAX_HP', 5), actor.hp + 1)
             actor.support_ammo += 3
         self.index += 1
         self.active = False

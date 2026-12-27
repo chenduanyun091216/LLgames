@@ -66,18 +66,18 @@ CREW_RECRUITS = (
 )
 
 WEAPON_PICKUPS = (
-    (('rifle', 915),),
-    (('shotgun', 935),),
-    (('sniper', 1450),),
-    (('rifle', 760),),
-    (('shotgun', 1950),),
-    (('sniper', 1240),),
-    (('rifle', 820), ('shotgun', 2260), ('sniper', 6830)),
-    (('rifle', 690), ('shotgun', 1750), ('sniper', 6180)),
-    (('rifle', 680), ('shotgun', 2430), ('sniper', 6800)),
-    (('rifle', 730), ('shotgun', 1890), ('sniper', 4950)),
-    (('rifle', 780), ('shotgun', 2150), ('sniper', 5400)),
-    (('rifle', 800), ('shotgun', 2350), ('sniper', 5800)),
+    (('rifle', 915), ('shotgun', 2850), ('sniper', 6400), ('rifle', 12400), ('rifle', 18600)),
+    (('rifle', 640), ('shotgun', 935), ('sniper', 6200), ('rifle', 12800), ('rifle', 19200)),
+    (('rifle', 720), ('sniper', 1450), ('shotgun', 5800), ('rifle', 13200), ('rifle', 19800)),
+    (('rifle', 760), ('shotgun', 2400), ('sniper', 6100), ('rifle', 13600), ('rifle', 20600)),
+    (('rifle', 740), ('shotgun', 1950), ('sniper', 6300), ('rifle', 14000), ('rifle', 21400)),
+    (('rifle', 680), ('sniper', 1240), ('shotgun', 5900), ('rifle', 14400), ('rifle', 22200)),
+    (('rifle', 820), ('shotgun', 2260), ('sniper', 6830), ('rifle', 14800), ('rifle', 23400)),
+    (('rifle', 690), ('shotgun', 1750), ('sniper', 6180), ('rifle', 15200), ('rifle', 24800)),
+    (('rifle', 680), ('shotgun', 2430), ('sniper', 6800), ('rifle', 15600), ('rifle', 25200)),
+    (('rifle', 730), ('shotgun', 1890), ('sniper', 4950), ('rifle', 16000), ('rifle', 26000)),
+    (('rifle', 780), ('shotgun', 2150), ('sniper', 5400), ('rifle', 16400), ('rifle', 27200)),
+    (('rifle', 800), ('shotgun', 2350), ('sniper', 5800), ('rifle', 16800), ('rifle', 28400)),
 )
 
 # Upper routes and low decks are laid out separately. Heights and gaps leave
@@ -132,8 +132,7 @@ CRABS = (
     (330, 1150, 1660, 2160, 2930, 3590, 4250, 4920, 5680, 6510, 7260),
 )
 
-HAZARDS = ((), (('steam', 3140), ('steam', 4660), ('steam', 5700)),
-           (('surge', 3240), ('surge', 4710), ('surge', 5950), ('surge', 7180)))
+HAZARDS = ((), (('steam', 3140), ('steam', 4660), ('steam', 5700)), ())
 
 CANISTERS = (((1080, 400), (3120, 474), (6480, 400)),
              ((725, 326), (3065, 474), (5410, 474), (7390, 400)),
@@ -268,8 +267,6 @@ def populate(stage):
             crabs.append(x)
             if theme in ('gantry', 'boiler', 'hopper', 'freight', 'hold', 'vent', 'citadel'):
                 hazards.append(('steam', x + 170))
-            elif theme in ('reef', 'basin', 'culvert', 'grotto', 'sanctum', 'caisson', 'canopy', 'mycelia'):
-                hazards.append(('surge', x + 170))
             tanks.append((x + 50, None))
     return tuple(enemies), tuple(crabs), tuple(tanks), tuple(hazards), tuple(patrols(stage, cutoff))
 

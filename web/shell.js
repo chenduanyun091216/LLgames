@@ -1,10 +1,14 @@
 (() => {
-    let activeTouches = new Set();
+    const activeTouches = new Set();
     window.ttgamesTouchActive = id => activeTouches.has(id);
-    for (const type of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
-        window.addEventListener(type, event => {
-            activeTouches = new Set(Array.from(event.touches, touch => touch.identifier));
-        }, {capture: true, passive: true});
+    const syncTouches = event => {
+        activeTouches.clear();
+        for (let i = 0; i < event.touches.length; i++) {
+            activeTouches.add(event.touches[i].identifier);
+        }
+    };
+    for (const type of ['touchstart', 'touchend', 'touchcancel']) {
+        window.addEventListener(type, syncTouches, {capture: true, passive: true});
     }
     window.addEventListener('blur', () => activeTouches.clear());
     document.addEventListener('visibilitychange', () => {
@@ -123,10 +127,14 @@
         };
     }
     const safeArea = document.getElementById('ttgames-safe-area');
+    let cachedCanvasWidth = 0;
+    let cachedCanvasHeight = 0;
     if (gameCanvas && typeof ResizeObserver !== 'undefined') {
         updateGameSize = () => {
-            window.ttgamesViewportWidth = canvas.clientWidth;
-            window.ttgamesViewportHeight = canvas.clientHeight;
+            cachedCanvasWidth = canvas.clientWidth;
+            cachedCanvasHeight = canvas.clientHeight;
+            window.ttgamesViewportWidth = cachedCanvasWidth;
+            window.ttgamesViewportHeight = cachedCanvasHeight;
             if (safeArea) {
                 const game = canvas.getBoundingClientRect();
                 const safe = safeArea.getBoundingClientRect();
@@ -314,6 +322,7 @@
 
     const ctx = canvas.getContext('2d');
     const buildVersion = document.getElementById('ttgames-version');
+    const offlineStatus = document.getElementById('ttgames-offline');
     const fonts = {
         regular: [400, 'TTgames UI'],
         medium: [500, 'TTgames UI'],
@@ -324,13 +333,20 @@
     let previous = '';
     let previousLayout = '';
     let previousLabels = [];
+    let previousLabelKeys = [];
     let previousFullscreenSlot = '';
+    let previousChromeState = '';
+    let previousQualityBox = '';
     let lastTextFrame;
     const labelMetrics = new Map();
     redrawTextLayer = () => {
         if (lastTextFrame) drawLabels(...lastTextFrame);
     };
-    window.addEventListener('resize', redrawTextLayer);
+    window.addEventListener('resize', () => {
+        cachedCanvasWidth = canvas.clientWidth;
+        cachedCanvasHeight = canvas.clientHeight;
+        redrawTextLayer();
+    });
     // The scene keeps its logical resolution; this separate layer draws glyphs at device resolution.
     window.ttgamesDrawUI = (frame, width, height, inBattle, paused, cutscene = '', home = false,
                             qualityX = 0, qualityY = 0, qualityWidth = 0, qualityHeight = 0,
@@ -341,15 +357,21 @@
             loading.hidden = true;
             if (startupArt) startupArt.hidden = true;
         }
-        if (buildVersion) buildVersion.hidden = !home;
-        const offlineStatus = document.getElementById('ttgames-offline');
-        if (offlineStatus) offlineStatus.hidden = !home || paused;
-        button.hidden = Boolean(cutscene) || !request;
-        button.toggleAttribute('data-menu', !inBattle);
-        document.documentElement.toggleAttribute('data-evacuation-ui', Boolean(evacuation || fullscreenSize));
+        const chromeKey = `${Boolean(home)}:${Boolean(paused)}:${Boolean(inBattle)}:${cutscene}:${Boolean(evacuation || fullscreenSize)}`;
+        if (chromeKey !== previousChromeState) {
+            previousChromeState = chromeKey;
+            if (buildVersion) buildVersion.hidden = !home;
+            if (offlineStatus) offlineStatus.hidden = !home || paused;
+            button.hidden = Boolean(cutscene) || !request;
+            button.toggleAttribute('data-menu', !inBattle);
+            document.documentElement.toggleAttribute('data-evacuation-ui', Boolean(evacuation || fullscreenSize));
+            canvas.style.transition = cutscene === 'ending' ? 'opacity 460ms ease-out' : '';
+            canvas.style.opacity = cutscene ? '0' : '1';
+        }
         const slot = fullscreenSize && inBattle ? [fullscreenX / width, fullscreenY / height, fullscreenSize / width] : [];
-        if (slot.join(',') !== previousFullscreenSlot) {
-            previousFullscreenSlot = slot.join(',');
+        const slotKey = slot.join(',');
+        if (slotKey !== previousFullscreenSlot) {
+            previousFullscreenSlot = slotKey;
             button.toggleAttribute('data-evacuation', Boolean(slot.length));
             if (slot.length) {
                 button.style.setProperty('--evacuation-x', slot[0]);
@@ -357,17 +379,22 @@
                 button.style.setProperty('--evacuation-size', slot[2]);
             }
         }
-        quality.hidden = !paused || !qualityWidth;
-        if (!quality.hidden) {
-            const scaleX = canvas.clientWidth / width;
-            const scaleY = canvas.clientHeight / height;
-            quality.style.setProperty('--quality-left', `${qualityX * scaleX}px`);
-            quality.style.setProperty('--quality-top', `${qualityY * scaleY}px`);
-            quality.style.setProperty('--quality-width', `${qualityWidth * scaleX}px`);
-            quality.style.setProperty('--quality-height', `${qualityHeight * scaleY}px`);
+        const hideQuality = !paused || !qualityWidth;
+        if (quality.hidden !== hideQuality) quality.hidden = hideQuality;
+        if (!hideQuality) {
+            const cw = cachedCanvasWidth || canvas.clientWidth;
+            const ch = cachedCanvasHeight || canvas.clientHeight;
+            const qKey = `${cw}:${ch}:${width}:${height}:${qualityX}:${qualityY}:${qualityWidth}:${qualityHeight}`;
+            if (qKey !== previousQualityBox) {
+                previousQualityBox = qKey;
+                const scaleX = cw / width;
+                const scaleY = ch / height;
+                quality.style.setProperty('--quality-left', `${qualityX * scaleX}px`);
+                quality.style.setProperty('--quality-top', `${qualityY * scaleY}px`);
+                quality.style.setProperty('--quality-width', `${qualityWidth * scaleX}px`);
+                quality.style.setProperty('--quality-height', `${qualityHeight * scaleY}px`);
+            }
         }
-        canvas.style.transition = cutscene === 'ending' ? 'opacity 460ms ease-out' : '';
-        canvas.style.opacity = cutscene ? '0' : '1';
         if (cutscene) {
             lastTextFrame = undefined;
             return;
@@ -378,10 +405,30 @@
         drawLabels(frame, width, height);
     };
 
+    function paintLabel(entry, scaleX, scaleY) {
+        const [label, size, face, color, x, y, rw, rh, align] = entry;
+        ctx.textAlign = align;
+        const {font, rise} = fitLabel(label, size, face, rw, rh);
+        ctx.font = font;
+        const tx = Math.round((x + (align === 'center' ? rw / 2 : align === 'right' ? rw : 0)) * scaleX) / scaleX;
+        const ty = Math.round((y + rh / 2 + rise) * scaleY) / scaleY;
+        ctx.fillStyle = 'rgba(1, 9, 18, .85)';
+        ctx.fillText(label, tx + 1 / scaleX, ty + 1 / scaleY);
+        ctx.fillStyle = `rgb(${color.join(',')})`;
+        ctx.fillText(label, tx, ty);
+    }
+
+    function rectsOverlap(a, b) {
+        return a[4] - 5 < b[4] + b[6] + 5 && a[4] + a[6] + 5 > b[4] - 5 &&
+               a[5] - 5 < b[5] + b[7] + 5 && a[5] + a[7] + 5 > b[5] - 5;
+    }
+
     function drawLabels(frame, width, height) {
         const dpr = Math.min(3, window.devicePixelRatio || 1);
-        const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
-        const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+        const cw = cachedCanvasWidth || canvas.clientWidth;
+        const ch = cachedCanvasHeight || canvas.clientHeight;
+        const w = Math.max(1, Math.round(cw * dpr));
+        const h = Math.max(1, Math.round(ch * dpr));
         const layout = `${w}:${h}:${width}:${height}`;
         const key = `${layout}:${frame}`;
         if (key === previous) return;
@@ -391,27 +438,51 @@
         const scaleX = w / width;
         const scaleY = h / height;
         ctx.setTransform(scaleX, 0, 0, scaleY, 0, 0);
+        const nextLabels = JSON.parse(frame);
+        const nextKeys = nextLabels.map(e => `${e[0]}\0${e[1]}\0${e[2]}\0${e[3]}\0${e[4]}\0${e[5]}\0${e[6]}\0${e[7]}\0${e[8]}`);
+        ctx.textBaseline = 'alphabetic';
         if (layout !== previousLayout) {
             ctx.clearRect(0, 0, width, height);
+            for (const entry of nextLabels) paintLabel(entry, scaleX, scaleY);
         } else {
-            for (const [, , , , x, y, rw, rh] of previousLabels) {
-                ctx.clearRect(x - 4, y - 4, rw + 8, rh + 8);
+            const nextKeySet = new Set(nextKeys);
+            const prevKeySet = new Set(previousLabelKeys);
+            const dirtyBoxes = [];
+            for (let i = 0; i < previousLabels.length; i++) {
+                if (!nextKeySet.has(previousLabelKeys[i])) {
+                    const entry = previousLabels[i];
+                    ctx.clearRect(entry[4] - 4, entry[5] - 4, entry[6] + 8, entry[7] + 8);
+                    dirtyBoxes.push(entry);
+                }
+            }
+            const toPaint = new Set();
+            for (let i = 0; i < nextLabels.length; i++) {
+                const entry = nextLabels[i];
+                if (!prevKeySet.has(nextKeys[i])) {
+                    ctx.clearRect(entry[4] - 4, entry[5] - 4, entry[6] + 8, entry[7] + 8);
+                    dirtyBoxes.push(entry);
+                    toPaint.add(i);
+                }
+            }
+            if (dirtyBoxes.length) {
+                for (let i = 0; i < nextLabels.length; i++) {
+                    if (toPaint.has(i)) continue;
+                    const entry = nextLabels[i];
+                    for (let j = 0; j < dirtyBoxes.length; j++) {
+                        if (rectsOverlap(entry, dirtyBoxes[j])) {
+                            toPaint.add(i);
+                            break;
+                        }
+                    }
+                }
+                for (let i = 0; i < nextLabels.length; i++) {
+                    if (toPaint.has(i)) paintLabel(nextLabels[i], scaleX, scaleY);
+                }
             }
         }
         previousLayout = layout;
-        previousLabels = JSON.parse(frame);
-        ctx.textBaseline = 'alphabetic';
-        for (const [label, size, face, color, x, y, rw, rh, align] of previousLabels) {
-            ctx.textAlign = align;
-            const {font, rise} = fitLabel(label, size, face, rw, rh);
-            ctx.font = font;
-            const tx = Math.round((x + (align === 'center' ? rw / 2 : align === 'right' ? rw : 0)) * scaleX) / scaleX;
-            const ty = Math.round((y + rh / 2 + rise) * scaleY) / scaleY;
-            ctx.fillStyle = 'rgba(1, 9, 18, .85)';
-            ctx.fillText(label, tx + 1 / scaleX, ty + 1 / scaleY);
-            ctx.fillStyle = `rgb(${color.join(',')})`;
-            ctx.fillText(label, tx, ty);
-        }
+        previousLabels = nextLabels;
+        previousLabelKeys = nextKeys;
     }
 
     function fitLabel(label, size, face, width, height) {
@@ -430,7 +501,7 @@
             }
             fontSize = Math.max(1, Math.min(fontSize - .1, Math.floor(fontSize * fit * 10) / 10));
         }
-        if (labelMetrics.size >= 512) labelMetrics.delete(labelMetrics.keys().next().value);
+        if (labelMetrics.size >= 1024) labelMetrics.delete(labelMetrics.keys().next().value);
         labelMetrics.set(key, fitted);
         return fitted;
     }

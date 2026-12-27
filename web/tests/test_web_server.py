@@ -205,6 +205,18 @@ class WebServerTests(unittest.TestCase):
                 self.assertFalse((root / 'hd' / name).exists())
                 self.assertFalse((root / 'standard' / source.with_suffix('.jpg').name).exists())
 
+    def test_high_resolution_evacuation_png_has_native_hd_and_smaller_default(self):
+        from PIL import Image
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = root / 'evacuation-skyisland.png'
+            Image.new('RGB', (3072, 1728), (26, 82, 91)).save(source)
+            prepare_image(source, root / 'standard', root / 'hd')
+            self.assertEqual((root / 'hd' / source.name).read_bytes(), source.read_bytes())
+            with Image.open(root / 'standard' / source.name) as image:
+                self.assertEqual(image.size, (1672, 940))
+                self.assertEqual(image.format, 'PNG')
+
     def test_replacing_the_pc_pack_cannot_change_staged_web_images(self):
         from PIL import Image
 

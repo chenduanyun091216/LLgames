@@ -533,14 +533,50 @@ def _font_bytes(path):
         return font_file.read()
 
 
+_FONT_CACHE = {}
+_FONT_CACHE_LIMIT = 96
+_FONT_QUIT_REGISTERED = False
+_ORIG_FONT_QUIT = pygame.font.quit
+
+
+def _clear_font_cache():
+    global _FONT_QUIT_REGISTERED
+    _FONT_CACHE.clear()
+    _FONT_QUIT_REGISTERED = False
+
+
+def _tracked_font_quit():
+    _clear_font_cache()
+    return _ORIG_FONT_QUIT()
+
+
+pygame.font.quit = _tracked_font_quit
+
+
 def make_font(size, bold=False, *, face=None):
+    global _FONT_QUIT_REGISTERED
     if face is None:
         face = 'medium' if bold else 'regular'
+    size = max(1, int(size))
+    if not pygame.font.get_init():
+        _clear_font_cache()
+    if not _FONT_QUIT_REGISTERED and hasattr(pygame, 'register_quit'):
+        pygame.register_quit(_clear_font_cache)
+        _FONT_QUIT_REGISTERED = True
+    key = (size, face)
+    cached = _FONT_CACHE.get(key)
+    if cached is not None:
+        return cached
     path = os.path.join(_FONT_DIR, _FONT_FILES[face])
     if sys.platform == 'win32':
         # FreeType seeks repeatedly when opening CJK fonts at a new size.
-        return pygame.font.Font(BytesIO(_font_bytes(path)), size)
-    return pygame.font.Font(path, size)
+        font = pygame.font.Font(BytesIO(_font_bytes(path)), size)
+    else:
+        font = pygame.font.Font(path, size)
+    if len(_FONT_CACHE) >= _FONT_CACHE_LIMIT:
+        _FONT_CACHE.pop(next(iter(_FONT_CACHE)))
+    _FONT_CACHE[key] = font
+    return font
 
 # PC、Web 与联机共用的权威战役数值。三元组按简单、中等、困难排列。
 CAMPAIGN_KILLS = ((12, 14, 15), (15, 17, 18), (17, 20, 21), (19, 22, 24),
