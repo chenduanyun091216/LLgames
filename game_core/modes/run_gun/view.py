@@ -5,8 +5,10 @@ import pygame
 
 from game_core import config
 from game_core.entities import Bullet
+from game_core.sounds import start_music
 from .controls import KEYPAD_AIM
 from .game import RunGun
+from .mech import TitanMech
 from .feedback import RIFLE_FIREBALL_COLOR
 from .art import draw_scene
 from .menu import draw_overlay, handle_pause_controls, menu_target, overlay_layout, pause_controls
@@ -22,6 +24,7 @@ class SideView:
         self.motion_start = {}
         self.motion_end = {}
         self.motion_at = self.motion_span = 0.
+        self._boss_music_active = False
 
     def _positions(self, state, reset):
         world = state['world']
@@ -70,7 +73,7 @@ class SideView:
             spread = round(heading - round(heading / 45) * 45)
             bullet = Bullet(x, y, config.WEAPON_DEFS[weapon], weapon, angle=spread)
             bullet.angle = heading
-            if styles is not None:
+            if styles is not None and i < len(styles):
                 bullet.radius, color = styles[i]
                 bullet.color = tuple(color)
                 bullet.rifle_explosive = weapon == 'rifle' and bullet.color == RIFLE_FIREBALL_COLOR
@@ -104,7 +107,9 @@ class SideView:
             self.context=context
             self.last_input=None
         a=self.actor
-        me=next(p for p in state['players'] if p['slot']==int(lan.transport.slot))
+        me=next((p for p in state['players'] if p['slot']==int(lan.transport.slot)), None)
+        if me is None:
+            return
         a.slot = me['slot']
         points = self._positions(state, changed or away or state['paused'] or state['phase'] != 'playing')
         a.x, a.y = points[me['slot']]
@@ -138,6 +143,7 @@ class SideView:
         a.air_buff_until = me.get('air_buff_until', 0)
         a.air_shield = me.get('air_shield', 0)
         a.dodge_ticks = me.get('dodge_ticks', 0)
+        a.dodge_cd = me.get('dodge_cd', 0)
         a.melee_ticks = me.get('melee_ticks', 0)
         a.retries = world.get('retries', a.retries)
         a.score, a.cargo_secured = world.get('score', 0), world.get('cargo_secured', False)
@@ -177,7 +183,8 @@ class SideView:
             a.encounter.zones = list(encounter['zones'])
             a.encounter.airstrikes = encounter.get('airstrikes', ())
             for index, origin_x, origin_y in encounter.get('mortar_origins', ()):
-                a.encounter.zones[index] = ['mortar', *encounter['zones'][index][1:], origin_x, origin_y]
+                if 0 <= index < len(a.encounter.zones):
+                    a.encounter.zones[index] = ['mortar', *encounter['zones'][index][1:], origin_x, origin_y]
             a.encounter.canisters = encounter.get('canisters', [])
             if 'destructibles_hp' in encounter:
                 for crate, hp in zip(a.encounter.destructibles, encounter['destructibles_hp']):
@@ -187,8 +194,16 @@ class SideView:
             if 'destructible_terrain' in encounter:
                 a.encounter.destructible_terrain.load_snapshot(encounter['destructible_terrain'], a.encounter)
             if 'mechs' in encounter:
-                for mech_obj, mech_data in zip(a.encounter.mechs, encounter['mechs']):
+                existing = {m.id: m for m in a.encounter.mechs}
+                synced = []
+                for mech_data in encounter['mechs']:
+                    mid = mech_data['id']
+                    mech_obj = existing.get(mid)
+                    if mech_obj is None:
+                        mech_obj = TitanMech(mid, mech_data['x'], mech_data['y'])
                     mech_obj.load_snapshot(mech_data)
+                    synced.append(mech_obj)
+                a.encounter.mechs = synced
             a.encounter.mech_missiles = encounter.get('mech_missiles', [])
             my_mech_id = me.get('mech_id')
             a.mech = (next((m for m in a.encounter.mechs if m.id == my_mech_id), None)
@@ -207,6 +222,15 @@ class SideView:
                 a.encounter.units.append(dict(unit, kind=unit.get('variant', unit['kind']), x=x, y=y))
             a.encounter.frozen_crabs = {x: (since, until) for x, since, until in encounter.get('frozen_crabs', ())}
             a.sync_combat_feedback(encounter.get('feedback', ()), audible=not away and not state['paused'])
+            if not away and not state['paused']:
+                boss = a.encounter.boss
+                if boss['hp'] > 0 and boss.get('engaged'):
+                    if not self._boss_music_active:
+                        self._boss_music_active = True
+                        start_music(a.stage + 1, boss=True)
+                elif self._boss_music_active:
+                    self._boss_music_active = False
+                    start_music(a.stage + 1, boss=False)
         a.state='playing'
         def action(name, key=None):
             message = dict(type='mode_action', epoch=world['epoch'], action=name)
@@ -245,6 +269,9 @@ class SideView:
                     command = 'pause'
                 elif e.key in (pygame.K_RETURN, pygame.K_KP_ENTER) and world['choice']:
                     command = 'continue_solo'
+                elif (overlay == 'playing' and not away and not resized
+                      and e.key == pygame.K_p and ((getattr(e, 'mod', 0) | pygame.key.get_mods()) & pygame.KMOD_SHIFT)):
+                    command = 'summon_mech'
                 else:
                     command, key = a.key_command(e.key)
                     if overlay == 'playing' and not away and not resized:
@@ -333,7 +360,8 @@ class SideView:
             if a.web_controls:
                 a.displayed_fps = getattr(lan, 'displayed_fps', 0) or None
             else:
-                fps = round(game.clock.get_fps())
+                clock = getattr(game, 'clock', None)
+                fps = round(clock.get_fps()) if clock is not None else 0
                 a.displayed_fps = fps if fps > 0 else None
         elif overlay == 'playing':
             a.displayed_fps = None

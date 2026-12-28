@@ -9,16 +9,18 @@ import pygame
 from ... import config
 from ...combat_stats import CombatStats, attack_credit
 from ...entities import Bullet, Player
+from ...sounds import start_music
 from ...mobile_controls import touch_position
 from .art import draw_scene
+from .boss_patterns import boss_arena_bounds, boss_arena_camera, boss_arena_locked
 from .controls import (AIM_LOCK, INTERACT, JUMP, KEYPAD_AIM, LOCK, SHOOT, SKILLS, USE,
                        bindings_for, command_for, scene_bounds, scene_projection, sortie_actions, touch_layout,
                        web_stick_area, web_toolbar)
 from .hud import desktop_hud_slots
 from .encounter import Encounter
 from .feedback import CombatFeedback, RIFLE_FIREBALL_COLOR
-from .mech import MECH_HOVER_VY, MECH_JUMP_VY, MECH_RAM_SPEED, MECH_SPEED, MECH_STOMP_VY
-from .menu import handle_pause_controls, overlay_layout, picker_layout
+from .mech import MECH_HOVER_VY, MECH_JUMP_VY, MECH_RAM_SPEED, MECH_SPEED, MECH_STOMP_VY, summon_mech
+from .menu import handle_pause_controls, overlay_layout, picker_difficulty_rect, picker_layout
 from .mission import CORE_DAMAGE, CORE_STAGES, Evacuation
 from .pose import (GUN_ART, aim_at_point, aim_facing, aim_vector, armed_pose, hand_position, muzzle_position,
                    shell_eject_position)
@@ -26,8 +28,9 @@ from .radiation import RadiationSkills
 from .skills import (CAST_POSE_MS, WATER_JUMP_MULTIPLIER, WATER_MOVE_MULTIPLIER, advance_effects,
                      cast_skill, damage_area, near_point, shatter_ice, skills_for)
 from .stage import CRABS, STAGES as STAGE_SPECS
-from .stage_mechanics import (AIR_BUFFS, active_air_buff, apply_air_buff_fire, apply_heavy_augmentation,
-                              stage_mechanic, step_stage_environment, weapon_fire_rate_bonus)
+from .stage_mechanics import (AIR_BUFFS, DIFFICULTY_ORDER, active_air_buff, apply_air_buff_fire,
+                              apply_heavy_augmentation, difficulty_spec, stage_mechanic,
+                              step_stage_environment, weapon_fire_rate_bonus)
 from .terrain import build_terrain, moving_decks
 from .supplies import fire_support
 from . import tactical
@@ -58,8 +61,11 @@ class RunGun:
     STAGES = STAGE_SPECS
 
     def __init__(self, stage=0, *, practice=False, player=None, touch=False, controls=None, auto_fire=None,
-                 web_controls=None, slot=1, combat_stats=None, combat_id=None):
+                 web_controls=None, slot=1, combat_stats=None, combat_id=None, difficulty='medium'):
         # The side-view painter owns the player's pose and weapon sprites.
+        self.difficulty = difficulty if difficulty in DIFFICULTY_ORDER else 'medium'
+        self.diff_spec = difficulty_spec(self.difficulty)
+        self.MAX_HP = self.diff_spec.max_hp
         self.player = Player(load_sprite=False)
         self.slot = slot
         self.combat_stats = CombatStats() if combat_stats is None else combat_stats
@@ -88,6 +94,7 @@ class RunGun:
         self.platforms, self.props = list(self.terrain.decks), self.terrain.props
         self.ramps = self.terrain.ramps
         self.mech = None
+        self._boss_music_active = False
         self.on_ramp=False
         self.climbing = False
         self.encounter=Encounter(self)
@@ -147,7 +154,7 @@ class RunGun:
         self.touch = touch
         self.auto_fire = True if auto_fire is None else auto_fire
         self.ignore_platform = None
-        self.retries = 2
+        self.retries = self.diff_spec.retries
         self.marker_index = 0
         self.total_ticks = 0
         self.score = 0
@@ -212,8 +219,6 @@ class RunGun:
         if direction:
             self.horizontal_key_order.pop(key, None)
             self.horizontal_key_order[key] = direction
-        if key in (pygame.K_LSHIFT, pygame.K_RSHIFT):
-            self.start_dodge()
         for action in ('shoot', 'use'):
             if key in self.held_keys[action]:
                 self.pending_presses['key', action] = action
@@ -264,15 +269,32 @@ class RunGun:
                 return action
         return None
 
+    @staticmethod
+    def secret_mech_rect(canvas=None):
+        """Hidden bottom-center tap zone on web clients to summon a Titan Mech (mirrors rage trigger)."""
+        canvas = config.SCR if canvas is None else canvas
+        w, h = canvas.get_size()
+        bottom = config.WEB_SAFE_INSETS[3]
+        width = 170 if config.MOBILE_LANDSCAPE_VIEW else 120
+        rect = pygame.Rect(0, h - bottom - 48, width, 44)
+        rect.centerx = w // 2
+        return rect
+
     def play_pointer_down(self, pointer, pos):
         if self.touch:
             action = self.touch_down(pointer, pos)
             if action is not None or self.move_pointer == pointer:
                 return action
+            if (self.web_controls and self.mission.sortie.episode is None
+                    and self.secret_mech_rect(config.SCR).collidepoint(pos)):
+                return 'summon_mech'
         if pointer == 'mouse' and config.SCR.get_rect().collidepoint(pos):
             hit = self.desktop_hud_hit(pos)
             if hit is not None:
                 return hit
+            if (self.web_controls and self.mission.sortie.episode is None
+                    and self.secret_mech_rect(config.SCR).collidepoint(pos)):
+                return 'summon_mech'
             # Keep a quick down/up until the next simulation step or outgoing room input.
             self.mouse_target = self.mouse_tap = pos
         return None
@@ -370,7 +392,14 @@ class RunGun:
         self.__init__(stage, practice=practice, player=self.player if carry_loadout else None, touch=self.touch,
                       controls=self.controls, auto_fire=self.auto_fire, web_controls=self.web_controls,
                       slot=self.slot, combat_stats=self.combat_stats if carry_loadout else None,
-                      combat_id=self.player.combat_id if carry_loadout else None)
+                      combat_id=self.player.combat_id if carry_loadout else None,
+                      difficulty=self.difficulty)
+
+    def cycle_difficulty(self):
+        idx = DIFFICULTY_ORDER.index(self.difficulty) if self.difficulty in DIFFICULTY_ORDER else 1
+        self.difficulty = DIFFICULTY_ORDER[(idx + 1) % len(DIFFICULTY_ORDER)]
+        self.diff_spec = difficulty_spec(self.difficulty)
+        self.MAX_HP = self.diff_spec.max_hp
 
     def practice_midsection(self):
         """Jump straight into the mainline vehicle/climax assault without any cutaway minigame."""
@@ -425,9 +454,17 @@ class RunGun:
                     continue
                 action, key = self.key_command(event.key)
                 fresh = not getattr(event, 'repeat', False) and event.key not in self.keys
+                mods = getattr(event, 'mod', 0) | pygame.key.get_mods()
+                if (self.state == 'playing' and fresh and not suspended
+                        and event.key == pygame.K_p and (mods & pygame.KMOD_SHIFT)):
+                    self.command('summon_mech')
+                    self.keys.add(event.key)
+                    continue
                 if self.state == 'select':
                     if event.key == pygame.K_p and fresh:
                         self.practice = not self.practice
+                    elif event.key == pygame.K_TAB and fresh:
+                        self.cycle_difficulty()
                     elif event.key in (pygame.K_RETURN, pygame.K_KP_ENTER, pygame.K_SPACE) and fresh:
                         self.start_stage(self.selection, practice=self.practice)
                     elif event.key == pygame.K_m and fresh:
@@ -482,7 +519,9 @@ class RunGun:
                     campaign, practice, drill, start = layout.actions
                     if layout.back.collidepoint(pos):
                         return False
-                    if campaign.collidepoint(pos):
+                    if picker_difficulty_rect(layout).collidepoint(pos):
+                        self.cycle_difficulty()
+                    elif campaign.collidepoint(pos):
                         self.practice = False
                     elif practice.collidepoint(pos):
                         self.practice = True
@@ -801,7 +840,7 @@ class RunGun:
         dx, dy = self.movement()
         locked = self.pressed('lock')
         down, up = dy > 0 and not locked, dy < 0 and not locked
-        duck = down and not dx and self.mech is None
+        duck = down and not dx and not (self.mech is not None and self.mech.ram_ticks > 0)
         if self.dodge_cd > 0:
             self.dodge_cd -= 1
         if self.melee_ticks > 0:
@@ -827,14 +866,21 @@ class RunGun:
             self.vx += max(-change, min(change, target - self.vx))
         old_x=self.x
         self.x = max(14, min(self.length-14, self.x+self.vx/60))
-        height = 84 if self.mech is not None else (26 if duck and self.grounded else 54)
+        height = (54 if duck and self.grounded else 84) if self.mech is not None else (26 if duck and self.grounded else 54)
         half_w = 24 if self.mech is not None else 14
         for wall in self.encounter.cover:
             if self.y<=wall.top or self.y-height>=wall.bottom:continue
             if old_x+half_w<=wall.left<self.x+half_w:self.x,self.vx=wall.left-half_w,0
             elif old_x-half_w>=wall.right>self.x-half_w:self.x,self.vx=wall.right+half_w,0
-        if self.encounter.boss['hp']>0:
-            self.x=min(self.x,self.EXIT-135)
+        if boss_arena_locked(self.encounter):
+            arena_left, arena_right = boss_arena_bounds(self.stage, self.length, self.EXIT, self.WIDTH)
+            if self.x < arena_left:
+                self.x, self.vx = arena_left, max(0., self.vx)
+            elif self.x > arena_right:
+                self.x, self.vx = arena_right, min(0., self.vx)
+        elif self.encounter.boss['hp'] > 0:
+            _, arena_right = boss_arena_bounds(self.stage, self.length, self.EXIT, self.WIDTH)
+            self.x = min(self.x, arena_right)
         operation = self.mission.operations.current
         if operation and self.x > operation.gate - 18:
             self.x, self.vx = operation.gate - 18, min(0., self.vx)
@@ -873,6 +919,7 @@ class RunGun:
         self.y += self.vy/60
         stay_on_ladder = self.climbing and (not dx or self.pressed('lock'))
         self.climbing = False
+        climbed_top = None
         if self.mech is None and not started_jump and (self.vy >= 0 or up) and ((dy and not locked) or stay_on_ladder):
             ladders = [(y - h, y, x + w / 2) for kind, x, y, w, h in self.props if kind == 'ladder'
                        and x - 14 <= self.x <= x + w + 14 and y - h - 4 <= old_y <= y + 7]
@@ -890,8 +937,10 @@ class RunGun:
                 if can_climb:
                     self.vy = 0
                     self.x = next_x
-                    self.y = max(top, min(ladder_bottom, old_y + climb * 3.0))
+                    self.y = max(top, min(ladder_bottom, old_y + climb * 2.8))
                     self.climbing = top < self.y < ladder_bottom
+                    if climb < 0 and self.y <= top:
+                        climbed_top = float(top)
                     if climb > 0 and self.support is not None and old_y < ladder_bottom - 3:
                         self.ignore_platform = self.support
         self.support = None
@@ -906,6 +955,20 @@ class RunGun:
                     self.y, self.vy = float(rect.top), 0.
                     self.grounded, self.support = True, i
                     self.ignore_platform = None
+            if climbed_top is not None:
+                self.y, self.vy, self.grounded = climbed_top, 0., True
+                for i, rect in enumerate(decks):
+                    if abs(rect.top - climbed_top) <= 2 and rect.left - 18 <= self.x <= rect.right + 18:
+                        self.support = i
+                        break
+            elif not self.grounded and self.vy >= 0 and not down:
+                # Top rung of a ladder acts as a one-way standable cap so climbing flush against a wall lets the player step onto the roof.
+                for kind, lx, ly, lw, lh in self.props:
+                    if kind == 'ladder' and lx - 14 <= self.x <= lx + lw + 14:
+                        l_top = ly - lh
+                        if old_y <= l_top <= self.y:
+                            self.y, self.vy, self.grounded = float(l_top), 0., True
+                            break
         ground = self.floor_y(self.x)
         previous_ground = self.floor_y(old_x)
         if not self.climbing and self.vy >= 0 and self.y >= old_y and old_y <= previous_ground + 2 and (
@@ -935,6 +998,9 @@ class RunGun:
                     self.grounded=self.on_ramp=True
                     break
         step_stage_environment(self, cooperative=cooperative)
+        if boss_arena_locked(self.encounter):
+            arena_left, arena_right = boss_arena_bounds(self.stage, self.length, self.EXIT, self.WIDTH)
+            self.x = max(arena_left, min(arena_right, self.x))
         # A landing on the final buffered tick still makes the jump available next tick.
         if not (self.grounded or self.climbing):
             self.jump_buffer = max(0, self.jump_buffer - 1)
@@ -1010,7 +1076,7 @@ class RunGun:
                 self.tactical_rounds.remove(shot)
         self.advance_bullets(now)
         self.radiation.step(now)
-        height = 84 if self.mech is not None else (26 if self.crouching else 54)
+        height = (54 if self.crouching else 84) if self.mech is not None else (26 if self.crouching else 54)
         half_w = 24 if self.mech is not None else 14
         body = pygame.Rect(self.x - half_w, self.y - height, half_w * 2, height)
         fallen = self.y > 590
@@ -1021,8 +1087,18 @@ class RunGun:
         if self.grounded and self.marker_index<len(self.markers) and self.x>=self.markers[self.marker_index]:
             self.checkpoint = (self.x,self.y)
             self.marker_index += 1
-            self.hp = min(self.MAX_HP, self.hp + 1)
+            if self.diff_spec.checkpoint_heal:
+                self.hp = min(self.MAX_HP, self.hp + 1)
         self.update_camera()
+        if not cooperative:
+            boss = self.encounter.boss
+            if boss['hp'] > 0 and boss.get('engaged'):
+                if not self._boss_music_active:
+                    self._boss_music_active = True
+                    start_music(self.stage + 1, boss=True)
+            elif self._boss_music_active:
+                self._boss_music_active = False
+                start_music(self.stage + 1, boss=False)
         if not cooperative and self.state == 'playing':
             self.mission.advance(self.encounter, (self,))
             if self.mission.ready(self.encounter) and self.in_evacuation_zone():
@@ -1084,12 +1160,13 @@ class RunGun:
         self.encounter.effect('player_hit', point, (255, 100, 55))
         self.encounter.effect('evac_player_hit', point)
         self.hitstop = max(self.hitstop, 3)
-        self.safe_until = self.tick + 72
+        self.safe_until = max(self.safe_until, self.tick + max(60, self.diff_spec.hurt_iframes))
         if fallen:
             self._return_to_checkpoint()
         if self.hp <= 0:
             self.combat_stats.record_death(self.player)
-            self.reset_life_weapons()
+            if not self.diff_spec.keep_weapons_on_death:
+                self.reset_life_weapons()
             if cooperative:
                 self.state = 'down'
                 self.clear_attacks()
@@ -1117,7 +1194,7 @@ class RunGun:
 
     def stage_cleared(self):
         self.cargo_secured = self.cargo_secured or self.mission.cargo
-        self.score += 1000 + 500 * self.mission.cargo
+        self.score += round((1000 + 500 * self.mission.cargo) * self.diff_spec.score_mult)
         if self.practice or self.stage == len(self.STAGES) - 1:
             self.state = 'won'
             return
@@ -1134,8 +1211,20 @@ class RunGun:
         self.radiation.clear()
 
     def update_camera(self, *, snap=False):
-        """Smoothly follow outside a horizontal deadzone so dodging stays steady and scrolling eases in/out."""
+        """Smoothly follow outside a horizontal deadzone; lock camera to the boss arena once engaged."""
         max_cam = max(0.0, self.length - self.WIDTH)
+        if boss_arena_locked(self.encounter):
+            self.camera_target = boss_arena_camera(self.length, self.WIDTH)
+            if snap:
+                self.camera = self._prev_camera = self.camera_target
+                return
+            delta = self.camera_target - self.camera
+            if abs(delta) < 0.25:
+                self.camera = self.camera_target
+            else:
+                self.camera += delta * max(self.CAMERA_SMOOTHING, 0.22)
+            self.camera = max(0.0, min(max_cam, self.camera))
+            return
         if snap:
             self.camera = self.camera_target = max(0.0, min(max_cam, self.x - self.CAMERA_ANCHOR_X))
             self._prev_camera = self.camera
@@ -1160,7 +1249,10 @@ class RunGun:
         self.coyote = self.jump_buffer = 0
         self.buffered_shot = None
         self.support = self.ignore_platform = None
-        self.grounded = self.on_ramp = self.climbing = False
+        self.on_ramp = self.climbing = False
+        self.grounded = abs(self.y - self.floor_y(self.x)) <= 2 or any(
+            abs(self.y - d.top) <= 2 and d.left <= self.x < d.right for d in self.platforms
+        )
         self.update_camera(snap=True)
 
     def restore_checkpoint(self):
@@ -1174,10 +1266,18 @@ class RunGun:
     def advance_bullets(self, now):
         if not self.bullets:
             return
+        min_bx = min(b.x for b in self.bullets) - 160
+        max_bx = max(b.x for b in self.bullets) + 160
         box_fn = self.encounter.box
         self._tick_unit_boxes = tuple(
             (unit, box_fn(unit)) for unit in self.encounter.units
-            if unit['hp'] > 0 and unit.get('engaged', True)
+            if unit['hp'] > 0 and unit.get('engaged', True) and min_bx <= unit['x'] <= max_bx
+        )
+        self._tick_cover = tuple(
+            wall for wall in self.encounter.cover if wall.right >= min_bx and wall.left <= max_bx
+        )
+        self._tick_crabs = tuple(
+            crab for crab in self.crabs if crab[1] and min_bx <= crab[0] <= max_bx
         )
         kept = []
         try:
@@ -1199,6 +1299,8 @@ class RunGun:
                     kept.append(bullet)
         finally:
             self._tick_unit_boxes = None
+            self._tick_cover = None
+            self._tick_crabs = None
         self.bullets[:] = kept
 
     def guide_missile(self, bullet):
@@ -1233,7 +1335,10 @@ class RunGun:
         for crate in getattr(self.encounter, 'destructibles', ()):
             if crate[1] > 0 and abs(crate[0].centerx - x) < reach + crate[0].w:
                 yield 'destructible', crate, crate[0]
-        for wall in self.encounter.cover:
+        cover_list = getattr(self, '_tick_cover', None)
+        if cover_list is None:
+            cover_list = self.encounter.cover
+        for wall in cover_list:
             if wall.right >= x - reach and wall.left <= x + reach:
                 yield 'cover', None, wall
         for canister in self.encounter.canisters:
@@ -1259,7 +1364,10 @@ class RunGun:
             for unit in self.encounter.units:
                 if unit['hp'] > 0 and unit.get('engaged', True) and abs(unit['x'] - x) < reach:
                     yield 'unit', unit, box_fn(unit)
-        for crab in self.crabs:
+        crab_list = getattr(self, '_tick_crabs', None)
+        if crab_list is None:
+            crab_list = self.crabs
+        for crab in crab_list:
             if crab[1] and abs(crab[0] - x) < reach:
                 yield 'crab', crab, self.crab_rect(crab[0]).inflate(10, 12).move(0, -3)
 
@@ -1286,7 +1394,7 @@ class RunGun:
             if rifle_target_hp is not None and target['hp'] < rifle_target_hp:
                 tactical.suppress(self.encounter, target, point)
             if getattr(bullet, 'rifle_explosive', False):
-                self.rifle_blast(point, bullet.damage, credit)
+                self.rifle_blast(point, bullet.damage, credit, direct_target=target)
             if kind == 'cover' and getattr(bullet, 'mech_heavy', False):
                 self.encounter.destructible_terrain.damage_area(
                     self.encounter, point, 46.0, 3.2, carve_ground=False)
@@ -1304,13 +1412,14 @@ class RunGun:
                 self.encounter.effect('cover', ground, (204, 156, 116))
         return ground
 
-    def rifle_blast(self, point, damage, credit):
+    def rifle_blast(self, point, damage, credit, *, direct_target=None):
         radius = config.RIFLE_BLAST_RADIUS
         self.encounter.effect('evac_rifle_blast', point, RIFLE_FIREBALL_COLOR, heavy=True, element='fire')
         for kind, target, box in self.enemy_targets(point[0], radius + 88):
             contact = near_point(box, point)
             if math.dist(point, contact) <= radius:
-                self.apply_shot_hit(kind, target, box, contact, damage,
+                splash_dmg = damage * 0.5 if target is direct_target else damage
+                self.apply_shot_hit(kind, target, box, contact, splash_dmg,
                                     RIFLE_FIREBALL_COLOR, 'fire', credit=credit)
 
     def apply_shot_hit(self, kind, target, box, point, damage, color, element, *, credit=None):
@@ -1392,6 +1501,8 @@ class RunGun:
             self.jump_buffer = 8
         elif action == 'auto_fire':
             self.auto_fire = not self.auto_fire
+        elif action == 'summon_mech':
+            summon_mech(self.encounter, self.x, self.facing)
         elif action in SKILLS:
             if self.mech is not None:
                 if action == 'skill1':

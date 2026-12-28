@@ -3,10 +3,12 @@ import math
 
 from ... import config
 from ...combat_stats import CombatStats
+from .boss_patterns import boss_arena_bounds, boss_arena_camera, boss_arena_locked
 from .controls import AIM_LOCK, INTERACT, JUMP, LOCK, SHOOT, USE
 from .game import RunGun
 from .pose import aim_vector
 from .mission import REVIVE_REACH
+from .stage_mechanics import difficulty_spec
 
 
 STARTER_ROLES = (None, 'water', 'ice', 'fire', 'radiation')
@@ -20,12 +22,14 @@ class RunGunRoom:
         self.choice = False
         self.phase = 'playing'
         self.player_slots = player_slots
+        self.difficulty = options.get('difficulty', 'medium')
         self.actors = []
         self._actors_by_slot = {}
         self.score = 0
         self.combat_stats = CombatStats()
         self.cargo_secured = False
-        self.start_stage(0)
+        initial_stage = max(0, min(len(RunGun.STAGES) - 1, int(start_level) - 1))
+        self.start_stage(initial_stage)
 
     def start_stage(self, stage):
         self.stage = stage
@@ -34,7 +38,8 @@ class RunGunRoom:
         for slot in self.player_slots:
             player = previous[slot].player if slot in previous else None
             self.actors.append(RunGun(stage, player=player, auto_fire=False, slot=slot,
-                                      combat_stats=self.combat_stats, combat_id=getattr(player, 'combat_id', None)))
+                                      combat_stats=self.combat_stats, combat_id=getattr(player, 'combat_id', None),
+                                      difficulty=self.difficulty))
         self._actors_by_slot = dict(zip(self.player_slots, self.actors))
         lead = self.actors[0]
         for actor in self.actors[1:]:
@@ -56,7 +61,7 @@ class RunGunRoom:
             for index, actor in enumerate(self.party):
                 actor.x += index * 48
                 actor.checkpoint = (actor.x, actor.y)
-        self.retries = 2
+        self.retries = difficulty_spec(self.difficulty).retries
         self.rescue = dict.fromkeys(self.player_slots, 0)
         self.camera = 0
         self.epoch += 1
@@ -233,10 +238,16 @@ class RunGunRoom:
                 self.rescue[slot]=0
                 world.effect('evac_objective', (a.x, a.y - 25), (133, 236, 200))
                 alive.append(a)
-        rear = min(a.x for a in alive)
-        for actor in alive:
-            actor.x = min(actor.x, rear + 720)
-        self.camera=max(0,min(leader.length-960,(rear+max(a.x for a in alive))/2-480))
+        if boss_arena_locked(world):
+            arena_left, arena_right = boss_arena_bounds(self.stage, leader.length, leader.EXIT, 960)
+            for actor in alive:
+                actor.x = max(arena_left, min(arena_right, actor.x))
+            self.camera = boss_arena_camera(leader.length, 960)
+        else:
+            rear = min(a.x for a in alive)
+            for actor in alive:
+                actor.x = min(actor.x, rear + 720)
+            self.camera = max(0, min(leader.length - 960, (rear + max(a.x for a in alive)) / 2 - 480))
         mission.advance(world, alive)
         if mission.ready(world) and all(a.in_evacuation_zone() for a in alive):
             self.cargo_secured = self.cargo_secured or mission.cargo
@@ -256,7 +267,7 @@ class RunGunRoom:
                       support_ammo=a.support_ammo,
                       heavy_weapon=a.heavy_weapon, heavy_ammo=a.heavy_ammo,
                       air_buff=a.air_buff, air_buff_until=a.air_buff_until, air_shield=a.air_shield,
-                      dodge_ticks=a.dodge_ticks, melee_ticks=a.melee_ticks,
+                      dodge_ticks=a.dodge_ticks, dodge_cd=a.dodge_cd, melee_ticks=a.melee_ticks,
                       mech_id=a.mech.id if a.mech is not None else None,
                       shield=(a.player.fire_shield_until, a.player.fire_shield_hits),
                       laser_until=a.radiation.laser_until, radiation=a.radiation.snapshot(), dart_charge=a.radiation.charge)

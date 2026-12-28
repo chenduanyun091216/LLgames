@@ -100,4 +100,5 @@ def draw_rail_cart(surface, cart, camera, tick):
             age = (tick + i * 5) % 16
             px = x + (22 - age * 1.7 if cart.speed > 0 else w - 22 + age * 1.7)
             py = cart.TOP + 46 - age * (16 - age) * .09
-            effect_sprite(surface, 'muzzle', px, py, 8, 4, opacity=210-age*7, tint=(249,185-age*3,94))
+            tint = (249, 176, 94) if age < 8 else (249, 148, 94)
+            effect_sprite(surface, 'muzzle', px, py, 8, 4, opacity=210-age*7, tint=tint)

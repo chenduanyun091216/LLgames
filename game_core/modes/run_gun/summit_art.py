@@ -1,9 +1,10 @@
 """Local scene layers for the glacier passage and the lighthouse chart."""
 import math
 
-from ...asset_loader import image_asset
+from ...asset_loader import image_asset, scale_surface_cached
 from ...arcade import flipped
 from ... import bitmap_ui
+from .art import fit_size
 from .effect_art import effect_beam, effect_sprite
 from .hud import AMBER, DANGER, MINT, TEXT, bar, panel, text
 from .scenery import scenery_link, scenery_sprite, scenery_strip, status_lamp
@@ -33,10 +34,12 @@ def shard(surface, x, y, size, lit=False):
 
 
 def seated(surface, role, x, seat, width, height):
-    rider = image_asset(f'modes/run_gun/{role}_low.png', (surface.length(width),surface.length(height)))
-    if rider is not None:
-        upper = rider.subsurface((0,0,rider.get_width(),round(rider.get_height()*.86)))
-        surface.blit_pixels(upper,upper.get_rect(midbottom=surface.point((x,seat))))
+    raw = image_asset(f'modes/run_gun/{role}_low.png')
+    if raw is not None:
+        fw, fh = fit_size(raw, width, height)
+        rider = scale_surface_cached(raw, (surface.length(fw), surface.length(fh)))
+        upper = rider.subsurface((0, 0, rider.get_width(), round(rider.get_height() * .86)))
+        surface.blit_pixels(upper, upper.get_rect(midbottom=surface.point((x, seat))))
 
 
 def sled(surface, x, y, crew, driver=None):
@@ -66,7 +69,12 @@ def ice_rescue(surface, scene):
     scenery_sprite(surface, 'rescue_cave_floor', (-cam, 340, 1920, 200))
     for left, right, y in ((bounds.left, -cam, cave_floor(0)), (1920-cam, bounds.right, cave_floor(1920))):
         if right > left:
-            scenery_strip(surface, 'glacier_shelf', (left, y, right-left, 540-y), 220)
+            cap_h = min(72, 540 - y)
+            if 540 - y > cap_h + 4:
+                from .terrain_art import _draw_tiled_pillar
+                _draw_tiled_pillar(surface, 'terrain_ice', (left, y + 12, right - left, 540 - y - 12),
+                                   side_shade=False, top_ao=True, tile_world=148)
+            scenery_strip(surface, 'glacier_shelf', (left, y, right - left, cap_h), 220)
     for i in range(9):
         px = (i*197+23 - cam*.52) % 1100 - 75
         shard(surface, px, 503+(i%3)*8, 18+i%4*6)
@@ -77,7 +85,9 @@ def ice_rescue(surface, scene):
         if scene.saved[i]:
             bitmap_ui.badge(surface, 'check', (px,y-15), 31, MINT)
             continue
-        placed(surface, 'ice_low', px, y, 41, 55)
+        scout_art = image_asset('modes/run_gun/ice_low.png')
+        scout_w = 55 * scout_art.get_width() / scout_art.get_height() if scout_art is not None else 50
+        placed(surface, 'ice_low', px, y, scout_w, 55)
         if scene.shells[i]:
             shard(surface, px-21, y, 29, True)
             shard(surface, px+19, y, 30, True)
@@ -92,7 +102,11 @@ def ice_rescue(surface, scene):
     px, y = scene.x-cam, cave_floor(scene.x)-scene.z
     operator = getattr(scene,'operator','fisher')
     pose = 'run' if scene.clock//12%2 else 'idle'
-    placed(surface, f'{operator}_{pose}', px, y, 49, 61, scene.facing<0)
+    op_path = f'{operator}_{pose}'
+    op_asset = 'props/water_idle.png' if op_path == 'water_idle' else f'modes/run_gun/{op_path}.png'
+    op_art = image_asset(op_asset)
+    op_w = 61 * op_art.get_width() / op_art.get_height() if op_art is not None else 49
+    placed(surface, op_path, px, y, op_w, 61, scene.facing<0)
     if scene.recoil:
         effect_beam(surface, 'muzzle', (px + scene.facing * 13, y - 27),
                     (px + scene.facing * 44, y - 27), 21, opacity=140 + scene.recoil * 15)

@@ -138,6 +138,17 @@ def clear_style_caches():
     _SCALED_CACHE.clear()
     _scaled_cache_bytes = 0
     _load_home_art.cache_clear()
+    for mod_name in (
+        'game_core.bitmap_ui',
+        'game_core.modes.run_gun.effect_art',
+        'game_core.modes.run_gun.terrain_art',
+        'game_core.modes.run_gun.mech_art',
+        'game_core.modes.run_gun.art',
+    ):
+        mod = sys.modules.get(mod_name)
+        clear_fn = getattr(mod, 'clear_caches', None) if mod is not None else None
+        if callable(clear_fn):
+            clear_fn()
 
 
 def _grade_surface_for_style(surf):

@@ -120,7 +120,15 @@ def action_icon(actor, action, *, interaction=None):
     if action == 'dodge':
         return _dodge_glyph(_INK['dodge'])
     if action in SKILLS:
-        skill = skills_for(player.character)[SKILLS.index(action)]
+        mech = getattr(actor, 'mech', None)
+        if mech is not None and SKILLS.index(action) < 2:
+            kind = 'radiation_laser' if action == 'skill1' else 'burst'
+            return _glyph(kind, (96, 244, 255))
+        skills = skills_for(player.character)
+        idx = SKILLS.index(action)
+        if idx >= len(skills):
+            return _glyph('burst', (200, 220, 232))
+        skill = skills[idx]
         ink = config.CHARACTER_DEFS[player.character].color if player.character else (255, 207, 128)
         return _glyph('burst' if skill.skill_type == 'airstrike' else skill.skill_type, ink)
     kind = action
@@ -138,18 +146,29 @@ def draw_web_buttons(actor, target, buttons, interaction):
     cd_seconds = {}
     grenade_charges = None
     if episode is None:
-        for action, skill in zip(SKILLS, skills_for(actor.player.character)):
-            if skill.skill_type == 'fisher_grenade':
-                ready_count, next_ready = grenade_status(actor)
-                grenade_charges = ready_count
-                remaining = 0 if ready_count > 0 else max(0, next_ready - actor.tick)
-            else:
-                remaining = max(0, actor.cast_ready.get(skill.skill_type, 0) - actor.tick)
-            if remaining > 0:
-                cooling[action] = min(1, remaining / max(1, math.ceil(skill.cooldown_ms * .06)))
-                cd_seconds[action] = math.ceil(remaining / 60)
-        if getattr(actor, 'dodge_cd', 0) > 0:
-            cooling['dodge'] = min(1, actor.dodge_cd / max(1, getattr(actor, 'DODGE_COOLDOWN', 48)))
+        mech = getattr(actor, 'mech', None)
+        if mech is not None:
+            for action, ready_at, cd_ms in (('skill1', mech.rail_ready, 9000), ('skill2', mech.quake_ready, 14000)):
+                remaining = max(0, ready_at - actor.tick)
+                if remaining > 0:
+                    cooling[action] = min(1, remaining / max(1, math.ceil(cd_ms * .06)))
+                    cd_seconds[action] = math.ceil(remaining / 60)
+            if mech.ram_cd > 0:
+                cooling['dodge'] = min(1, mech.ram_cd / 90)
+                cd_seconds['dodge'] = math.ceil(mech.ram_cd / 60)
+        else:
+            for action, skill in zip(SKILLS, skills_for(actor.player.character)):
+                if skill.skill_type == 'fisher_grenade':
+                    ready_count, next_ready = grenade_status(actor)
+                    grenade_charges = ready_count
+                    remaining = 0 if ready_count > 0 else max(0, next_ready - actor.tick)
+                else:
+                    remaining = max(0, actor.cast_ready.get(skill.skill_type, 0) - actor.tick)
+                if remaining > 0:
+                    cooling[action] = min(1, remaining / max(1, math.ceil(skill.cooldown_ms * .06)))
+                    cd_seconds[action] = math.ceil(remaining / 60)
+            if getattr(actor, 'dodge_cd', 0) > 0:
+                cooling['dodge'] = min(1, actor.dodge_cd / max(1, getattr(actor, 'DODGE_COOLDOWN', 48)))
     elif episode.phase == 'canal' and episode.missile_cooldown:
         cooling['jump'] = (episode.missile_ready_at - episode.clock) / LAUNCH_MISSILE_RELOAD
         cd_seconds['jump'] = episode.missile_cooldown

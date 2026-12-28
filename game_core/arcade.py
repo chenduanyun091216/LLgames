@@ -8,9 +8,12 @@ from .menu_ui import ENTRANCE_SHORTCUTS
 from .modes.run_gun import TITLE, menu as run_gun_menu
 
 
-@lru_cache(maxsize=32)
 def font_at(size, bold, face=None):
+    # Delegate directly to config.make_font so no stale TTF_Font pointers outlive pygame.font.quit().
     return config.make_font(size, bold, face=face)
+
+
+font_at.cache_clear = config._clear_font_cache
 
 
 @lru_cache(maxsize=128)

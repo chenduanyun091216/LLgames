@@ -557,9 +557,12 @@ def make_font(size, bold=False, *, face=None):
     global _FONT_QUIT_REGISTERED
     if face is None:
         face = 'medium' if bold else 'regular'
+    if face not in _FONT_FILES:
+        face = 'regular'
     size = max(1, int(size))
     if not pygame.font.get_init():
         _clear_font_cache()
+        pygame.font.init()
     if not _FONT_QUIT_REGISTERED and hasattr(pygame, 'register_quit'):
         pygame.register_quit(_clear_font_cache)
         _FONT_QUIT_REGISTERED = True

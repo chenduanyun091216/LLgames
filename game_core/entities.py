@@ -3022,8 +3022,8 @@ class SpinningDarts:
             rw, rh = ring_surf.get_size()
             c_px = surf.point((cx, cy))
             dest_x, dest_y = c_px[0] - rcx, c_px[1] - rcy
-            if direct and surf._dirty_rows is not None and rh > top_h * 2 and rw > side_w * 2:
-                # Blit the cached ring in 4 edge bands so the empty center stays clean in dirty-tile tracking.
+            if rh > top_h * 2 and rw > side_w * 2:
+                # Blit the cached ring in 4 edge bands so the empty ~50% transparent center is skipped on all modes.
                 mid_h = rh - top_h * 2
                 surf.blit_pixels(ring_surf, (dest_x, dest_y), (0, 0, rw, top_h))
                 surf.blit_pixels(ring_surf, (dest_x, dest_y + rh - top_h), (0, rh - top_h, rw, top_h))

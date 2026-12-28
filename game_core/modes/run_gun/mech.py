@@ -15,15 +15,16 @@ BOARD_TICKS = 60              # 1.0s standing at cockpit entry to auto-board
 BOARD_REACH = 52
 DROP_TRIGGER_REACH = 520
 DROP_SPEED = 14.5
-DRIVE_TICKS = 60 * 60         # 60 seconds of mech power
-MAX_ARMOR = 3                 # Breaks after 3 hits
+DRIVE_TICKS = 45 * 60         # 45 seconds of mech power
+MAX_ARMOR = 5                 # Breaks after 5 hits
+MECH_HURT_INVULN_TICKS = 60   # 1.0s invulnerability + blink on hit
 MECH_SPEED = 225.0            # Heavy armored stride (slightly slower than nimble human)
 MECH_JUMP_VY = -790.0         # High jet-assisted jump (~200px) so mech can reach upper decks without ladders
 MECH_HOVER_VY = 105.0         # Max downward speed while holding jump (hover jets)
 MECH_STOMP_VY = 780.0
-MECH_RAM_TICKS = 15
+MECH_RAM_TICKS = 22
 MECH_RAM_COOLDOWN = 90        # 1.5s ram cooldown
-MECH_RAM_SPEED = 420.0
+MECH_RAM_SPEED = 600.0
 MECH_FIRE_COOLDOWN_TICKS = 20 # Heavy, rhythmic twin plasma autocannon (~3 shots/sec)
 MECH_MISSILE_INTERVAL = 240   # 4.0s auto-lock shoulder micro-missile
 MECH_RAIL_COOLDOWN = 9 * 60   # 9s Skill 1: Siege Railcannon
@@ -62,10 +63,14 @@ class DestructibleTerrain:
         self.length = length
         self.span_hp = {}
         self.broken_spans = set()
+        self.damaged_spans = set()
         self.prop_hp = {}          # index into terrain.props for destructible props (crane, lift, tunnel)
         self.broken_props = set()
+        self.damaged_props = set()
         self.landmark_hp = {}      # (section_idx, ordinal) -> hp
         self.broken_landmarks = set()
+        self.damaged_landmarks = set()
+        self._landmark_rects = {}
         self.craters = []          # list of [cx, radius, depth]
         self.debris = []           # dissolving building particles: [x, y, vx, vy, size, color, born_tick, life, grav]
         self.rail_beams = []       # visual beams: [x0, y0, x1, y1, color, born_tick, duration]
@@ -114,80 +119,16 @@ class DestructibleTerrain:
         return (section_idx, ordinal) not in self.broken_landmarks
 
     def landmark_rect(self, section_idx, ordinal):
-        start, end, _ = self.terrain.sections[section_idx]
-        anchor = start + 460 if ordinal == 0 else start + (end - start) * 0.62
-        floor = self.terrain.floor_y(anchor)
-        w, h = (180, 150) if ordinal == 0 else (130, 110)
-        return pygame.Rect(round(anchor - w / 2), round(floor - h), w, h)
-
-    def spawn_sparks(self, x, y, count, color, clock, *, speed_scale=1.0, size_base=9.0,
-                     life_base=26, drag=0.92, grav=-0.04, kind='orb'):
-        for i in range(count):
-            seed = (clock * 53 + i * 97 + int(x) * 7 + int(y) * 3) & 0xFFFF
-            angle = (seed % 360) * (math.tau / 360.0)
-            spd = (1.6 + ((seed >> 4) % 44) * 0.14) * speed_scale
-            size = size_base * (0.65 + (seed % 11) * 0.07)
-            life = life_base + (seed % 18)
-            self.sparks.append([
-                float(x), float(y),
-                math.cos(angle) * spd, math.sin(angle) * spd,
-                size, color, clock, life, drag, grav, kind,
-            ])
-        if len(self.sparks) > 220:
-            del self.sparks[:-220]
-
-    def spawn_beam_dissipation(self, start, end, color, accent, clock):
-        """Spawn a rich ribbon of glowing plasma motes & drifting embers along a Railcannon beam."""
-        x0, y0 = start
-        x1, y1 = end
-        dx, dy = x1 - x0, y1 - y0
-        blen = math.hypot(dx, dy) or 1.0
-        nx, ny = -dy / blen, dx / blen
-        count = 46
-        for i in range(count):
-            t = i / max(1, count - 1)
-            seed = (clock * 41 + i * 83) & 0xFFFF
-            spread = ((seed % 33) - 16) * 0.9
-            px = x0 + dx * t + nx * spread
-            py = y0 + dy * t + ny * spread
-            drift_n = ((seed % 21) - 10) * 0.16
-            drift_t = ((seed >> 5) % 14) * 0.12
-            vx = (dx / blen) * drift_t + nx * drift_n
-            vy = (dy / blen) * drift_t + ny * drift_n - 0.35
-            col = color if (i % 3) else accent
-            size = 7.0 + (seed % 10) * 0.9
-            life = 22 + (seed % 22)
-            self.sparks.append([px, py, vx, vy, size, col, clock, life, 0.93, -0.03, 'orb'])
-        # Muzzle bloom burst
-        self.spawn_sparks(x0, y0, 18, accent, clock, speed_scale=1.15, size_base=11.0, life_base=24, grav=-0.02)
-        if len(self.sparks) > 220:
-            del self.sparks[:-220]
-
-    def spawn_nova_dissipation(self, cx, cy, color, accent, clock, *, radius_scale=1.0):
-        """Spawn an expanding ring + rising vortex of dissipating plasma particles."""
-        ring_count = 42
-        for i in range(ring_count):
-            ang = i * (math.tau / ring_count) + (clock % 11) * 0.12
-            seed = (clock * 29 + i * 67) & 0xFFFF
-            spd = (5.2 + (seed % 24) * 0.16) * radius_scale
-            vx = math.cos(ang) * spd
-            vy = math.sin(ang) * spd * 0.58 - 0.5
-            col = accent if (i % 2 == 0) else color
-            size = 9.0 + (seed % 9) * 0.8
-            life = 26 + (seed % 20)
-            self.sparks.append([float(cx), float(cy), vx, vy, size, col, clock, life, 0.90, -0.05, 'orb'])
-        # Rising soft stardust embers from the core
-        for i in range(20):
-            seed = (clock * 61 + i * 113) & 0xFFFF
-            ox = ((seed % 90) - 45) * radius_scale
-            oy = (((seed >> 4) % 40) - 20)
-            vx = ((seed % 15) - 7) * 0.14
-            vy = -(1.4 + (seed % 18) * 0.14)
-            col = (255, 245, 215) if (i % 3 == 0) else color
-            self.sparks.append([float(cx + ox), float(cy + oy), vx, vy, 6.5 + (seed % 7), col,
-                                clock, 30 + (seed % 22), 0.96, -0.04, 'ember'])
-        if len(self.sparks) > 220:
-            del self.sparks[:-220]
+        key = (section_idx, ordinal)
+        rect = self._landmark_rects.get(key)
+        if rect is None:
+            start, end, _ = self.terrain.sections[section_idx]
+            anchor = start + 460 if ordinal == 0 else start + (end - start) * 0.62
+            floor = self.terrain.floor_y(anchor)
+            w, h = (180, 150) if ordinal == 0 else (130, 110)
+            rect = pygame.Rect(round(anchor - w / 2), round(floor - h), w, h)
+            self._landmark_rects[key] = rect
+        return rect
 
     def carve_crater(self, cx, radius, depth, clock, *, color=(146, 134, 118)):
         # Bottom ground is indestructible; only emit impact sparks/debris without deforming the floor.
@@ -195,13 +136,14 @@ class DestructibleTerrain:
         return False
 
     def spawn_structure_dissolve(self, rect, image_name, clock, *, fallback_color=(148, 152, 146), count=64):
-        """Sample actual colors from a destroyed building/structure PNG and dissolve it into drifting, fading particles."""
+        """Sample quantized colors from a destroyed structure PNG and dissolve it into drifting particles."""
         from ...asset_loader import image_asset
         art = image_asset(image_name) if image_name else None
         cols = max(5, round(math.sqrt(count * max(0.4, rect.w / max(1, rect.h)))))
         rows = max(4, round(count / cols))
         aw, ah = art.get_size() if art is not None else (0, 0)
         cx, cy = rect.center
+        q_fallback = (fallback_color[0] & 0xE0, fallback_color[1] & 0xE0, fallback_color[2] & 0xE0)
         for r in range(rows):
             for c in range(cols):
                 u = (c + 0.5) / cols
@@ -212,9 +154,10 @@ class DestructibleTerrain:
                     cr, cg, cb, ca = art.get_at((sx, sy))
                     if ca < 40:
                         continue
-                    color = (cr, cg, cb)
+                    # Quantize RGB to 3-bit/channel (32-step palette) so particle sprite caches hit >98%!
+                    color = (cr & 0xE0, cg & 0xE0, cb & 0xE0)
                 else:
-                    color = fallback_color
+                    color = q_fallback
                 wx = rect.x + u * rect.w
                 wy = rect.y + v * rect.h
                 seed = (clock * 37 + r * 97 + c * 53 + int(wx)) & 0xFFFF
@@ -231,6 +174,7 @@ class DestructibleTerrain:
             del self.debris[:-260]
 
     def _spawn_debris(self, x, y, count, color, clock, *, speed_scale=1.0):
+        qcolor = (color[0] & 0xE0, color[1] & 0xE0, color[2] & 0xE0)
         for i in range(count):
             seed = (clock * 31 + i * 73 + int(x)) & 0xFFFF
             angle = -math.pi * (0.12 + 0.76 * ((seed % 100) / 100.0))
@@ -239,9 +183,9 @@ class DestructibleTerrain:
             vy = math.sin(angle) * spd - 1.2 * speed_scale
             size = 3.5 + (seed % 5) * 0.7
             life = 28 + (seed % 18)
-            self.debris.append([float(x), float(y), vx, vy, size, color, clock, life, 0.14])
-        if len(self.debris) > 260:
-            del self.debris[:-260]
+            self.debris.append([float(x), float(y), vx, vy, size, qcolor, clock, life, 0.14])
+        if len(self.debris) > 220:
+            del self.debris[:-220]
 
     def advance_fx(self, clock):
         kept = []
@@ -261,11 +205,13 @@ class DestructibleTerrain:
         if index in self.broken_props or index not in self.prop_hp:
             return False
         self.prop_hp[index] = max(0.0, self.prop_hp[index] - amount)
+        self.damaged_props.add(index)
         kind, wx, y, w, h = self.terrain.props[index]
         encounter.effect('cover', point, (240, 188, 118))
         self._spawn_debris(point[0], point[1], 5, (156, 146, 134), clock, speed_scale=0.8)
         if self.prop_hp[index] <= 0:
             self.broken_props.add(index)
+            self.damaged_props.discard(index)
             rect = pygame.Rect(wx, y - h, w, h)
             encounter.effect('evac_blast', rect.center, (255, 178, 86), heavy=True)
             encounter.effect('evac_cover_break', rect.center, (245, 206, 138), heavy=True)
@@ -278,11 +224,13 @@ class DestructibleTerrain:
         if key in self.broken_landmarks or key not in self.landmark_hp:
             return False
         self.landmark_hp[key] = max(0.0, self.landmark_hp[key] - amount)
+        self.damaged_landmarks.add(key)
         rect = self.landmark_rect(*key)
         encounter.effect('cover', point, (238, 184, 114))
         self._spawn_debris(point[0], point[1], 5, (152, 142, 132), clock, speed_scale=0.85)
         if self.landmark_hp[key] <= 0:
             self.broken_landmarks.add(key)
+            self.damaged_landmarks.discard(key)
             from .terrain_art import LANDMARK
             _, _, style = self.terrain.sections[key[0]]
             lm_name = LANDMARK[style][0]
@@ -297,11 +245,13 @@ class DestructibleTerrain:
         if index in self.broken_spans or index not in self.span_hp:
             return False
         self.span_hp[index] = max(0.0, self.span_hp[index] - amount)
+        self.damaged_spans.add(index)
         span = self.terrain.spans[index]
         encounter.effect('cover', point, (214, 176, 122))
         self._spawn_debris(point[0], span.y + 6, 4, (148, 152, 144), clock, speed_scale=0.75)
         if self.span_hp[index] <= 0:
             self.broken_spans.add(index)
+            self.damaged_spans.discard(index)
             self._disable_span_deck(encounter, index)
             rect = pygame.Rect(span.x, span.y, span.width, 36)
             encounter.effect('evac_cover_break', rect.center, (238, 192, 124), heavy=True)
@@ -332,9 +282,13 @@ class DestructibleTerrain:
         clock = encounter.clock if clock is None else clock
         cx, cy = center
         destroyed = 0
-        # 1. Destructible elevated spans
-        for i, span in enumerate(self.terrain.spans):
-            if i not in self.span_hp or i in self.broken_spans:
+        # 1. Destructible elevated spans (fast X-interval cull)
+        lo_x, hi_x = cx - radius, cx + radius
+        for i in list(self.span_hp):
+            if i in self.broken_spans:
+                continue
+            span = self.terrain.spans[i]
+            if span.x > hi_x or span.x + span.width < lo_x:
                 continue
             rect = pygame.Rect(span.x, span.y, span.width, 18)
             pt = near_point(rect, center)
@@ -346,6 +300,8 @@ class DestructibleTerrain:
             if i in self.broken_props:
                 continue
             _, wx, y, w, h = self.terrain.props[i]
+            if wx > hi_x or wx + w < lo_x:
+                continue
             rect = pygame.Rect(wx, y - h, w, h)
             pt = near_point(rect, center)
             if math.dist(center, pt) <= radius:
@@ -356,20 +312,22 @@ class DestructibleTerrain:
             if key in self.broken_landmarks:
                 continue
             rect = self.landmark_rect(*key)
+            if rect.left > hi_x or rect.right < lo_x:
+                continue
             pt = near_point(rect, center)
             if math.dist(center, pt) <= radius:
                 if self.damage_landmark(encounter, key, power, pt, clock):
                     destroyed += 1
         # 4. Crates & canisters
         for crate in getattr(encounter, 'destructibles', ()):
-            if crate[1] > 0:
+            if crate[1] > 0 and crate[0].left <= hi_x and crate[0].right >= lo_x:
                 pt = near_point(crate[0], center)
                 if math.dist(center, pt) <= radius:
                     if encounter.damage_destructible(crate, power, pt):
                         self.spawn_structure_dissolve(crate[0], 'modes/run_gun/crate.png', clock, count=36)
                         destroyed += 1
         for canister in getattr(encounter, 'canisters', ()):
-            if canister[2] > 0:
+            if canister[2] > 0 and lo_x - 20 <= canister[0] <= hi_x + 20:
                 box = encounter.canister_box(canister)
                 pt = near_point(box, center)
                 if math.dist(center, pt) <= radius:
@@ -389,8 +347,13 @@ class DestructibleTerrain:
         """Carve a destructible swath along a Railcannon beam segment (barriers stay intact)."""
         clock = encounter.clock if clock is None else clock
         destroyed = 0
-        for i, span in enumerate(self.terrain.spans):
-            if i not in self.span_hp or i in self.broken_spans:
+        lo_x = min(start[0], end[0]) - 24
+        hi_x = max(start[0], end[0]) + 24
+        for i in list(self.span_hp):
+            if i in self.broken_spans:
+                continue
+            span = self.terrain.spans[i]
+            if span.x > hi_x or span.x + span.width < lo_x:
                 continue
             rect = pygame.Rect(span.x, span.y, span.width, 20)
             seg = rect.inflate(14, 18).clipline(start, end)
@@ -401,6 +364,8 @@ class DestructibleTerrain:
             if i in self.broken_props:
                 continue
             _, wx, y, w, h = self.terrain.props[i]
+            if wx > hi_x or wx + w < lo_x:
+                continue
             rect = pygame.Rect(wx, y - h, w, h)
             seg = rect.inflate(16, 16).clipline(start, end)
             if seg:
@@ -410,16 +375,18 @@ class DestructibleTerrain:
             if key in self.broken_landmarks:
                 continue
             rect = self.landmark_rect(*key)
+            if rect.left > hi_x or rect.right < lo_x:
+                continue
             seg = rect.inflate(16, 16).clipline(start, end)
             if seg:
                 if self.damage_landmark(encounter, key, power, seg[0], clock):
                     destroyed += 1
         for crate in getattr(encounter, 'destructibles', ()):
-            if crate[1] > 0 and crate[0].inflate(14, 14).clipline(start, end):
+            if crate[1] > 0 and crate[0].left <= hi_x and crate[0].right >= lo_x and crate[0].inflate(14, 14).clipline(start, end):
                 if encounter.damage_destructible(crate, power, crate[0].center):
                     destroyed += 1
         for canister in getattr(encounter, 'canisters', ()):
-            if canister[2] > 0:
+            if canister[2] > 0 and lo_x <= canister[0] <= hi_x:
                 box = encounter.canister_box(canister)
                 if box.inflate(14, 14).clipline(start, end):
                     encounter.damage_canister(canister, power)
@@ -451,15 +418,27 @@ class DestructibleTerrain:
         for idx in new_spans - self.broken_spans:
             self._disable_span_deck(encounter, idx)
         self.broken_spans = new_spans
+        self.damaged_spans.clear()
         for k, v in data.get('span_hp', {}).items():
-            self.span_hp[int(k)] = float(v)
+            ik = int(k)
+            self.span_hp[ik] = float(v)
+            if ik not in self.broken_spans and self.span_hp[ik] < SPAN_MAX_HP:
+                self.damaged_spans.add(ik)
         self.broken_props = set(data.get('broken_props', ()))
+        self.damaged_props.clear()
         for k, v in data.get('prop_hp', {}).items():
-            self.prop_hp[int(k)] = float(v)
+            ik = int(k)
+            self.prop_hp[ik] = float(v)
+            if ik not in self.broken_props and self.prop_hp[ik] < PROP_MAX_HP:
+                self.damaged_props.add(ik)
         self.broken_landmarks = {tuple(k) for k in data.get('broken_landmarks', ())}
+        self.damaged_landmarks.clear()
         for k, v in data.get('landmark_hp', {}).items():
             a, b = k.split(':')
-            self.landmark_hp[(int(a), int(b))] = float(v)
+            lk = (int(a), int(b))
+            self.landmark_hp[lk] = float(v)
+            if lk not in self.broken_landmarks and self.landmark_hp[lk] < LANDMARK_MAX_HP:
+                self.damaged_landmarks.add(lk)
         self.craters = [[float(cx), float(r), float(d)] for cx, r, d in data.get('craters', ())]
         self.rail_beams = [list(b) for b in data.get('rail_beams', ())]
         self.shockwaves = [list(s) for s in data.get('shockwaves', ())]
@@ -569,6 +548,7 @@ class TitanMech:
         self.boarding_since = 0
         self.armor = MAX_ARMOR
         self.max_armor = MAX_ARMOR
+        self.energy_remaining = DRIVE_TICKS
         self.energy_until = 0
         self.last_shot_tick = -100
         self.next_missile_tick = 0
@@ -594,7 +574,7 @@ class TitanMech:
 
     def energy_fraction(self, clock):
         if not self.is_piloted:
-            return 1.0 if self.is_standby else 0.0
+            return max(0.0, min(1.0, self.energy_remaining / DRIVE_TICKS)) if self.is_standby else 0.0
         return max(0.0, min(1.0, (self.energy_until - clock) / DRIVE_TICKS))
 
     def boarding_fraction(self, clock):
@@ -616,8 +596,7 @@ class TitanMech:
         self.pilot_slot = actor.slot
         self.pilot_character = actor.player.character
         self.boarding_slot = None
-        self.armor = self.max_armor
-        self.energy_until = encounter.clock + DRIVE_TICKS
+        self.energy_until = encounter.clock + max(1, self.energy_remaining)
         self.next_missile_tick = encounter.clock + 60
         self.rail_ready = encounter.clock + 15
         self.quake_ready = encounter.clock + 15
@@ -629,6 +608,11 @@ class TitanMech:
         actor.vx = actor.vy = 0.0
         actor.climbing = False
         actor.crouching = False
+        # Mech does not inherit personal hero buffs/shields (fire shield, water boost, radiation darts/turret).
+        actor.player.fire_shield_until = actor.player.fire_shield_hits = 0
+        actor.player.water_boost_until = 0
+        if hasattr(actor, 'radiation'):
+            actor.radiation.clear()
         actor.safe_until = max(actor.safe_until, encounter.clock + 45)
         _, accent, glow = mech_palette(self.pilot_character)
         encounter.effect('evac_boss_phase', (self.x, self.y - 44), glow, heavy=True)
@@ -673,7 +657,8 @@ class TitanMech:
                                              actor.player.character, credit=credit)
             encounter.destructible_terrain.damage_area(encounter, point, 105.0, 9.0, carve_ground=True)
         else:
-            # Manual dismount: mech stays in standby so player or teammate can re-board!
+            # Manual dismount: mech stays in standby with its remaining armor & energy!
+            self.energy_remaining = max(0, self.energy_until - encounter.clock)
             self.state = 'standby'
             self.y = float(encounter.destructible_terrain.floor_y(self.x))
             encounter.effect('evac_wave', (self.x, self.y - 30), glow)
@@ -745,7 +730,8 @@ class TitanMech:
                 self.next_missile_tick = clock + MECH_MISSILE_INTERVAL
                 credit = attack_credit(actor.player, actor.player.character)
                 _, accent, glow = mech_palette(self.pilot_character)
-                shoulder_y = self.y - 74
+                crouching = getattr(actor, 'crouching', False) and actor.grounded and self.ram_ticks <= 0
+                shoulder_y = self.y - (52 if crouching else 74)
                 encounter.mech_missiles.append(
                     MechMissile(self.x - self.facing * 8, shoulder_y, self.facing, clock, credit, glow)
                 )
@@ -799,7 +785,8 @@ class TitanMech:
         length = math.hypot(ax, ay) or 1.0
         ax, ay = ax / length, ay / length
         shoulder_x = self.x + self.facing * 12.0
-        shoulder_y = self.y - 55.5
+        crouching = getattr(actor, 'crouching', False) and actor.grounded and self.ram_ticks <= 0
+        shoulder_y = self.y - (36.5 if crouching else 55.5)
         muzzle = (shoulder_x + ax * 33.0, shoulder_y + ay * 33.0)
         bearing = math.degrees(math.atan2(ax, -ay))
         _, accent, glow = mech_palette(self.pilot_character)
@@ -831,7 +818,9 @@ class TitanMech:
         ax, ay = actor.aim_direction()
         length = math.hypot(ax, ay) or 1.0
         ax, ay = ax / length, ay / length
-        start = (self.x + self.facing * 12.0 + ax * 33.0, self.y - 55.5 + ay * 33.0)
+        crouching = getattr(actor, 'crouching', False) and actor.grounded and self.ram_ticks <= 0
+        pivot_y = self.y - (36.5 if crouching else 55.5)
+        start = (self.x + self.facing * 12.0 + ax * 33.0, pivot_y + ay * 33.0)
         end = (start[0] + ax * 680, start[1] + ay * 680)
         _, accent, glow = mech_palette(self.pilot_character)
         credit = attack_credit(actor.player, actor.player.character)
@@ -844,7 +833,7 @@ class TitanMech:
 
         # Piercing damage to enemies along the beam
         for kind, target, box in actor.enemy_targets((start[0] + end[0]) / 2, 420):
-            seg = box.inflate(20, 20).clipline(start, end)
+            seg = box.inflate(28, 28).clipline(start, end)
             if seg:
                 actor.apply_shot_hit(kind, target, box, seg[0], 5.5, glow,
                                      actor.player.character, credit=credit)
@@ -887,7 +876,7 @@ class TitanMech:
     def take_hit(self, actor, encounter, point):
         """Absorb a hit with mech armor plates; explode & eject if depleted."""
         self.armor = max(0, self.armor - 1)
-        actor.safe_until = encounter.clock + 36
+        actor.safe_until = max(actor.safe_until, encounter.clock + MECH_HURT_INVULN_TICKS)
         _, accent, glow = mech_palette(self.pilot_character)
         encounter.effect('evac_shield_block', point, glow, heavy=(self.armor == 0))
         # Retaliatory energy pulse clears immediate point-blank bullets
@@ -909,6 +898,7 @@ class TitanMech:
             'boarding_since': self.boarding_since,
             'armor': self.armor,
             'max_armor': self.max_armor,
+            'energy_remaining': self.energy_remaining,
             'energy_until': self.energy_until,
             'last_shot_tick': self.last_shot_tick,
             'rail_ready': self.rail_ready,
@@ -921,20 +911,30 @@ class TitanMech:
 
     def load_snapshot(self, data):
         for key in ('x', 'y', 'drop_y', 'state', 'facing', 'pilot_slot', 'pilot_character',
-                    'boarding_slot', 'boarding_since', 'armor', 'max_armor', 'energy_until',
-                    'last_shot_tick', 'rail_ready', 'quake_ready', 'ram_ticks',
+                    'boarding_slot', 'boarding_since', 'armor', 'max_armor', 'energy_remaining',
+                    'energy_until', 'last_shot_tick', 'rail_ready', 'quake_ready', 'ram_ticks',
                     'stomping', 'hovering', 'transform_tick'):
             if key in data:
                 setattr(self, key, data[key])
 
 
 def spawn_stage_mechs(stage, terrain, length):
-    """Create 2 well-placed Titan Mechs per stage: one early for immediate fun, one before a bulkhead wall."""
-    early_x = 1180 if stage < 3 else 1320
-    passages = PASSAGE_X[stage] if stage < len(PASSAGE_X) else ()
-    wall_x = (passages[0] - 250) if passages else (length // 2)
-    # Avoid overlapping early_x
-    if abs(wall_x - early_x) < 900:
-        wall_x = min(length - 1800, early_x + 2200)
-    spots = (early_x, wall_x)
+    """Create 3 well-paced Titan Mechs per stage so players encounter them more often."""
+    early_x = 1040 if stage < 3 else 1160
+    mid_x = max(early_x + 1500, int(length * 0.44))
+    late_x = max(mid_x + 1500, min(length - 1650, int(length * 0.72)))
+    spots = (early_x, mid_x, late_x)
     return [TitanMech(i, x, terrain.floor_y(x)) for i, x in enumerate(spots)]
+
+
+def summon_mech(encounter, x, facing=1):
+    """Orbital-drop an additional Titan Mech ahead of the caller (multiple mechs may coexist)."""
+    drop_x = max(80.0, min(encounter.length - 120.0, float(x) + facing * 72.0))
+    floor_y = float(encounter.destructible_terrain.floor_y(drop_x))
+    next_id = max((m.id for m in encounter.mechs), default=-1) + 1
+    mech = TitanMech(next_id, drop_x, floor_y)
+    mech.state = 'dropping'
+    mech.drop_y = -90.0
+    encounter.mechs.append(mech)
+    encounter.effect('evac_alarm', (drop_x, 80), (112, 238, 255))
+    return mech

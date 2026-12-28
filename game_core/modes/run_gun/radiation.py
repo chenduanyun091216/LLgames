@@ -52,6 +52,9 @@ class RadiationSkills:
 
     def step(self, now, laser_muzzle=None):
         actor = self.actor
+        if getattr(actor, 'mech', None) is not None:
+            self.clear()
+            return
         encounter = actor.encounter
         self.beam = None
         if self.turret_beams:

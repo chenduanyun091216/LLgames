@@ -106,7 +106,7 @@ def cast_skill(actor, action):
         return
     if kind == 'fire_shield':
         for ally in actor.party:
-            if ally.state == 'playing':
+            if ally.state == 'playing' and getattr(ally, 'mech', None) is None:
                 ally.player.fire_shield_until = now + FIRE_SHIELD_DURATION
                 ally.player.fire_shield_hits = FIRE_SHIELD_HITS
         _push_nameplate(actor, 'fire', now, '火人 · 全队火盾')
@@ -118,7 +118,7 @@ def cast_skill(actor, action):
         return
     if kind in ('water_heal', 'water_boost'):
         for ally in actor.party:
-            if ally.state != 'playing':
+            if ally.state != 'playing' or getattr(ally, 'mech', None) is not None:
                 continue
             if kind == 'water_heal':
                 ally.hp = min(getattr(ally, 'MAX_HP', 5), ally.hp + 1)

@@ -1,5 +1,7 @@
 """Draw in game coordinates on a higher resolution browser surface."""
+from collections import OrderedDict
 from functools import lru_cache
+import sys
 
 import pygame
 
@@ -235,13 +237,37 @@ class Draw:
         return pygame.draw.aaline(surface, color, start, end)
 
 
-@lru_cache(maxsize=64)
-def _effect_buffer(size):
-    return pygame.Surface(size, pygame.SRCALPHA)
-
-
+_EFFECT_BUFFER_LIMIT = 16 * 1024 ** 2 if sys.platform in ('emscripten', 'wasi') else 64 * 1024 ** 2
+_EFFECT_BUFFERS = OrderedDict()
+_effect_buffer_bytes = 0
 _clean_effect_buffers = set()
 _active_effect_buffers = set()
+
+
+def _effect_buffer(size):
+    global _effect_buffer_bytes
+    cached = _EFFECT_BUFFERS.get(size)
+    if cached is not None:
+        _EFFECT_BUFFERS.move_to_end(size)
+        return cached
+    surf = pygame.Surface(size, pygame.SRCALPHA)
+    if pygame.display.get_surface() is not None:
+        try:
+            surf = surf.convert_alpha()
+        except pygame.error:
+            pass
+    cost = surf.get_pitch() * surf.get_height()
+    if cost <= _EFFECT_BUFFER_LIMIT:
+        while _effect_buffer_bytes + cost > _EFFECT_BUFFER_LIMIT and _EFFECT_BUFFERS:
+            old_key, old = _EFFECT_BUFFERS.popitem(last=False)
+            if id(old) in _active_effect_buffers:
+                _EFFECT_BUFFERS[old_key] = old
+                break
+            _effect_buffer_bytes -= old.get_pitch() * old.get_height()
+            _clean_effect_buffers.discard(id(old))
+        _EFFECT_BUFFERS[size] = surf
+        _effect_buffer_bytes += cost
+    return surf
 
 
 def _bucket_size(pixels):

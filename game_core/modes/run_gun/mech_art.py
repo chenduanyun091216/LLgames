@@ -3,9 +3,10 @@ from functools import lru_cache
 import math
 import pygame
 
+from ... import bitmap_ui
 from ...arcade import flipped
 from ...asset_loader import image_asset, scale_surface_cached
-from .effect_art import effect_beam, effect_sprite
+from .effect_art import _alpha_sprite, effect_beam, effect_sprite, tinted_sprite
 from .hud import AMBER, MINT, bar
 from .mech import LANDMARK_MAX_HP, PROP_MAX_HP, SPAN_MAX_HP, mech_palette
 
@@ -28,6 +29,25 @@ def _mech_sprite_cached(image, w_px, h_px, reverse, tilt_deg, standby):
     return spr
 
 
+@lru_cache(maxsize=32)
+def _mech_crouch_cached(image, w_px, h_px, reverse):
+    """Tactical hydraulic crouch: keeps upper torso/cockpit 1:1 crisp while tucking lower legs."""
+    full = scale_surface_cached(image, (max(1, w_px), max(1, h_px)))
+    split = max(1, round(h_px * 0.62))
+    leg_h = max(1, h_px - split)
+    tucked_leg_h = max(1, round(leg_h * 0.48))
+    overlap = max(1, round(h_px * 0.04))
+    out_h = split + tucked_leg_h - overlap
+    canvas = pygame.Surface((w_px, out_h), pygame.SRCALPHA)
+    legs = pygame.transform.smoothscale(full.subsurface((0, split, w_px, leg_h)), (w_px, tucked_leg_h))
+    torso = full.subsurface((0, 0, w_px, split))
+    canvas.blit(legs, (0, out_h - tucked_leg_h))
+    canvas.blit(torso, (0, 0))
+    if reverse:
+        canvas = flipped(canvas)
+    return canvas
+
+
 @lru_cache(maxsize=128)
 def _mech_gun_cached(image, w_px, h_px, reverse, deg_bucket):
     # Pad gun image so its left-center breech sits at the exact center of the rotation canvas!
@@ -44,25 +64,39 @@ def _mech_gun_cached(image, w_px, h_px, reverse, deg_bucket):
     return canvas
 
 
-@lru_cache(maxsize=32)
-def _ghost_sprite_cached(image, w_px, h_px, reverse, tint):
+@lru_cache(maxsize=64)
+def _ghost_sprite_cached(image, w_px, h_px, reverse, tint, alpha):
+    # Bake opacity into per-pixel alpha (no per-frame set_alpha scalar fallback).
     spr = scale_surface_cached(image, (max(1, w_px), max(1, h_px))).copy()
     if reverse:
         spr = flipped(spr)
-    spr.fill((*tint, 130), special_flags=pygame.BLEND_RGBA_MULT)
+    spr.fill((*tint, alpha), special_flags=pygame.BLEND_RGBA_MULT)
     return spr
 
 
-@lru_cache(maxsize=128)
-def _particle_chip(px_size, color, alpha_bucket):
-    s = max(2, int(px_size))
+@lru_cache(maxsize=256)
+def _particle_chip(size_bucket, qcolor, alpha_bucket):
+    # Painted PNG debris chip tinted to quantized structure color (zero pygame.draw + >98% cache hit).
+    base = image_asset('modes/run_gun/effects/debris.png')
+    s = max(2, int(size_bucket))
+    alpha = max(64, min(255, int(alpha_bucket * 64)))
+    if base is not None:
+        spr = scale_surface_cached(tinted_sprite(base, qcolor), (s, s))
+        return _alpha_sprite(spr, alpha) if alpha < 255 else spr
     surf = pygame.Surface((s, s), pygame.SRCALPHA)
-    alpha = max(0, min(255, int(alpha_bucket * 25)))
-    pygame.draw.rect(surf, (*color, alpha), (0, 0, s, s), border_radius=max(1, s // 3))
+    surf.fill((*qcolor, alpha))
     return surf
 
 
-def draw_titan_mech(surface, mech, camera, tick, *, aim=(1, 0), moving=False, grounded=True, world_label=None):
+def clear_caches():
+    _mech_sprite_cached.cache_clear()
+    _mech_crouch_cached.cache_clear()
+    _mech_gun_cached.cache_clear()
+    _ghost_sprite_cached.cache_clear()
+    _particle_chip.cache_clear()
+
+
+def draw_titan_mech(surface, mech, camera, tick, *, aim=(1, 0), moving=False, grounded=True, crouching=False, world_label=None):
     """Draw a dropping, standby, or piloted Titan Mech Warrior using crisp PNG sprites."""
     if mech.state in ('dormant', 'spent'):
         return
@@ -91,6 +125,7 @@ def draw_titan_mech(surface, mech, camera, tick, *, aim=(1, 0), moving=False, gr
     sy = mech.y
     f = mech.facing
     piloted = mech.is_piloted
+    is_crouching = piloted and crouching and grounded and mech.ram_ticks <= 0 and not mech.stomping
     reverse = f < 0
     bob = 0.0
     tilt = 0
@@ -103,6 +138,9 @@ def draw_titan_mech(surface, mech, camera, tick, *, aim=(1, 0), moving=False, gr
         elif mech.stomping:
             tilt = 0
             bob = -4.0
+        elif is_crouching:
+            bob = math.sin(tick * 0.1) * 0.6
+            tilt = 0
         elif moving and grounded:
             # Walk animation frames already bake natural stride bob & torso sway!
             bob = 0.0
@@ -130,6 +168,10 @@ def draw_titan_mech(surface, mech, camera, tick, *, aim=(1, 0), moving=False, gr
         mech_art = image_asset('modes/run_gun/titan_mech.png')
         w_px, h_px = surface.length(MECH_W), surface.length(MECH_H)
         foot_offset = 0
+    elif is_crouching:
+        mech_art = image_asset('modes/run_gun/titan_mech_body.png') or image_asset('modes/run_gun/titan_mech.png')
+        w_px, h_px = surface.length(MECH_W), surface.length(MECH_H)
+        foot_offset = 0
     elif moving and grounded and mech.ram_ticks <= 0:
         frame_idx = (tick // 8) % 4
         mech_art = image_asset(f'modes/run_gun/titan_mech_walk_{frame_idx}.png') or image_asset('modes/run_gun/titan_mech_body.png')
@@ -144,12 +186,11 @@ def draw_titan_mech(surface, mech, camera, tick, *, aim=(1, 0), moving=False, gr
         w_px, h_px = surface.length(MECH_W), surface.length(MECH_H)
         foot_offset = 0
 
-    # Siege Ram Afterimage Trails
+    # Siege Ram Afterimage Trails (pre-baked alpha, zero per-frame set_alpha)
     if piloted and mech.ram_ticks > 0 and mech_art is not None:
-        ghost = _ghost_sprite_cached(mech_art, w_px, h_px, reverse, glow)
         for i in (3, 2, 1):
             gx = draw_x - f * i * 18
-            ghost.set_alpha(max(32, 138 - i * 34))
+            ghost = _ghost_sprite_cached(mech_art, w_px, h_px, reverse, glow, max(36, 140 - i * 34))
             surface.blit_pixels(ghost, ghost.get_rect(midbottom=surface.point((gx, draw_y + foot_offset))))
 
     # Jetpack PNG Thruster Flames
@@ -165,7 +206,10 @@ def draw_titan_mech(surface, mech, camera, tick, *, aim=(1, 0), moving=False, gr
 
     # Main High-Detail Titan Mech PNG Sprite (completely clean, no rings or blobs!)
     if mech_art is not None:
-        spr = _mech_sprite_cached(mech_art, w_px, h_px, reverse, tilt, not piloted)
+        if is_crouching:
+            spr = _mech_crouch_cached(mech_art, w_px, h_px, reverse)
+        else:
+            spr = _mech_sprite_cached(mech_art, w_px, h_px, reverse, tilt, not piloted)
         surface.blit_pixels(spr, spr.get_rect(midbottom=surface.point((draw_x, draw_y + foot_offset))))
 
     # Directional Gimbaled Twin Rotary Autocannon + Muzzle Flash (tracks up/down/diagonal aim!)
@@ -178,7 +222,7 @@ def draw_titan_mech(surface, mech, camera, tick, *, aim=(1, 0), moving=False, gr
         deg_bucket = 3 * round(pitch_deg / 3)
         shot_recoil = max(0.0, 4.0 - (tick - mech.last_shot_tick) * 1.2)
         pivot_x = draw_x + f * 12.0 - ax * shot_recoil
-        pivot_y = draw_y - 55.5 - ay * shot_recoil
+        pivot_y = draw_y - (36.5 if is_crouching else 55.5) - ay * shot_recoil
         if gun_art is not None:
             gun_spr = _mech_gun_cached(gun_art, surface.length(MECH_GUN_W), surface.length(MECH_GUN_H),
                                        reverse, deg_bucket)
@@ -207,23 +251,27 @@ def draw_titan_mech(surface, mech, camera, tick, *, aim=(1, 0), moving=False, gr
         effect_sprite(surface, 'water_aura', draw_x, draw_y - 48, round(70 + t * 90), round(70 + t * 90),
                       opacity=round(200 * fade), tint=glow)
 
-    # Status Gauges below feet (3 golden armor plates + 60s cyan energy bar)
+    # Status Gauges below feet (5 golden armor plates + 45s cyan energy bar)
     bar_y = sy + 6
+    pip_w, gap = (12, 3) if mech.max_armor >= 5 else (18, 4)
+    total_w = mech.max_armor * pip_w + (mech.max_armor - 1) * gap
+    start_x = sx - total_w / 2
     if piloted:
-        pip_w, gap = 18, 4
-        total_w = mech.max_armor * pip_w + (mech.max_armor - 1) * gap
-        start_x = sx - total_w / 2
         for i in range(mech.max_armor):
             col = (255, 218, 108) if i < mech.armor else (52, 68, 82)
-            r_pip = pygame.Rect(surface.rect((start_x + i * (pip_w + gap), bar_y - 2, pip_w, 5)))
-            pygame.draw.rect(surface.surface, col, r_pip, border_radius=2)
+            bitmap_ui.stamp(surface, 'pip', (start_x + i * (pip_w + gap), bar_y - 2, pip_w, 5), col)
         bar(surface, (sx - 36, bar_y + 6, 72, 5), mech.energy_fraction(tick), glow)
     else:
+        if mech.armor < mech.max_armor:
+            for i in range(mech.max_armor):
+                col = (255, 218, 108) if i < mech.armor else (52, 68, 82)
+                bitmap_ui.stamp(surface, 'pip', (start_x + i * (pip_w + gap), bar_y - 2, pip_w, 5), col)
         frac = mech.boarding_fraction(tick)
         if frac > 0:
             bar(surface, (sx - 36, sy - 108, 72, 7), frac, MINT)
         if world_label is not None:
-            label = f'登机中 {int(frac * 100)}%' if frac > 0 else '站立1秒 自动驾驶泰坦机甲'
+            pct = int(frac * 20) * 5
+            label = f'登机中 {pct}%' if frac > 0 else '站立1秒 自动驾驶泰坦机甲'
             world_label(surface, sx, sy - 122, label, glow, 168, urgent=True)
 
 
@@ -251,19 +299,54 @@ def draw_mech_projectiles_and_fx(surface, encounter, camera, tick):
     if dt is None:
         return
 
-    # 2. Siege Railcannon Beams (clean layered PNG beam + muzzle blast)
+    # 2. Siege Railcannon Beams (thick 3-layer plasma ion cannon + shock rings + muzzle/impact flares)
     for x0, y0, x1, y1, color, born, dur in dt.rail_beams:
         age = tick - born
         if not 0 <= age < dur:
             continue
         t = age / dur
-        fade = (1.0 - t) ** 1.35
+        punch = 1.0 if t < 0.28 else (1.0 - (t - 0.28) / 0.72) ** 1.2
+        fade = (1.0 - t) ** 1.15
+        pulse = 0.93 + 0.14 * math.sin(tick * 1.45)
         p0 = (x0 - camera, y0)
         p1 = (x1 - camera, y1)
-        effect_beam(surface, 'beam', p0, p1, max(4, round(34 * fade)), tint=color)
-        effect_beam(surface, 'beam', p0, p1, max(2, round(12 * fade)), tint=(255, 252, 240))
-        effect_sprite(surface, 'blast', p0[0], p0[1], round(42 + t * 38), round(42 + t * 38),
-                      opacity=round(220 * fade), tint=color)
+        dx, dy = p1[0] - p0[0], p1[1] - p0[1]
+        beam_len = math.hypot(dx, dy) or 1.0
+        angle = -math.degrees(math.atan2(dy, dx))
+        mid_tint = tuple(min(255, c + 48) for c in color)
+        # Wide outer ion aura, thick main plasma column, and blazing white-hot core
+        effect_beam(surface, 'beam', p0, p1, max(10, round(86 * punch * pulse)),
+                    tint=color, opacity=round(150 * fade))
+        effect_beam(surface, 'beam', p0, p1, max(6, round(52 * punch * pulse)),
+                    tint=mid_tint, opacity=round(240 * fade))
+        effect_beam(surface, 'beam', p0, p1, max(3, round(24 * punch)),
+                    tint=(255, 252, 244), opacity=round(255 * fade))
+        # Shock collars & crackling energy nodes surging along the beam
+        for i in range(4):
+            u = min(0.95, 0.08 + i * 0.22 + t * 0.18)
+            rx = p0[0] + dx * u
+            ry = p0[1] + dy * u
+            ring_r = round((34 + i * 7 + t * 24) * punch)
+            if ring_r >= 8:
+                effect_sprite(surface, 'energy_shield', rx, ry, max(10, round(ring_r * 0.42)), ring_r,
+                              angle=angle, opacity=round(175 * fade), tint=color)
+            if i % 2 == 0 and t < 0.65:
+                nx, ny = -dy / beam_len, dx / beam_len
+                side = 1 if (tick + i) % 2 == 0 else -1
+                effect_sprite(surface, 'cyan_bolt', rx + nx * side * 14 * punch, ry + ny * side * 14 * punch,
+                              round(28 * punch), round(12 * punch), angle=angle,
+                              opacity=round(205 * fade), tint=mid_tint)
+        # Dramatic muzzle discharge: expanding ring + core blast + directional flash
+        effect_sprite(surface, 'water_aura', p0[0], p0[1], round(66 + t * 62), round(66 + t * 62),
+                      opacity=round(185 * fade), tint=color)
+        effect_sprite(surface, 'blast', p0[0], p0[1], round(64 + t * 44), round(64 + t * 44),
+                      opacity=round(245 * fade), tint=mid_tint)
+        effect_sprite(surface, 'muzzle', p0[0] + dx / beam_len * 22, p0[1] + dy / beam_len * 22,
+                      round(74 * punch), round(48 * punch), angle=angle,
+                      opacity=round(235 * fade), tint=(255, 250, 232))
+        if -80 < p1[0] < width + 80:
+            effect_sprite(surface, 'blast', p1[0], p1[1], round(54 + t * 38), round(54 + t * 38),
+                          opacity=round(215 * fade), tint=color)
 
     # 3. Expanding Shockwaves (clean PNG aura + blast sprites)
     for cx, cy, max_r, color, born, dur in dt.shockwaves:
@@ -284,21 +367,26 @@ def draw_mech_projectiles_and_fx(surface, encounter, camera, tick):
             effect_sprite(surface, 'blast', sx, cy, round(r * 0.9), round(r * 0.9),
                           opacity=round(180 * b_fade), tint=color)
 
-    # 4. Dissolving Building / Structure Particles (color-sampled from destroyed PNGs, drifting & fading out!)
-    for d in dt.debris:
-        x, y, _, _, size, color, born, life = d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]
-        sx = x - camera
-        if not -24 < sx < width + 24:
-            continue
-        age = tick - born
-        if not 0 <= age < life:
-            continue
-        t = age / life
-        fade = (1.0 - t) ** 1.35
-        alpha_bucket = max(1, min(10, round(fade * 10)))
-        cur_px = max(2, round(surface.length(size * (1.0 - 0.55 * t))))
-        chip = _particle_chip(cur_px, color, alpha_bucket)
-        surface.blit_pixels(chip, chip.get_rect(center=surface.point((sx, y))))
+    # 4. Dissolving Building / Structure Particles (quantized color & 4-tier size/alpha -> >98% cache hit!)
+    if dt.debris:
+        s_buckets = (max(2, surface.length(2)), max(3, surface.length(4)),
+                     max(4, surface.length(6)), max(5, surface.length(8)))
+        for d in dt.debris:
+            x, y, _, _, size, color, born, life = d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]
+            sx = x - camera
+            if not -24 < sx < width + 24:
+                continue
+            age = tick - born
+            if not 0 <= age < life:
+                continue
+            t = age / life
+            fade = (1.0 - t) ** 1.35
+            alpha_bucket = max(1, min(4, round(fade * 4)))
+            cur = size * (1.0 - 0.55 * t)
+            size_bucket = s_buckets[0 if cur < 3 else (1 if cur < 5 else (2 if cur < 7 else 3))]
+            qcolor = (color[0] & 0xE0, color[1] & 0xE0, color[2] & 0xE0)
+            chip = _particle_chip(size_bucket, qcolor, alpha_bucket)
+            surface.blit_pixels(chip, chip.get_rect(center=surface.point((sx, y))))
 
 
 def draw_destructible_terrain_overlays(surface, encounter, terrain, camera):
@@ -306,33 +394,30 @@ def draw_destructible_terrain_overlays(surface, encounter, terrain, camera):
     dt = getattr(encounter, 'destructible_terrain', None)
     if dt is None:
         return
+    if not dt.damaged_spans and not dt.damaged_props and not dt.damaged_landmarks:
+        return
     width = surface.get_size()[0]
 
     # 1. Damaged Elevated Spans
-    for i, span in enumerate(terrain.spans):
+    for i in dt.damaged_spans:
+        span = terrain.spans[i]
         sx = span.x - camera
         if sx > width + 20 or sx + span.width < -20:
             continue
-        if i in dt.span_hp and i not in dt.broken_spans and dt.span_hp[i] < SPAN_MAX_HP:
-            frac = dt.span_hp[i] / SPAN_MAX_HP
-            bar(surface, (sx + 10, span.y - 9, max(28, span.width - 20), 3), frac, AMBER)
+        bar(surface, (sx + 10, span.y - 9, max(28, span.width - 20), 3), dt.span_hp[i] / SPAN_MAX_HP, AMBER)
 
     # 2. Damaged Map Props (cranes, lifts, tunnels)
-    for i, hp in dt.prop_hp.items():
-        if i in dt.broken_props or hp >= PROP_MAX_HP:
-            continue
+    for i in dt.damaged_props:
         _, wx, y, w, h = terrain.props[i]
         sx = wx - camera
         if sx > width + 20 or sx + w < -20:
             continue
-        bar(surface, (sx + 8, y - h - 10, max(28, w - 16), 4), hp / PROP_MAX_HP, AMBER)
+        bar(surface, (sx + 8, y - h - 10, max(28, w - 16), 4), dt.prop_hp[i] / PROP_MAX_HP, AMBER)
 
     # 3. Damaged Map Landmarks
-    for key, hp in dt.landmark_hp.items():
-        if key in dt.broken_landmarks or hp >= LANDMARK_MAX_HP:
-            continue
+    for key in dt.damaged_landmarks:
         rect = dt.landmark_rect(*key)
         sx = rect.x - camera
         if sx > width + 20 or sx + rect.w < -20:
             continue
-        bar(surface, (sx + 16, rect.y - 10, max(36, rect.w - 32), 4), hp / LANDMARK_MAX_HP, AMBER)
+        bar(surface, (sx + 16, rect.y - 10, max(36, rect.w - 32), 4), dt.landmark_hp[key] / LANDMARK_MAX_HP, AMBER)

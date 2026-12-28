@@ -22,6 +22,49 @@ class StageMechanic:
     event_kind: str | None = None  # 'surge_current', 'lightning', 'rockfall', 'updraft', 'bounce_pad'
 
 
+@dataclass(frozen=True)
+class DifficultySpec:
+    key: str
+    label: str
+    max_hp: int
+    retries: int
+    hurt_iframes: int
+    mob_hp_mult: float
+    boss_hp_mult: float
+    stage_hp_ramp: float
+    fire_cycle_mult: float
+    keep_weapons_on_death: bool
+    checkpoint_heal: bool
+    score_mult: float
+
+
+RUN_GUN_DIFFICULTY = {
+    'easy': DifficultySpec(
+        'easy', '简单', max_hp=6, retries=3, hurt_iframes=84,
+        mob_hp_mult=0.80, boss_hp_mult=0.80, stage_hp_ramp=0.0,
+        fire_cycle_mult=1.20, keep_weapons_on_death=True,
+        checkpoint_heal=True, score_mult=0.85,
+    ),
+    'medium': DifficultySpec(
+        'medium', '标准', max_hp=5, retries=2, hurt_iframes=72,
+        mob_hp_mult=1.00, boss_hp_mult=1.00, stage_hp_ramp=0.0,
+        fire_cycle_mult=1.00, keep_weapons_on_death=False,
+        checkpoint_heal=True, score_mult=1.00,
+    ),
+    'hard': DifficultySpec(
+        'hard', '困难', max_hp=4, retries=1, hurt_iframes=54,
+        mob_hp_mult=1.20, boss_hp_mult=1.20, stage_hp_ramp=0.02,
+        fire_cycle_mult=0.88, keep_weapons_on_death=False,
+        checkpoint_heal=False, score_mult=1.35,
+    ),
+}
+DIFFICULTY_ORDER = ('easy', 'medium', 'hard')
+
+
+def difficulty_spec(name):
+    return RUN_GUN_DIFFICULTY.get(name, RUN_GUN_DIFFICULTY['medium'])
+
+
 STAGE_MECHANICS = (
     StageMechanic('甲板重炮战', '破坏货箱 · 两栖炮车', '两栖炮车', (12100, 15100)),
     StageMechanic('轨道爆破战', '连锁油桶 · 轨道车', '冲锋轨道车', (2758, 4430)),
@@ -246,18 +289,40 @@ def apply_air_buff_fire(actor, muzzle, bearing, base_shots, now):
         actor.bullets.append(meteor)
 
 
+def _push_actor_x(actor, delta):
+    """Horizontally displace an actor while respecting solid cover walls, gates, and bounds."""
+    if not delta:
+        return
+    old_x = actor.x
+    new_x = max(14.0, min(actor.length - 14.0, old_x + delta))
+    crouching = getattr(actor, 'crouching', False) and actor.grounded
+    height = (54 if crouching else 84) if actor.mech is not None else (26 if crouching else 54)
+    half_w = 24 if actor.mech is not None else 14
+    for wall in actor.encounter.cover:
+        if actor.y <= wall.top or actor.y - height >= wall.bottom:
+            continue
+        if old_x + half_w <= wall.left < new_x + half_w:
+            new_x = float(wall.left - half_w)
+        elif old_x - half_w >= wall.right > new_x - half_w:
+            new_x = float(wall.right + half_w)
+    operation = actor.mission.operations.current
+    if operation is not None and old_x <= operation.gate - 18 and new_x > operation.gate - 18:
+        new_x = float(operation.gate - 18)
+    actor.x = new_x
+
+
 def step_stage_environment(actor, *, cooperative=False):
     """Apply stage-specific physics/environmental events directly on the mainline."""
     mech = stage_mechanic(actor.stage)
     tick = actor.tick
-    # Stage 2/3: periodic tidal current push
+    # Stage 2/3: periodic tidal current push (skip on ramps so player never clips off top of ramp)
     if mech.event_kind == 'surge_current':
         phase = (tick // 180) % 2
-        if phase == 1 and actor.y > 385:
-            actor.x = max(14, min(actor.length - 14, actor.x + (1.35 if actor.stage == 2 else -0.85)))
+        if phase == 1 and actor.y > 385 and not actor.on_ramp:
+            _push_actor_x(actor, 1.35 if actor.stage == 2 else -0.85)
     # Stage 5: train roof slipstream
     if mech.wind_vx and not actor.grounded and not actor.climbing:
-        actor.x = max(14, min(actor.length - 14, actor.x + mech.wind_vx / 60))
+        _push_actor_x(actor, mech.wind_vx / 60)
     # Stage 10: bouncy fungal caps when landing on upper spans
     if mech.event_kind == 'bounce_pad' and actor.grounded and actor.support is not None and actor.pressed('jump'):
         actor.vy = -720.0
@@ -267,13 +332,5 @@ def step_stage_environment(actor, *, cooperative=False):
     if mech.event_kind == 'updraft' and not actor.grounded and not actor.climbing:
         if (tick // 150) % 2 == 1 and actor.vy > -120:
             actor.vy -= 14.0
-    # Stage 6: periodic lightning strike telegraphs (damages enemies too!)
-    if not cooperative and mech.event_kind == 'lightning' and tick > 180 and tick % 210 == 0:
-        strike_x = max(200, min(actor.EXIT - 120, actor.x + 140 * actor.facing))
-        floor_y = actor.terrain.floor_y(strike_x)
-        actor.encounter.zones.append(['mortar', strike_x, floor_y, tick + 54, tick + 74, strike_x, 0])
-        actor.encounter.effect('evac_warning', (strike_x, floor_y - 24), (255, 224, 110))
-    # Stage 9: periodic falling rocks from ceiling (shootable or dodgeable)
-    if not cooperative and mech.event_kind == 'rockfall' and tick > 160 and tick % 175 == 0:
-        drop_x = max(200, min(actor.EXIT - 120, actor.x + 180))
-        actor.encounter.shots.append([drop_x, 12.0, -0.4, 3.6, tick + 150, 2])  # Round.CAPSULE (breakable!)
+    # Note: Stage 6 lightning & Stage 9 rockfall are driven centrally by Encounter.advance()
+    # so they trigger consistently in both solo and cooperative play and damage enemies too.

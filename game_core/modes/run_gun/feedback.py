@@ -2,12 +2,10 @@
 from functools import lru_cache
 import math
 
-from ...asset_loader import image_asset
-
+from ... import config
 from ...config import RIFLE_BLAST_RADIUS
 from ...entities import Explosion, add_defeat_effect, add_hit_effect
 from ...sounds import play_sound
-from ...sprites import _circle
 from .effect_art import effect_beam, effect_sprite, effect_trail
 from .tactical import ARC
 
@@ -69,7 +67,15 @@ class CombatFeedback:
         return round(self.kick_strength * self.kick_envelope(self.kick_at) * math.cos(age * .98))
 
     def camera_kick_2d(self):
-        return 0, 0
+        if config.reduced_effects:
+            return 0, 0
+        env = self.kick_envelope(self.kick_at)
+        if env <= 0.02:
+            return 0, 0
+        age = self.clock - self.kick_at
+        dx = max(-5, min(5, round(self.kick_strength * env * math.cos(age * 0.98) * 0.65)))
+        dy = max(-3, min(3, round(self.kick_y_strength * env * math.sin(age * 1.35) * 0.55)))
+        return dx, dy
 
     @staticmethod
     def age(effects, ticks):
@@ -155,6 +161,14 @@ class CombatFeedback:
             ring = RING_EVENTS.get(kind) or RING_EVENTS.get(sound)
             if ring:
                 self.rings.append((at, x, y, color, *ring))
+            for effect in explosions:
+                # CombatFeedback.draw never renders Explosion.sparks — drop them so age() doesn't tick 400+ unused dicts!
+                if getattr(effect, 'sparks', None):
+                    effect.sparks.clear()
+            for group in particles:
+                # CombatFeedback.draw only renders every 4th particle — keep only rendered particles!
+                if len(group.particles) > 1:
+                    group.particles = group.particles[::4]
             self.age(explosions, age)
             self.age(particles, age)
             self.explosions.extend(explosions)
@@ -185,7 +199,7 @@ class CombatFeedback:
             effect_sprite(target, art, effect.x, effect.y, size, size, opacity=230 * (1 - t),
                           tint=None if effect.heavy else effect.color)
         for group in self.particles:
-            for spark in group.particles[::4]:
+            for spark in group.particles:
                 fade = spark['life'] / spark['max_life']
                 size = spark['size'] * 2
                 c = spark['color']
@@ -274,27 +288,30 @@ AIR_ROUND_ART = {'NOVA': (36, 16), 'PRISM': (46, 12), 'OVERDRIVE': (46, 18), 'ME
 
 def draw_round(target, bullet):
     code = getattr(bullet, 'air_art', None)
+    angle = math.radians(bullet.angle)
+    dx, dy = math.sin(angle), -math.cos(angle)
     if code in AIR_ROUND_ART:
         length, height = AIR_ROUND_ART[code]
-        angle = math.radians(bullet.angle)
         effect_trail(target, f'modes/run_gun/supply/round_{code.lower()}.png', bullet.x, bullet.y,
-                     math.sin(angle), -math.cos(angle), length, height)
+                     dx, dy, length, height)
+        return
+    if getattr(bullet, 'sniper_missile', False) or getattr(bullet, 'sniper_submissile', False):
+        bullet.draw(target)
         return
     if getattr(bullet, 'rifle_explosive', False):
-        rad = math.radians(bullet.angle)
-        dx, dy = -math.sin(rad), math.cos(rad)
-        head = (int(bullet.x), int(bullet.y))
-        scale = max(1.0, bullet.radius / 10)
-        core = max(4, round(bullet.radius * 0.65))
-        length = round(19 * scale)
-        for fraction, alpha, k in ((1.0, 55, 3), (0.7, 100, 2), (0.4, 160, 1)):
-            trail = (int(bullet.x + dx * length * fraction), int(bullet.y + dy * length * fraction))
-            _circle(target, (*bullet.color, alpha), trail, max(2, round(core - k * scale)))
-        _circle(target, bullet.color, head, core)
-        offset = round(2 * scale)
-        _circle(target, (255, 248, 232), (head[0] - offset, head[1] - offset), max(2, offset))
+        scale = max(1.0, bullet.radius / 10.0)
+        effect_trail(target, 'amber_bolt', bullet.x, bullet.y, dx, dy, round(38 * scale), round(18 * scale),
+                     tint=tuple(bullet.color))
+        effect_sprite(target, 'muzzle', bullet.x, bullet.y, round(20 * scale), round(20 * scale),
+                      opacity=210, tint=(255, 224, 156))
         return
-    bullet.draw(target)
+    # Use painted PNG bolt trails for all primary/heavy/mech bullets (replaces opaque-surface raw circles!).
+    art_name, length, height = PLAYER_ROUNDS.get(getattr(bullet, 'weapon_name', 'pistol'), ('amber_bolt', 26, 12))
+    if getattr(bullet, 'mech_heavy', False):
+        effect_trail(target, 'cyan_bolt', bullet.x, bullet.y, dx, dy, 42, 16, tint=tuple(bullet.color))
+        return
+    tint = tuple(bullet.color) if getattr(bullet, 'color', None) else None
+    effect_trail(target, art_name, bullet.x, bullet.y, dx, dy, length, height, tint=tint)
 
 
 def draw_tactical(target, kind, x, y, dx, dy, age):

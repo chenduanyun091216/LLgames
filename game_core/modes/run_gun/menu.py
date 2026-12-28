@@ -19,7 +19,7 @@ from .controls import INTERACT, sortie_actions
 from .skills import skills_for
 from .scenery import fallback_panorama
 from .stage import BRIEFINGS, STAGES
-from .stage_mechanics import stage_mechanic
+from .stage_mechanics import difficulty_spec, stage_mechanic
 from .sorties import STATIONS
 from .supplies import CREW_SUPPLIES
 from .touch_icons import action_icon
@@ -151,19 +151,29 @@ def picker_layout():
     return PickerLayout(back, cards, detail, footer, (campaign, practice, drill, start), columns)
 
 
+def picker_difficulty_rect(layout):
+    width = min(168, max(124, layout.footer.w // 5))
+    return pygame.Rect(layout.footer.right - width, layout.back.y, width, layout.back.h)
+
+
 def draw_picker(game, actor):
-    back, cards, detail, footer, (campaign, practice, drill, start), _ = picker_layout()
+    layout = picker_layout()
+    back, cards, detail, footer, (campaign, practice, drill, start), _ = layout
+    diff_btn = picker_difficulty_rect(layout)
     screen = config.SCR
     selected = actor.selection
     backdrop = BACKDROPS[selected]
     _scene(backdrop, (0, 0, *screen.get_size()), 178)
     game._draw_scrim(157)
     _button(game, back, '返回', hint='Esc', style='ghost', font=game.font_tiny)
-    title = pygame.Rect(back.right + 14, back.y, min(128, footer.right - back.right - 14), back.h)
+    title = pygame.Rect(back.right + 14, back.y, min(128, diff_btn.left - back.right - 20), back.h)
     _text(game, '撤离路线', title, font=game.font_heading, color=GOLD)
-    if not game.mobile_web:
-        hint = pygame.Rect(title.right + 6, back.y, footer.right - title.right - 6, back.h)
+    if not game.mobile_web and diff_btn.left - title.right > 140:
+        hint = pygame.Rect(title.right + 6, back.y, diff_btn.left - title.right - 14, back.h)
         keycaps.draw_key_hints(config.SCR, hint, keycaps.MOVEMENT_KEYS)
+    diff = difficulty_spec(getattr(actor, 'difficulty', 'medium'))
+    _button(game, diff_btn, f'难度：{diff.label}', active=(diff.key != 'medium'),
+            hint='Tab', font=game.font_tiny)
     for index, (card, preview, (name, *_)) in enumerate(zip(cards, BACKDROPS, STAGES)):
         active = index == selected
         hover = card.collidepoint(game.cursor_pos)
@@ -200,7 +210,7 @@ def draw_picker(game, actor):
     briefing = (
         (f'特色玩法 · {mech.name}（{mech.badge}）', GOLD),
         (f'开局  {FISHER_NAME} · {config.WEAPON_DEFS["pistol"].name}  |  补给 · {supply.ammo}', supply.color),
-        (BRIEFINGS[selected][1], INK),
+        (f'{BRIEFINGS[selected][0]} {BRIEFINGS[selected][1]}', INK),
         (tip, MUTED),
     )
     row_h = (info.bottom - line_y - 4) // len(briefing)
@@ -337,11 +347,13 @@ def draw_overlay(game, actor, state, *, online=False, stats=None):
         stats = actor.combat_stats.snapshot() if hasattr(actor, 'combat_stats') else {}
     kills = sum(row[1] for row in stats.get('players', ()))
     deaths = sum(row[1] for row in stats.get('player_deaths', ()))
+    s_limit = 60 * (round(actor.length / 185) + 45)
+    a_limit = 60 * (round(actor.length / 130) + 75)
     if state == 'lost':
         rank = 'D'
-    elif deaths == 0 and actor.total_ticks <= 60 * 150:
+    elif deaths == 0 and actor.total_ticks <= s_limit:
         rank = 'S'
-    elif deaths <= 1 and actor.total_ticks <= 60 * 220:
+    elif deaths <= 1 and actor.total_ticks <= a_limit:
         rank = 'A'
     elif deaths <= 2:
         rank = 'B'

@@ -112,7 +112,10 @@ def gun_offset(gun, point, aim, facing):
     """Rotate a gun-space offset about its grip before mirroring the pose."""
     ax, ay = aim
     length = math.hypot(ax, ay)
-    cosine, sine = facing * ax / length, ay / length
+    if length < 1e-6:
+        cosine, sine = 1.0, 0.0
+    else:
+        cosine, sine = facing * ax / length, ay / length
     x = (point[0] - gun.grip[0]) * gun.width
     y = (point[1] - gun.grip[1]) * gun.height
     return facing * (x * cosine - y * sine), x * sine + y * cosine
@@ -167,6 +170,8 @@ def body_tilt_degrees(aim, facing, grounded, vy=0.0):
 def aim_vector(x, y):
     """Keep direction proportional and compact on the wire, including legacy diagonals."""
     scale = max(abs(x), abs(y))
+    if scale < 1e-6:
+        return 1.0, 0.0
     return round(x / scale, 4), round(y / scale, 4)
 
 

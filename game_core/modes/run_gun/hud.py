@@ -60,10 +60,25 @@ def panel(surface, rect, edge=RIM):
     bitmap_ui.plate(surface, rect, PANEL, edge=edge, radius=8)
 
 
+@lru_cache(maxsize=256)
+def _trim_label(image):
+    """Dedicated trim cache for HUD text so dynamic labels never evict static sprites from render.trim_transparent."""
+    bounds = image.get_bounding_rect()
+    return image.subsurface(bounds) if bounds else image
+
+
 def bar(surface, rect, fraction, color):
-    bitmap_ui.stamp(surface, 'meter', rect, (39,56,66))
-    if fraction > 0:
-        bitmap_ui.stamp(surface, 'meter', (*rect[:2], rect[2]*min(1,fraction), rect[3]), color)
+    # Cache only the FULL bar size (O(1) entries) and clip blit area to fill_w (zero smoothscale thrashing!).
+    box, blit = bitmap_ui.pixels(surface, rect)
+    if box.w <= 0 or box.h <= 0:
+        return
+    track = scale_surface_cached(bitmap_ui.tinted(bitmap_ui.source('meter'), (39, 56, 66)), box.size)
+    blit(track, box.topleft)
+    frac = min(1.0, max(0.0, fraction))
+    fill_w = round(box.w * frac)
+    if fill_w > 0:
+        fill = scale_surface_cached(bitmap_ui.tinted(bitmap_ui.source('meter'), tuple(color)), box.size)
+        blit(fill, box.topleft, (0, 0, fill_w, box.h))
 
 
 def _mech_skills():
@@ -122,7 +137,7 @@ def active_buffs(actor):
         rem = max(0, math.ceil((mech.energy_until - actor.tick) / 60))
         buffs.append((f'泰坦机甲 {rem}s · 甲×{mech.armor}', (96, 244, 255)))
     if getattr(actor, 'dodge_cd', 0) > 0:
-        buffs.append((f'闪避 {actor.dodge_cd / 60:.1f}s', MUTED))
+        buffs.append((f'闪避 {math.ceil(actor.dodge_cd / 60)}s', MUTED))
     return buffs
 
 
@@ -281,7 +296,7 @@ def objective(actor, interaction=None):
 
 def _fit_hud_text(surface, value, rect, size, color, *, bold=False):
     box = pygame.Rect(surface.rect(rect))
-    image = trim_transparent(label_image(value, surface.length(size), color, bold))[0]
+    image = _trim_label(label_image(value, surface.length(size), color, bold))
     ink = image.get_rect()
     if ink.w > box.w or ink.h > box.h:
         ink = ink.fit(box)
@@ -295,7 +310,7 @@ def _draw_objective(surface, task, rect, size, color, *, center=False, icon=None
         box = pygame.Rect(surface.rect(rect))
         side = min(box.h, surface.length(size + 4))
         icon_rect = icon.get_rect().fit((0, 0, side, side))
-        label = trim_transparent(label_image(task, surface.length(size), color, True))[0]
+        label = _trim_label(label_image(task, surface.length(size), color, True))
         gap = surface.length(5)
         label_rect = label.get_rect()
         available = pygame.Rect(0, 0, box.w - icon_rect.w - gap, box.h)
@@ -474,10 +489,17 @@ def draw_hud(actor, surface, control_surface, *, portrait, interaction=None):
     text(surface, actor.title, 24, 16, 15, bold=True)
     draw_fps(actor, surface, 174, 17, 11)
     max_hp = getattr(actor, 'MAX_HP', 5)
+    pip_step = 11 if max_hp > 5 else 12
     for i in range(max_hp):
-        bitmap_ui.stamp(surface, 'pip', (24 + i * 12, 39, 10, 10),
+        bitmap_ui.stamp(surface, 'pip', (24 + i * pip_step, 39, 9 if max_hp > 5 else 10, 10),
                         (233, 114, 91) if actor.hp > i else (68, 49, 56))
-    text(surface, f'命×{actor.retries}', 92, 37, 12, MINT if actor.retries > 0 else DANGER, bold=True)
+    retries_x = max(92, 24 + max_hp * pip_step + 4)
+    text(surface, f'命×{actor.retries}', retries_x, 37, 12, MINT if actor.retries > 0 else DANGER, bold=True)
+    diff_key = getattr(actor, 'difficulty', 'medium')
+    if diff_key != 'medium':
+        d_label = '简' if diff_key == 'easy' else '难'
+        d_color = MINT if diff_key == 'easy' else DANGER
+        text(surface, d_label, 166, 37, 11, d_color, bold=True)
     bitmap_ui.stamp(surface, 'rule', (22, 55, 152, 1), RIM)
     draw_combat_status(actor, surface, 24, 60, 12, bold=True)
     if actor.support_ammo:
@@ -487,42 +509,54 @@ def draw_hud(actor, surface, control_surface, *, portrait, interaction=None):
     else:
         _fit_hud_text(surface, sector, (104, 59, 70, 16), 11, MUTED)
 
-    # Top-center mission objective & progress bar.
-    panel(surface, (312, 12, 336, 54), color)
-    _draw_objective(surface, task, pygame.Rect(320, 18, 320, 22), 17, color, center=True, icon=icon)
-    detail = '物资已收集 · 撤离后结算' if mission.cargo else ''
-    if mission.operations.active:
-        detail = mission.operations.current.title
-    if mission.winch_at is not None and mission.elapsed < WINCH_TICKS:
-        bar(surface, (338, 52, 284, 4), mission.elapsed / WINCH_TICKS, AMBER)
-        text(surface, '救援艇靠岸中', 480, 40, 11, MUTED, center=True)
-    elif detail:
-        text(surface, detail, 480, 42, 12, MUTED, center=True)
-    else:
-        progress = min(1, actor.x / actor.EXIT)
-        bar(surface, (338, 52, 284, 4), progress, AMBER)
-        for position, _ in SECTORS[actor.stage][1:]:
-            x = 338 + 284 * position / actor.EXIT
-            bitmap_ui.stamp(surface, 'rule', (x, 51, 1, 6), MUTED)
-
     boss = world.boss
     boss_visible = boss['hp'] > 0 and boss['x'] - actor.camera < 1070
+    boss_hint = False
     if boss_visible:
+        # Replace the full stage progress bar with the Boss HP bar at the top edge
+        # so ceiling bosses have maximum vertical clearance and zero face occlusion.
         phase = boss.get('phase', 1)
         bcolor = DANGER if phase == 2 else AMBER
-        panel(surface, (312, 72, 336, 36), bcolor)
-        text(surface, BOSSES[actor.stage][0], 326, 76, 15, TEXT, True)
-        text(surface, '狂暴' if phase == 2 else '阶段一', 590, 77, 13, bcolor)
-        bar(surface, (326, 98, 308, 4), boss['hp'] / boss['max_hp'], bcolor)
-    elif boss['hp'] > 0 and boss.get('engaged') and boss['x'] - actor.camera >= 960:
-        panel(surface, (702, 250, 76, 28), DANGER)
-        text(surface, 'BOSS ▶', 740, 256, 13, DANGER, True, center=True)
+        panel(surface, (312, 12, 336, 36), bcolor)
+        text(surface, BOSSES[actor.stage][0], 326, 15, 14, TEXT, True)
+        hp_txt = f"{'狂暴' if phase == 2 else 'P1'} {math.ceil(boss['hp'])}/{math.ceil(max(1, boss['max_hp']))}"
+        hp_img = label_image(hp_txt, surface.length(12), bcolor, True)
+        surface.blit_pixels(hp_img, hp_img.get_rect(topright=surface.point((634, 16))))
+        bar(surface, (326, 35, 308, 7), boss['hp'] / max(1, boss['max_hp']), bcolor)
+        # Phase-2 threshold marker at 55% HP
+        bitmap_ui.stamp(surface, 'rule', (326 + round(308 * 0.55), 34, 2, 9), TEXT)
+        if interaction or mission.operations.active:
+            boss_hint = True
+            panel(surface, (336, 53, 288, 22), color)
+            _draw_objective(surface, task, pygame.Rect(344, 55, 272, 18), 13, color, center=True, icon=icon, fit=True)
+    else:
+        # Top-center mission objective & progress bar.
+        panel(surface, (312, 12, 336, 54), color)
+        _draw_objective(surface, task, pygame.Rect(320, 18, 320, 22), 17, color, center=True, icon=icon)
+        detail = '物资已收集 · 撤离后结算' if mission.cargo else ''
+        if mission.operations.active:
+            detail = mission.operations.current.title
+        if mission.winch_at is not None and mission.elapsed < WINCH_TICKS:
+            bar(surface, (338, 52, 284, 4), mission.elapsed / WINCH_TICKS, AMBER)
+            text(surface, '救援艇靠岸中', 480, 40, 11, MUTED, center=True)
+        elif detail:
+            text(surface, detail, 480, 42, 12, MUTED, center=True)
+        else:
+            progress = min(1, actor.x / actor.EXIT)
+            bar(surface, (338, 52, 284, 4), progress, AMBER)
+            for position, _ in SECTORS[actor.stage][1:]:
+                x = 338 + 284 * position / actor.EXIT
+                bitmap_ui.stamp(surface, 'rule', (x, 51, 1, 6), MUTED)
+
+        if boss['hp'] > 0 and boss.get('engaged') and boss['x'] - actor.camera >= 960:
+            panel(surface, (702, 250, 76, 28), DANGER)
+            text(surface, 'BOSS ▶', 740, 256, 13, DANGER, True, center=True)
 
     buffs = active_buffs(actor)
     if actor.touch:
         # On Web touch, weapons/heroes/skills live in draw_touch; keep buffs centered below objective/boss.
         if buffs:
-            buff_y = 114 if boss_visible else 72
+            buff_y = (80 if boss_hint else 54) if boss_visible else 72
             widths = [max(58, len(lbl) * 9 + 12) for lbl, _ in buffs]
             total_w = sum(widths) + 6 * (len(widths) - 1)
             bx = 480 - total_w / 2
@@ -542,7 +576,7 @@ def draw_hud(actor, surface, control_surface, *, portrait, interaction=None):
         edge = wdef.color if selected else (RIM if owned else (36, 54, 66))
         panel(surface, rect, edge)
         if not _draw_slot_art(surface, _weapon_icon(key), rect, 4, dimmed=not owned):
-            text(surface, wdef.short_name[:2], rect.centerx, rect.y + 11, 11,
+            text(surface, wdef.nick[:2], rect.centerx, rect.y + 11, 11,
                  wdef.color if owned else MUTED, selected, center=True)
         if key == 'sniper' and selected:
             shots = actor.player.sniper_shots % config.SNIPER_MISSILE_INTERVAL
@@ -605,15 +639,17 @@ def draw_hud(actor, surface, control_surface, *, portrait, interaction=None):
         _fit_hud_text(surface, status_txt, (_SKILL_PANEL_X + 114, row_y + 1, 40, 18), 12,
                       status_col, bold=True)
 
-    # Active Buffs Strip directly below the skill CD panel (right-aligned).
+    # Active Buffs Strip directly below the skill CD panel (right-aligned, measured text width so no clipping).
     if buffs:
         buff_y = skill_top + skill_h + 6
         bx = 946
+        px_size = surface.length(12)
         for label_txt, bcolor in reversed(buffs):
-            bw = max(62, len(label_txt) * 9 + 14)
+            img = label_image(label_txt, px_size, bcolor, True)
+            bw = max(58, math.ceil(img.get_width() / surface.scale) + 14)
             bx -= bw
             panel(surface, (bx, buff_y, bw, 22), bcolor)
-            text(surface, label_txt, bx + bw / 2, buff_y + 4, 12, bcolor, True, center=True)
+            surface.blit_pixels(img, img.get_rect(midtop=surface.point((bx + bw / 2, buff_y + 4))))
             bx -= 6
 
     # Bottom-Center Key Hints Bar (compact centered pill).
@@ -647,21 +683,29 @@ def draw_portrait_hud(actor, surface, sector, task, color, *, icon=None):
     for index in range(getattr(actor, 'MAX_HP', 5)):
         bitmap_ui.stamp(surface, 'pip', (515+index*24,-207,19,13), (233,114,91) if actor.hp > index else (68,49,56))
 
-    panel(surface, (18, -135, right - 18, 78), color)
-    status_x = right - 196
-    _draw_objective(surface, task, pygame.Rect(35, -127, status_x - 46, 42), 31, color, icon=icon,
-                    fit=actor.web_controls)
-    draw_combat_status(actor, surface, status_x, -121, 26)
-    if actor.mission.winch_at is not None:
-        progress = actor.mission.elapsed / WINCH_TICKS
-    else:
-        progress = actor.x / actor.EXIT
-    bar(surface, (36, -72, right - 54, 5), min(1, progress), color)
     boss = actor.encounter.boss
-    if boss['hp'] > 0 and boss['x'] - actor.camera < 1070:
+    boss_visible = boss['hp'] > 0 and boss['x'] - actor.camera < 1070
+    status_x = right - 196
+    if boss_visible:
         boss_color = DANGER if boss.get('phase', 1) == 2 else AMBER
-        text(surface, BOSSES[actor.stage][0], 24, -46, 25, boss_color, True)
-        bar(surface, (194, -26, right - 201, 6), boss['hp'] / boss['max_hp'], boss_color)
+        panel(surface, (18, -135, right - 18, 78), boss_color)
+        text(surface, BOSSES[actor.stage][0], 35, -125, 31, TEXT, True)
+        hp_txt = f"{'狂暴' if boss.get('phase', 1) == 2 else 'P1'} {math.ceil(boss['hp'])}/{math.ceil(max(1, boss['max_hp']))}"
+        hp_img = label_image(hp_txt, surface.length(24), boss_color, True)
+        surface.blit_pixels(hp_img, hp_img.get_rect(topright=surface.point((status_x - 16, -121))))
+        draw_combat_status(actor, surface, status_x, -121, 26)
+        bar(surface, (36, -78, right - 54, 8), boss['hp'] / max(1, boss['max_hp']), boss_color)
+        bitmap_ui.stamp(surface, 'rule', (36 + round((right - 54) * 0.55), -80, 2, 12), TEXT)
+    else:
+        panel(surface, (18, -135, right - 18, 78), color)
+        _draw_objective(surface, task, pygame.Rect(35, -127, status_x - 46, 42), 31, color, icon=icon,
+                        fit=actor.web_controls)
+        draw_combat_status(actor, surface, status_x, -121, 26)
+        if actor.mission.winch_at is not None:
+            progress = actor.mission.elapsed / WINCH_TICKS
+        else:
+            progress = actor.x / actor.EXIT
+        bar(surface, (36, -72, right - 54, 5), min(1, progress), color)
 
 
 def draw_touch_stick(actor, target, rect):
@@ -692,7 +736,7 @@ def draw_touch(actor, target, buttons, interaction=None):
     names = {'shoot': '射击', 'jump': '跳跃', 'dodge': '闪避', 'use': '交互', 'pause': '暂停',
              'weapon': '换枪', 'hero': '换人', 'auto_fire': '自动开' if actor.auto_fire else '自动关'}
     for wkey, wdef in config.WEAPON_DEFS.items():
-        names[f'weapon:{wkey}'] = wdef.short_name
+        names[f'weapon:{wkey}'] = wdef.nick
     names['hero:fisher'] = FISHER_NAME
     for rkey, cdef in config.CHARACTER_DEFS.items():
         names[f'hero:{rkey}'] = cdef.nick

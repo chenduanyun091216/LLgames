@@ -88,13 +88,15 @@ def advance_special(world, shot, previous_y, children):
             return True
     elif kind == Round.BOOMERANG:
         # Flies forward on the lower deck, then curves up and returns across the elevated deck!
-        if expires is not None and world.clock >= expires and vx < 0:
-            shot[2] = abs(vx) * 1.12
-            shot[3] = 0.0
-            shot[1] = min(shot[1], 296.0)
-            shot[4] = world.clock + 115
-            world.effect('evac_wave', (x, y), SHOT_TINT[kind])
-        elif expires is not None and world.clock < expires and vx < 0 and expires - world.clock < 16:
+        if expires is not None and world.clock >= expires and not getattr(shot, '_returning', False):
+            # Support both leftward (vx < 0) and rightward (vx > 0) boomerangs.
+            if abs(shot[2]) > 0.1 and shot[1] > 305.0:
+                shot[2] = -shot[2] * 1.12
+                shot[3] = 0.0
+                shot[1] = min(shot[1], 296.0)
+                shot[4] = world.clock + 115
+                world.effect('evac_wave', (x, y), SHOT_TINT[kind])
+        elif expires is not None and world.clock < expires and shot[1] > 305.0 and expires - world.clock < 16:
             shot[3] = -4.5
     elif kind == Round.SPORE:
         # Drifts gently and bursts into 5 shards if not shot down by the player.
@@ -132,18 +134,6 @@ def draw_round(surface, shot, camera, clock):
             effect_beam(surface, 'effects/skills/ice-link.png', tail, (x, y), 16,
                         opacity=225 if charging else 160)
         effect_sprite(surface, 'capsule', x, y, 33, 25, angle=clock // 3 * 10)
-    elif kind in BREAKABLE:
-        armed = kind == Round.ARMED_MINE
-        if armed:
-            size = 27 + 7 * (clock % 16) / 16
-            effect_sprite(surface, 'energy_shield', x, y, size, size,
-                          opacity=110 + clock % 8 * 14, tint=(255, 147, 76))
-        effect_sprite(surface, 'mine', x, y, 28, 22, angle=0 if armed else clock // 3 * 12)
-    elif kind == Round.HALO:
-        effect_sprite(surface, 'energy_shield', x, y, 19, 19, tint=(222, 166, 255))
-    elif kind == Round.BOOMERANG:
-        effect_sprite(surface, 'ice_blades', x, y, 36, 22, angle=(clock * 18) % 360,
-                      tint=SHOT_TINT[kind])
     elif kind == Round.SPORE:
         pulse = 26 + 5 * math.sin(clock * 0.22)
         effect_sprite(surface, 'energy_shield', x, y, pulse + 8, pulse + 8,
@@ -156,6 +146,18 @@ def draw_round(surface, shot, camera, clock):
                       opacity=165, tint=SHOT_TINT[kind])
         effect_sprite(surface, 'muzzle', x, y, pulse * 0.8, pulse * 0.8,
                       opacity=235, tint=(210, 250, 255))
+    elif kind in (Round.MINE, Round.BOUNCED_MINE, Round.ARMED_MINE):
+        armed = kind == Round.ARMED_MINE
+        if armed:
+            size = 27 + 7 * (clock % 16) / 16
+            effect_sprite(surface, 'energy_shield', x, y, size, size,
+                          opacity=110 + clock % 8 * 14, tint=(255, 147, 76))
+        effect_sprite(surface, 'mine', x, y, 28, 22, angle=0 if armed else clock // 3 * 12)
+    elif kind == Round.HALO:
+        effect_sprite(surface, 'energy_shield', x, y, 19, 19, tint=(222, 166, 255))
+    elif kind == Round.BOOMERANG:
+        effect_sprite(surface, 'ice_blades', x, y, 36, 22, angle=(clock * 18) % 360,
+                      tint=SHOT_TINT[kind])
     else:
         art = {Round.FROST: 'ice_blades', Round.CINDER: 'amber_bolt', Round.SHARD: 'cyan_bolt'}[kind]
         effect_trail(surface, art, x, y, dx, dy, 32, 16)

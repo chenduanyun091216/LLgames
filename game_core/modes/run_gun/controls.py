@@ -1,6 +1,7 @@
 """Side-view input bindings and the room's held-button bits."""
 from collections import Counter
 from dataclasses import dataclass
+from functools import lru_cache
 
 import pygame
 
@@ -107,35 +108,31 @@ def scene_projection(target, actor):
     return SceneProjection(width, scale, (0, round(y)), camera)
 
 
-def touch_layout(canvas, *, web=False):
-    bounds = scene_bounds(canvas)
-    width, height = canvas.get_size()
-    left, top, right, bottom = config.WEB_SAFE_INSETS
+@lru_cache(maxsize=16)
+def _cached_touch_layout(width, height, insets, web):
+    bounds = pygame.Rect(0, 0, 960, 540).fit(pygame.Rect(0, 0, width, height))
+    bounds.center = (width // 2, height // 2)
+    left, top, right, bottom = insets
     safe = pygame.Rect(left, top, width - left - right, height - top - bottom)
     portrait = portrait_controls(height, bounds.h)
-    scale = min(1, safe.w / 480, safe.h / 360)
-    reach = 78
+    scale = min(1.0, safe.w / 480, safe.h / 360)
     if portrait:
-        # Keep the combat cluster below the central play area on tablets and tall phones.
-        space = safe.bottom - bounds.bottom
-        scale = min(scale, max(.72, (space - 5) / 228))
-        reach = max(reach, min(118, space // 3))
-        if web:
-            reach = max(65, min(reach, (space - 4) / scale - 154))
-            scale = min(scale, max(.1, (space - 4) / (reach + 154)))
+        space = max(40, safe.bottom - bounds.bottom)
+        scale = min(scale, max(0.32, (space - 6) / 260.0))
 
     def button(x, y, radius):
         r = max(1, round(radius * scale))
         return pygame.Rect(round(x) - r, round(y) - r, 2 * r, 2 * r)
 
-    y = safe.bottom - reach * scale
-    move_radius = 58 if portrait or height >= 500 else 48
-    left_x = safe.left + (move_radius + (22 if portrait else 14)) * scale
-    move_y = y if portrait else safe.bottom - (move_radius + 14) * scale
+    move_radius = 48 if (portrait or height < 500) else 56
+    left_x = safe.left + (move_radius + (18 if portrait else 14)) * scale
+    move_y = safe.bottom - (move_radius + 14) * scale
     buttons = {'move': button(left_x, move_y, move_radius)}
 
     if web:
-        pause_rect = web_toolbar(canvas, touch=True)[0]
+        tscale = min(1, (width - left - right) / 480, (height - top - bottom) / 360)
+        tgap, tside = max(1, round(8 * tscale)), max(1, round(52 * tscale))
+        pause_rect = pygame.Rect(width - right - tgap - tside, top + tgap, tside, tside)
         buttons['pause'] = pause_rect
     else:
         scene_scale = bounds.w / 960
@@ -145,51 +142,63 @@ def touch_layout(canvas, *, web=False):
         pause_rect = button(safe.right - 40 * scale, pause_y, 26)
         buttons['pause'] = pause_rect
 
-    # Left side: 2x2 weapon icon grid above the joystick (Campaign/Endless style).
-    weapon_r = 22
-    weapon_step = 50 * scale
-    wx0 = safe.left + (30 if not portrait else 34) * scale
-    if portrait:
-        wy1 = move_y - (move_radius + 32) * scale
-    else:
-        wy1 = max(safe.top + 116 * scale, move_y - (move_radius + 32) * scale)
+    weapon_r = 19
+    weapon_step = 44 * scale
+    wx0 = safe.left + (28 if not portrait else 30) * scale
+    pad_top_est = move_y - (move_radius * 1.24) * scale
+    wy1 = pad_top_est - (weapon_r + 6) * scale
+    if not portrait:
+        wy1 = max(safe.top + 116 * scale, wy1)
     wy0 = wy1 - weapon_step
     for idx, wkey in enumerate(config._WEAPON_KEYS_ORDERED):
         col, row = idx % 2, idx // 2
         buttons[f'weapon:{wkey}'] = button(wx0 + col * weapon_step, wy0 + row * weapon_step, weapon_r)
 
-    # Top-right: character avatar grid (fisher + 4 elemental heroes, Campaign/Endless style).
     hero_roster = ('fisher', *config._CHAR_KEYS_ORDERED)
-    hero_r = 20
-    hero_step = 46 * scale
     if portrait:
-        hx_right = safe.right - 30 * scale
-        hy0 = move_y - (move_radius + 88) * scale
+        hero_r = 17
+        hero_step = 39 * scale
+        hx_right = safe.right - 22 * scale
+        hy0 = safe.bottom - 238 * scale
+        for idx, tag in enumerate(hero_roster):
+            hx = hx_right - (len(hero_roster) - 1 - idx) * hero_step
+            buttons[f'hero:{tag}'] = button(hx, hy0, hero_r)
     else:
+        hero_r = 19
+        hero_step = 44 * scale
         hx_right = pause_rect.left - (12 + hero_r) * scale
-        hy0 = safe.top + 28 * scale
-    for idx, tag in enumerate(hero_roster):
-        row = idx // 3
-        col = idx % 3
-        cols_in_row = 3 if row == 0 else len(hero_roster) - 3
-        hx = hx_right - (cols_in_row - 1 - col) * hero_step
-        buttons[f'hero:{tag}'] = button(hx, hy0 + row * hero_step, hero_r)
+        hy0 = safe.top + 26 * scale
+        for idx, tag in enumerate(hero_roster):
+            row = idx // 3
+            col = idx % 3
+            cols_in_row = 3 if row == 0 else len(hero_roster) - 3
+            hx = hx_right - (cols_in_row - 1 - col) * hero_step
+            buttons[f'hero:{tag}'] = button(hx, hy0 + row * hero_step, hero_r)
 
-    # Bottom-right: 3 core buttons (Shoot, Jump, Dodge) + arcing skills above + Auto-Fire at most bottom-right.
-    auto_x = safe.right - 32 * scale
-    auto_y = safe.bottom - 32 * scale
-    fire_x = safe.right - 66 * scale
-    fire_y = safe.bottom - (94 if not portrait else 96) * scale
+    auto_x = safe.right - 26 * scale
+    auto_y = safe.bottom - 26 * scale
+    fire_x = safe.right - 68 * scale
+    fire_y = safe.bottom - 104 * scale
+    use_x = max(safe.centerx + 30 * scale, fire_x - 208 * scale)
+    use_y = safe.bottom - 44 * scale if use_x <= fire_x - 204 * scale else safe.bottom - 110 * scale
+    if use_y < safe.bottom - 80 * scale:
+        use_x = fire_x - 150 * scale
+        use_y = fire_y - 106 * scale
     return buttons | {
-        'auto_fire': button(auto_x, auto_y, 25),
-        'shoot': button(fire_x, fire_y, 42),
-        'jump': button(fire_x - 86 * scale, safe.bottom - 52 * scale, 35),
-        'dodge': button(fire_x - 158 * scale, safe.bottom - 50 * scale, 32),
-        'use': button(fire_x - 224 * scale, safe.bottom - 48 * scale, 28),
-        'skill1': button(fire_x - 90 * scale, fire_y - 66 * scale, 31),
-        'skill2': button(fire_x - 14 * scale, fire_y - 82 * scale, 31),
-        'skill3': button(fire_x - 162 * scale, fire_y - 54 * scale, 29),
+        'auto_fire': button(auto_x, auto_y, 21),
+        'shoot': button(fire_x, fire_y, 39),
+        'jump': button(fire_x - 84 * scale, safe.bottom - 48 * scale, 32),
+        'dodge': button(fire_x - 150 * scale, safe.bottom - 46 * scale, 28),
+        'use': button(use_x, use_y, 25),
+        'skill1': button(fire_x - 84 * scale, fire_y - 68 * scale, 28),
+        'skill2': button(fire_x - 10 * scale, fire_y - 84 * scale, 28),
+        'skill3': button(fire_x - 150 * scale, fire_y - 50 * scale, 25),
     }
+
+
+def touch_layout(canvas, *, web=False):
+    width, height = canvas.get_size()
+    return dict(_cached_touch_layout(width, height, tuple(config.WEB_SAFE_INSETS), bool(web)))
 
 
 def web_stick_area(canvas, stick):
@@ -227,5 +236,6 @@ def command_for(bindings, key):
     return {
         DESKTOP_BATTLE_KEYS['pause']: ('pause', None), pygame.K_p: ('pause', None),
         DESKTOP_BATTLE_KEYS['auto_fire']: ('auto_fire', None),
+        pygame.K_LSHIFT: ('dodge', None), pygame.K_RSHIFT: ('dodge', None),
         pygame.K_TAB: ('weapon', None), pygame.K_c: ('hero', None),
     }.get(key, (None, None))

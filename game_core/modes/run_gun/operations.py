@@ -174,14 +174,17 @@ class Operations:
                 return
         elif spec.task == 'command':
             squad = [unit for unit in world.units if unit.get('operation') == self.index]
-            chief = next(unit for unit in squad if 'command_shield' in unit)
-            self.remaining = sum(unit['hp'] > 0 for unit in squad if unit is not chief)
-            if self.remaining == 0 and chief['command_shield']:
-                chief['command_shield'] = False
-                self.wave = 2
-                world.effect('evac_shield_break', (chief['x'], chief['y']), (139, 233, 254), heavy=True)
-            if chief['hp'] > 0:
-                return
+            chief = next((unit for unit in squad if 'command_shield' in unit), None)
+            if chief is None:
+                self.remaining = 0
+            else:
+                self.remaining = sum(unit['hp'] > 0 for unit in squad if unit is not chief)
+                if self.remaining == 0 and chief['command_shield']:
+                    chief['command_shield'] = False
+                    self.wave = 2
+                    world.effect('evac_shield_break', (chief['x'], chief['y']), (139, 233, 254), heavy=True)
+                if chief['hp'] > 0:
+                    return
         elif spec.task == 'assault':
             self.remaining = sum(unit['hp'] > 0 and unit.get('operation') == self.index for unit in world.units)
             if self.remaining:

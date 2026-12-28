@@ -90,6 +90,11 @@ def nine_slice(name, size, radius, color):
             dims = dx[i+1]-dx[i], dy[j+1]-dy[j]
             if min(dims) > 0:
                 image.blit(pygame.transform.smoothscale(patch, dims), (dx[i], dy[j]))
+    if pygame.display.get_surface() is not None:
+        try:
+            return image.convert_alpha()
+        except pygame.error:
+            pass
     return image
 
 
@@ -101,6 +106,11 @@ def panel_image(w, h, edge, fill, radius, alpha, stroke=1):
     highlight.blit(image, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
     image.blit(highlight, (0, 0))
     image.blit(nine_slice('panel_edge', size, radius, edge), (0, 0))
+    if pygame.display.get_surface() is not None:
+        try:
+            return image.convert_alpha()
+        except pygame.error:
+            pass
     return image
 
 
@@ -133,10 +143,21 @@ def progress_ring(target, rect, track, color, progress, *, reverse=False):
     box, blit = pixels(target, rect)
     if min(box.size) <= 0:
         return
-    for step, tint in ((96, track), (round(96 * min(1, max(0, progress))), color)):
+    # Quantize to 32 ring steps (every 3 frames of the 96-frame atlas) to cut cache churn by 3x.
+    filled = round(32 * min(1, max(0, progress))) * 3
+    for step, tint in ((96, track), (filled, color)):
         if step:
             art = tinted(ring_frame(step, reverse), tint)
             blit(scale_surface_cached(art, box.size), box)
+
+
+def clear_caches():
+    _load_skin.cache_clear()
+    tinted.cache_clear()
+    _large_scrim.cache_clear()
+    nine_slice.cache_clear()
+    panel_image.cache_clear()
+    ring_frame.cache_clear()
 
 
 def dialog_rule(target, color, start, end):

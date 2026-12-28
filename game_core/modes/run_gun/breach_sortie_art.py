@@ -6,6 +6,7 @@ import pygame
 
 from ...asset_loader import cover_image_asset, image_asset, image_variant, scale_surface_cached
 from ... import bitmap_ui
+from .art import fit_size
 from .breach_sorties import (BELLS, CASES, CRADLE, CRANES, DAVIT, DOCK_END, FANS, FUSE_TICKS,
                              GAPS, LOWER, MINES, SALVAGE_SILLS, SILLS, SUB_END, UPPER, VENTS,
                              WORKER, clamp)
@@ -29,14 +30,17 @@ def swim_frame(role, w, h, reverse):
     actor = image_asset(f'modes/run_gun/{role}_low.png')
     if actor is None:
         return None
-    image = pygame.transform.rotate(scale_surface_cached(actor, (w,h)), -64)
+    fw, fh = fit_size(actor, w, h)
+    image = pygame.transform.rotate(scale_surface_cached(actor, (round(fw), round(fh))), -64)
     return reflected(image) if reverse else image
 
 
-def pic(s, asset, x, y, w, h, reverse=False):
+def pic(s, asset, x, y, w, h, reverse=False, *, keep_aspect=False):
     art = image_asset(asset)
     if art is None:
         return
+    if keep_aspect:
+        w, h = fit_size(art, w, h)
     scaled = scale_surface_cached(art, (s.length(w), s.length(h)))
     if reverse:
         scaled = reflected(scaled)
@@ -94,8 +98,11 @@ def worker(s, e, x, swimming=False):
     climbing = e.phase in ('wire', 'armed') and UPPER < e.y < LOWER
     pose = (climb_pose(e.y) if climbing else 'low' if e.riding >= 0
             else 'run' if e.tick // 8 % 2 else 'idle')
-    pic(s, hero_asset(getattr(e, 'operator', None), pose), x, e.y - (26 if climbing else 22),
-        39 if climbing else 36, 55 if climbing else 45, e.facing < 0)
+    asset = hero_asset(getattr(e, 'operator', None), pose)
+    art = image_asset(asset)
+    h = 55 if climbing else 45
+    w = h * art.get_width() / art.get_height() if art is not None else (39 if climbing else 36)
+    pic(s, asset, x, e.y - (26 if climbing else 22), w, h, e.facing < 0)
 
 
 def sub(s, x, y, tick, face=1):
@@ -142,7 +149,10 @@ def draw_tunnel(s, e):
             scenery_link(s, 'cable', (450, 178), (436, 240), 6)
             platform(s,622,713,405,12)
             tag(s,739,320,'交互 · 登艇',MINT,91)
-        pic(s,f"modes/run_gun/{getattr(e, 'operator', 'fisher')}_run.png",e.x,378,37,54,e.facing<0)
+        op_asset = f"modes/run_gun/{getattr(e, 'operator', 'fisher')}_run.png"
+        op_art = image_asset(op_asset)
+        op_w = 54 * op_art.get_width() / op_art.get_height() if op_art is not None else 44
+        pic(s, op_asset, e.x, 378, op_w, 54, e.facing < 0)
         if e.pier_trace and e.tick-e.last_shot < 5:
             start_x, end_x = e.pier_trace
             effect_beam(s, 'amber_bolt', (start_x, 377), (end_x, 378), 12)
@@ -184,7 +194,7 @@ def draw_tunnel(s, e):
         wx, wy=e.eel_position(i)
         xx=wx-cam
         if hp and s.visible.left - 80 < xx < s.visible.right + 60:
-            pic(s,'enemies/enemy_mecha_eel.png',xx,wy,74,42,e.x>wx)
+            pic(s, 'enemies/enemy_mecha_eel.png', xx, wy, 74, 56, e.x > wx, keep_aspect=True)
             age=e.tick-e.pulse[i]
             if age < 0:
                 effect_sprite(s, 'energy_shield', xx, wy, 62, 45, opacity=124)
@@ -219,7 +229,7 @@ def draw_tunnel(s, e):
             else:
                 scenery_link(s, 'cable', (xx, wy + 21), (xx - 2, 472), 2)
                 pic(s,'modes/run_gun/lift.png',xx,wy,53,62)
-                pic(s,'modes/run_gun/ice_low.png',xx,wy+3,22,28)
+                pic(s, 'modes/run_gun/ice_low.png', xx, wy + 3, 26, 28, keep_aspect=True)
                 tag(s,xx,wy-60,'交互 · 拖救潜钟',MINT,116)
                 if i == e.bell and e.cable:
                     scenery_link(s, 'cable', (e.x - cam, e.y), (xx, wy), 2)
@@ -269,7 +279,7 @@ def draw_davit(s,e,cam):
     scenery_sprite(s, 'dock_hook',(hx-11,hy-12,22,26))
     if not e.saved:
         wx,wy=(hx,hy+12) if e.lifted else (WORKER[0]-cam, WORKER[1])
-        pic(s,'modes/run_gun/fire_low.png',wx,wy-5,34,39)
+        pic(s, 'modes/run_gun/fire_low.png', wx, wy - 5, 34, 39, keep_aspect=True)
         bitmap_ui.stamp(s, 'ring', (wx-24,wy,48,14), AMBER)
     cx,cy=CRADLE[0]-cam,CRADLE[1]
     scenery_sprite(s, 'crane_truss',(cx-28,cy-12,56,23))
