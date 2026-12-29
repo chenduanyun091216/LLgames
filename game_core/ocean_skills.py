@@ -11,7 +11,7 @@ from .minion_warning_art import (draw_bubble, draw_cast_flash, draw_charge_path,
                                  draw_minion_burst, draw_minion_link, draw_minion_ring, draw_minion_wake,
                                  draw_muzzle_cue)
 from .render import Draw, RenderSurface, blit_effect, effect_layer
-from .skill_art import draw_sprite, skill_image, skill_sprite
+from .skill_art import _fade_cached, draw_sprite, skill_image, skill_sprite
 from .visuals import draw_electric_arc, draw_glow
 
 
@@ -74,6 +74,7 @@ _SHOT_OUTLINES = {
     'sand_wave': ((-11, 1), (-9, -1), (-5, -4), (-2, -7), (2, -6), (6, -4), (10, -1), (11, 1),
                   (9, 5), (4, 7), (-4, 7), (-9, 5)),
 }
+_OUTLINE_BASE_RADIUS = {name: max(math.hypot(x, y) for x, y in pts) for name, pts in _SHOT_OUTLINES.items()}
 _SHOT_TEXTURES = {
     'arrow': 'water_arrow', 'blade': 'claw_blade', 'ripple': 'tail_ripple', 'fist': 'mantis_wave',
     'ink': 'octopus_ink', 'star': 'star_spine', 'ember': 'sea_cucumber_ember', 'pearl': 'pearl',
@@ -193,6 +194,15 @@ def _blit_ocean_image(surface, stem, center, size, angle=0, opacity=255):
     blit = surface.blit_pixels if rendered else surface.blit
     pos = fitted.get_rect(center=center).topleft
     if opacity < 255:
+        if opacity <= 0:
+            return True
+        if fitted.get_width() * fitted.get_height() >= 2048:
+            faded, blit_alpha = _fade_cached(fitted, opacity)
+            if faded is None:
+                return True
+            if blit_alpha >= 255:
+                blit(faded, pos)
+                return True
         prev_alpha = fitted.get_alpha()
         fitted.set_alpha(opacity)
         try:
@@ -467,7 +477,10 @@ class OceanSkillShot(BossProjectile):
         _, outline = _shot_style(self.shape, self.tint)
         radius = _SHOT_CIRCLES.get(outline)
         if radius is None:
-            radius = max(math.hypot(x, y) for x, y in _SHOT_OUTLINES[outline])
+            radius = _OUTLINE_BASE_RADIUS.get(outline)
+            if radius is None:
+                radius = max(math.hypot(x, y) for x, y in _SHOT_OUTLINES[outline])
+                _OUTLINE_BASE_RADIUS[outline] = radius
         self.r = round(radius * _SHOT_CONTACT_SIZE * max(self._scale()))
 
     def update(self, target_x=None, target_y=None):
@@ -534,12 +547,12 @@ class OceanSkillShot(BossProjectile):
         if getattr(self, 'strike_spent', False):
             return False
         center = (round(self.x), round(self.y))
+        dx = max(rect.left - center[0], center[0] - (rect.right - 1), 0)
+        dy = max(rect.top - center[1], center[1] - (rect.bottom - 1), 0)
+        if dx * dx + dy * dy > self.r * self.r:
+            return False
         _, outline = _shot_style(self.shape, self.tint)
         if outline in _SHOT_CIRCLES:
-            dx = max(rect.left - center[0], center[0] - (rect.right - 1), 0)
-            dy = max(rect.top - center[1], center[1] - (rect.bottom - 1), 0)
-            if dx * dx + dy * dy > self.r * self.r:
-                return False
             if outline not in _SHOT_RINGS:
                 return True
             outer_x = max(abs(rect.left - center[0]), abs(rect.right - 1 - center[0]))

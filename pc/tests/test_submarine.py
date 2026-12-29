@@ -319,16 +319,17 @@ class SubmarineTests(unittest.TestCase):
             self.assertEqual([tuple(point) for point in remote.trail], authoritative.trail)
         presentation.draw()
 
-    def test_hit_grants_one_second_invincibility_and_blinks_player_and_submarine(self):
+    def test_hit_grants_half_second_invincibility_and_blinks_player_and_submarine(self):
         from game_core.game import HIT_INVINCIBILITY_MS, INVINCIBLE_BLINK_MS
 
         game = Game()
         game._start_game('medium')
+        game.level_title_until = 0
         game._damage_player(1920, 1, 'test')
         self.assertEqual(game.player_invincible_until, 1920 + HIT_INVINCIBILITY_MS)
-        self.assertEqual(HIT_INVINCIBILITY_MS, 1000)
+        self.assertEqual(HIT_INVINCIBILITY_MS, 500)
         hp_after_hit = game.player_hp
-        game._damage_player(2919, 1, 'test')
+        game._damage_player(2419, 1, 'test')
         self.assertEqual(game.player_hp, hp_after_hit)
 
         with patch.object(game.player, 'draw') as draw_player:
@@ -347,8 +348,8 @@ class SubmarineTests(unittest.TestCase):
         hull = self.board(game, game.player, 3000)
         game._damage_player(4000, 1, 'test')
         self.assertEqual(hull.hits_left, 2)
-        self.assertEqual(game.player_invincible_until, 5000)
-        game._damage_player(4999, 1, 'test')
+        self.assertEqual(game.player_invincible_until, 4500)
+        game._damage_player(4499, 1, 'test')
         self.assertEqual(hull.hits_left, 2)
         with patch.object(hull, 'draw') as draw_sub:
             config.campaign_time_ms = 4000
@@ -357,10 +358,10 @@ class SubmarineTests(unittest.TestCase):
             config.campaign_time_ms = 4000 + INVINCIBLE_BLINK_MS
             game.draw()
             self.assertEqual(draw_sub.call_count, 1)
-            config.campaign_time_ms = 5000
+            config.campaign_time_ms = 4500
             game.draw()
             self.assertEqual(draw_sub.call_count, 2)
-        game._damage_player(5000, 1, 'test')
+        game._damage_player(4500, 1, 'test')
         self.assertEqual(hull.hits_left, 1)
 
     def test_pilot_avatar_renders_for_all_roles_and_caches(self):
@@ -405,3 +406,64 @@ class SubmarineTests(unittest.TestCase):
             config.campaign_time_ms = 5000
             game.draw()
             dial_spy.assert_not_called()
+
+    def test_purchase_cost_steps_up_and_caps_at_100(self):
+        for infinite in (False, True):
+            with self.subTest(infinite=infinite):
+                game = Game()
+                if infinite:
+                    game._begin_infinite_run()
+                else:
+                    game._start_game('medium')
+                expected_costs = (25, 50, 75, 100, 100)
+                game.player.gold = sum(expected_costs)
+
+                # Drop does not count as a purchase.
+                self.break_chest(game, 200, .1)
+                self.assertIsNotNone(game.submarine)
+                self.assertEqual(game._submarine_cost(), 25)
+                # Cannot buy while a submarine is already active.
+                gold_before = game.player.gold
+                game._buy_submarine()
+                self.assertEqual(game.player.gold, gold_before)
+                self.assertEqual(game.submarine_purchases, 0)
+                game._reset_submarine()
+
+                for index, expected in enumerate(expected_costs):
+                    self.assertEqual(game._submarine_cost(), expected)
+                    gold_before = game.player.gold
+                    game._buy_submarine()
+                    self.assertEqual(game.player.gold, gold_before - expected)
+                    self.assertEqual(game.submarine_purchases, index + 1)
+                    self.assertIsNotNone(game.submarine)
+                    game._reset_submarine()
+
+                # Insufficient gold does not advance purchase count or cost.
+                game.player.gold = 99
+                game._buy_submarine()
+                self.assertIsNone(game.submarine)
+                self.assertEqual(game.player.gold, 99)
+                self.assertEqual(game.submarine_purchases, len(expected_costs))
+                self.assertEqual(game._submarine_cost(), 100)
+
+                # New run resets submarine purchase count.
+                if infinite:
+                    game._begin_infinite_run()
+                else:
+                    game._begin_run()
+                self.assertEqual(game.submarine_purchases, 0)
+                self.assertEqual(game._submarine_cost(), 25)
+
+    def test_retry_level_restores_submarine_purchases_checkpoint(self):
+        game = Game()
+        game._start_game('medium')
+        game.player.gold = 200
+        game._buy_submarine()
+        self.assertEqual((game.submarine_purchases, game._submarine_cost()), (1, 50))
+        game._reset_submarine()
+        game._save_level_checkpoint(1000)
+
+        game._buy_submarine()
+        self.assertEqual((game.submarine_purchases, game._submarine_cost()), (2, 75))
+        game._retry_level()
+        self.assertEqual((game.submarine_purchases, game._submarine_cost()), (1, 50))

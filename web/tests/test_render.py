@@ -315,3 +315,23 @@ class RenderTests(unittest.TestCase):
         rendered.composite_onto(target, offset=(19, 23), blit_flags=0)
         self.assertEqual(pygame.image.tobytes(target, 'RGB'), pygame.image.tobytes(expected, 'RGB'))
         self.assertFalse(foreground.get_bounding_rect())
+
+    def test_niu_boss_draws_all_three_lightning_bolts_on_render_surface(self):
+        from game_core import config
+        from game_core.bosses.special import NiuBoss
+
+        pygame.font.init()
+        self.addCleanup(pygame.font.quit)
+        self.addCleanup(setattr, config, 'campaign_time_ms', config.campaign_time_ms)
+        config.campaign_time_ms = 2000
+        boss = NiuBoss(config.BOSS_DEFS[6], config.DIFFICULTY_PRESETS['medium'])
+        boss.x, boss.y = 480, 120
+        boss.lightning_xs = (200, 480, 760)
+        boss.lightning_warning_until = 1500
+        boss.lightning_until = 3000
+        pixels = pygame.Surface((960, 720), pygame.SRCALPHA)
+        rendered = RenderSurface(pixels, (960, 720), (960, 720), (0, 0))
+        boss.draw(rendered)
+        for x in boss.lightning_xs:
+            column = pixels.subsurface((x - 40, 300, 80, 360))
+            self.assertTrue(column.get_bounding_rect(), f'expected lightning bolt at x={x}')

@@ -42,6 +42,20 @@ NAMEPLATE_SPECS = {
         'color': (255, 120, 40),
         'bg': (54, 26, 16),
     },
+    'radiation_airstrike': {
+        'char': 'radiation',
+        'badge': '空中打击',
+        'sub': '辐射 · 轰炸机支援',
+        'color': (192, 128, 255),
+        'bg': (34, 16, 62),
+    },
+    'titan_mech': {
+        'char': 'water',
+        'badge': '泰坦机甲',
+        'sub': '重装变身 · 地形破坏启动',
+        'color': (96, 244, 255),
+        'bg': (12, 34, 52),
+    },
 }
 
 _SURFACE_BUILDERS = {
@@ -156,7 +170,42 @@ def _active_item(items, now):
     return latest
 
 
-def draw_nameplate(screen, items, now, *, has_boss_hud=False, font_badge=None, font_sub=None):
+@lru_cache(maxsize=16)
+def _cached_pill_mask(w, h):
+    mask = pygame.Surface((w, h), pygame.SRCALPHA)
+    pygame.draw.rect(mask, (255, 255, 255, 255), (0, 0, w, h), border_radius=h // 2)
+    return mask
+
+
+@lru_cache(maxsize=32)
+def _cached_assembled_pill(pill_w, pill_h, bg, color, avatar_d, pad_left, avatar_gap, slot_gap,
+                           line_gap, char_key, avatar_inset, badge_text, slot_text, sub_text, badge_px, sub_px):
+    layer = _cached_pill_chrome(pill_w, pill_h, bg, color, avatar_d, pad_left).copy()
+    cx = pad_left + avatar_d // 2
+    cy = pill_h // 2
+    avatar = _cached_avatar(char_key, max(4, avatar_d - avatar_inset))
+    if avatar is not None:
+        layer.blit(avatar, (cx - avatar.get_width() // 2, cy - avatar.get_height() // 2))
+    ring = _cached_avatar_ring(avatar_d, color)
+    layer.blit(ring, (cx - ring.get_width() // 2, cy - ring.get_height() // 2))
+    badge_surf = _cached_text(badge_text, badge_px, 'medium', (255, 255, 255))
+    slot_surf = _cached_text(slot_text, sub_px, 'medium', color)
+    sub_surf = _cached_text(sub_text, sub_px, 'regular', (226, 240, 248))
+    tx = pad_left + avatar_d + avatar_gap
+    top_h = max(badge_surf.get_height(), slot_surf.get_height())
+    sub_h = sub_surf.get_height()
+    block_y = (pill_h - (top_h + line_gap + sub_h)) // 2
+    layer.blit(badge_surf, (tx, block_y + (top_h - badge_surf.get_height()) // 2))
+    layer.blit(slot_surf, (tx + badge_surf.get_width() + slot_gap, block_y + (top_h - slot_surf.get_height()) // 2))
+    layer.blit(sub_surf, (tx, block_y + top_h + line_gap))
+    return layer
+
+
+_SHEEN_SCRATCH = {}
+
+
+def draw_nameplate(screen, items, now, *, has_boss_hud=False, font_badge=None, font_sub=None,
+                   center_x=None, top_y=None):
     """Draw the latest active compact nameplate pill at center-upper position in native pixel resolution."""
     item = _active_item(items, now)
     if item is None or screen is None:
@@ -209,62 +258,78 @@ def draw_nameplate(screen, items, now, *, has_boss_hud=False, font_badge=None, f
     avatar_gap = px(9)
     slot_gap = px(6)
     pad_right = px(14)
+    line_gap = px(1)
+    avatar_inset = px(2)
 
     top_row_w = badge_surf.get_width() + slot_gap + slot_surf.get_width()
     text_w = max(top_row_w, sub_surf.get_width())
     max_w = px(max(140, config.SCREEN_WIDTH - 24))
     pill_w = min(max_w, pad_left + avatar_d + avatar_gap + text_w + pad_right)
 
-    layer = _cached_pill_chrome(pill_w, pill_h, bg, color, avatar_d, pad_left).copy()
-
-    # Diagonal sheen sweep right after entry (skipped in reduced_effects mode).
-    if not config.reduced_effects and 60 <= elapsed <= _SHEEN_MS:
+    in_sheen = not config.reduced_effects and 60 <= elapsed <= _SHEEN_MS
+    if in_sheen:
+        # Compose into a reusable scratch surface during the brief 660ms sheen sweep.
+        scratch = _SHEEN_SCRATCH.get((pill_w, pill_h))
+        if scratch is None:
+            if len(_SHEEN_SCRATCH) >= 4:
+                _SHEEN_SCRATCH.clear()
+            scratch = (pygame.Surface((pill_w, pill_h), pygame.SRCALPHA),
+                       pygame.Surface((pill_w, pill_h), pygame.SRCALPHA))
+            _SHEEN_SCRATCH[(pill_w, pill_h)] = scratch
+        layer, sheen = scratch
+        layer.fill((0, 0, 0, 0))
+        layer.blit(_cached_pill_chrome(pill_w, pill_h, bg, color, avatar_d, pad_left), (0, 0))
         sheen_t = (elapsed - 60) / (_SHEEN_MS - 60)
         sheen_w = px(22)
         slant = px(14)
         sheen_x = round(-sheen_w * 1.6 + sheen_t * (pill_w + sheen_w * 3.2))
-        sheen = pygame.Surface((pill_w, pill_h), pygame.SRCALPHA)
+        sheen.fill((0, 0, 0, 0))
         pygame.draw.polygon(
             sheen,
             (255, 255, 255, round(50 * (1 - abs(sheen_t - 0.5) * 2))),
             [(sheen_x, 0), (sheen_x + sheen_w, 0), (sheen_x + sheen_w - slant, pill_h), (sheen_x - slant, pill_h)],
         )
-        mask = pygame.Surface((pill_w, pill_h), pygame.SRCALPHA)
-        pygame.draw.rect(mask, (255, 255, 255, 255), layer.get_rect(), border_radius=pill_h // 2)
-        sheen.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+        sheen.blit(_cached_pill_mask(pill_w, pill_h), (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
         layer.blit(sheen, (0, 0))
-
-    # Crisp circular avatar + supersampled glowing ring.
-    cx = pad_left + avatar_d // 2
-    cy = pill_h // 2
-    avatar = _cached_avatar(item['char'], max(4, avatar_d - px(2)))
-    if avatar is not None:
-        layer.blit(avatar, (cx - avatar.get_width() // 2, cy - avatar.get_height() // 2))
-    ring = _cached_avatar_ring(avatar_d, color)
-    layer.blit(ring, (cx - ring.get_width() // 2, cy - ring.get_height() // 2))
-
-    # Vertically balanced two-line native typography.
-    tx = pad_left + avatar_d + avatar_gap
-    top_h = max(badge_surf.get_height(), slot_surf.get_height())
-    sub_h = sub_surf.get_height()
-    line_gap = px(1)
-    block_y = (pill_h - (top_h + line_gap + sub_h)) // 2
-    layer.blit(badge_surf, (tx, block_y + (top_h - badge_surf.get_height()) // 2))
-    layer.blit(slot_surf, (tx + badge_surf.get_width() + slot_gap, block_y + (top_h - slot_surf.get_height()) // 2))
-    layer.blit(sub_surf, (tx, block_y + top_h + line_gap))
-
-    if alpha_factor < 0.999:
-        layer.set_alpha(max(0, min(255, round(alpha_factor * 255))))
+        cx = pad_left + avatar_d // 2
+        cy = pill_h // 2
+        avatar = _cached_avatar(item['char'], max(4, avatar_d - avatar_inset))
+        if avatar is not None:
+            layer.blit(avatar, (cx - avatar.get_width() // 2, cy - avatar.get_height() // 2))
+        ring = _cached_avatar_ring(avatar_d, color)
+        layer.blit(ring, (cx - ring.get_width() // 2, cy - ring.get_height() // 2))
+        tx = pad_left + avatar_d + avatar_gap
+        top_h = max(badge_surf.get_height(), slot_surf.get_height())
+        sub_h = sub_surf.get_height()
+        block_y = (pill_h - (top_h + line_gap + sub_h)) // 2
+        layer.blit(badge_surf, (tx, block_y + (top_h - badge_surf.get_height()) // 2))
+        layer.blit(slot_surf, (tx + badge_surf.get_width() + slot_gap, block_y + (top_h - slot_surf.get_height()) // 2))
+        layer.blit(sub_surf, (tx, block_y + top_h + line_gap))
+    else:
+        layer = _cached_assembled_pill(
+            pill_w, pill_h, bg, color, avatar_d, pad_left, avatar_gap, slot_gap,
+            line_gap, item['char'], avatar_inset, badge_text, slot_text, sub_text, badge_px, sub_px,
+        )
 
     safe_top = config.WEB_SAFE_INSETS[1]
-    base_y = safe_top + (boss_hud.HEIGHT + 6 if has_boss_hud else 10)
+    base_y = top_y if top_y is not None else safe_top + (boss_hud.HEIGHT + 6 if has_boss_hud else 10)
     logical_w = pill_w / scale
     logical_h = pill_h / scale
-    logical_x = config.SCREEN_WIDTH / 2 - logical_w / 2
+    anchor_x = center_x if center_x is not None else config.SCREEN_WIDTH / 2
+    logical_x = anchor_x - logical_w / 2
     logical_y = base_y + offset_y
 
-    if is_render:
-        screen.blit_pixels(layer, screen.point((logical_x, logical_y)))
-    else:
-        screen.blit(layer, (round(logical_x), round(logical_y)))
+    prev_alpha = layer.get_alpha()
+    if alpha_factor < 0.999:
+        layer.set_alpha(max(0, min(255, round(alpha_factor * 255))))
+    elif prev_alpha is not None:
+        layer.set_alpha(None)
+    try:
+        if is_render:
+            screen.blit_pixels(layer, screen.point((logical_x, logical_y)))
+        else:
+            screen.blit(layer, (round(logical_x), round(logical_y)))
+    finally:
+        if not in_sheen and alpha_factor < 0.999:
+            layer.set_alpha(prev_alpha)
     return pygame.Rect(round(logical_x), round(logical_y), round(logical_w), round(logical_h))

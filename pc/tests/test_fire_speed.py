@@ -24,7 +24,7 @@ class FireSpeedTests(unittest.TestCase):
         config.campaign_time_ms = 10000
 
     def shot_gap(self, weapon, bonus=0, level=0):
-        delay = math.ceil(config.WEAPON_DEFS[weapon].fire_rate / .70)
+        delay = config.WEAPON_DEFS[weapon].fire_rate
         if weapon == 'rifle':
             delay /= 1 + config.RIFLE_SPEED_PER_LEVEL * level
         return math.ceil(delay / (1 + bonus))

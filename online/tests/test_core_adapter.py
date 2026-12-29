@@ -122,7 +122,7 @@ class CoOpRulesTests(unittest.TestCase):
                     self.assertEqual([p['weapon_upgrades']['pistol'] for p in world['players']], [inherited] * 4)
                     self.assertIsNone(game._weapon_upgrade_cost('pistol'))
                     previous = shooter.last_shot_time
-                    base_gap = math.ceil(config.WEAPON_DEFS['pistol'].fire_rate / .70)
+                    base_gap = config.WEAPON_DEFS['pistol'].fire_rate
                     gap = math.ceil(base_gap / (1 + config.PISTOL_SPEED_BONUS)) if inherited else base_gap
                     self.assertFalse(shooter.can_shoot(previous + gap - 1))
                     self.assertTrue(shooter.can_shoot(previous + gap))
@@ -136,11 +136,12 @@ class CoOpRulesTests(unittest.TestCase):
                     self.assertGreaterEqual(shooter.last_shot_time - previous, gap)
                     self.assertLess(shooter.last_shot_time - previous, gap + 17)
                     self.assertEqual(len(game.bullets), 2 if inherited == 3 else 1)
-                    self.assertEqual(len({bullet.x for bullet in game.bullets}), len(game.bullets))
+                    self.assertEqual(len({bullet.x for bullet in game.bullets}), 1)
+                    self.assertEqual(len({bullet.y for bullet in game.bullets}), len(game.bullets))
                     for bullet in game.bullets:
                         self.assertIs(bullet.source_player, shooter)
                         self.assertEqual((bullet.weapon_name, bullet.angle), ('pistol', 0))
-                        self.assertAlmostEqual(bullet.damage, (1, 1, 1.2, .84)[inherited])
+                        self.assertAlmostEqual(bullet.damage, (1, 1, 1.2, .96)[inherited])
 
     def test_four_player_pistol_counts_downed_teammates_and_updates_when_a_seat_changes(self):
         game = OnlineGame(mode='infinite', player_slots=(1, 2, 3))
@@ -430,7 +431,7 @@ class CoOpRulesTests(unittest.TestCase):
                 self.assertEqual((p1.temp_hp_until, p2.temp_hp_until),
                                  (0, 15000 if mode == 'infinite' else 8000))
                 self.assertEqual([p for p, _ in game.water_heal_effects], [p1, p2])
-                base_gap = math.ceil(config.WEAPON_DEFS['pistol'].fire_rate / .70)
+                base_gap = config.WEAPON_DEFS['pistol'].fire_rate
                 for p in (p1, p2):
                     self.assertEqual(p.invincible_until, 2000 if mode == 'infinite' else 800)
                     p.last_shot_time = 0

@@ -269,7 +269,7 @@ class DesktopGameTests(unittest.TestCase):
         self.assertNotIn('upgrade:shotgun', game._mobile_shop_rects())
         self.assertNotIn('upgrade:pistol', game._mobile_shop_rects())
         game._shoot(10000)
-        total_damage = len(game.bullets) * 2.08
+        total_damage = len(game.bullets) * (1 + 3 * config.SHOTGUN_DAMAGE_PER_LEVEL)
         self.assertAlmostEqual(sum(b.damage for b in game.bullets), total_damage)
         self.assertAlmostEqual(sum(b.damage for b in game.bullets if abs(b.angle) <= 6), total_damage * .6)
 
@@ -277,12 +277,13 @@ class DesktopGameTests(unittest.TestCase):
         game.player.current_weapon = 'rifle'
         game.player.gold = 200
         game.player.last_shot_time = 10000
-        self.assertFalse(game.player.can_shoot(10225))
+        lv3_gap = math.ceil(config.WEAPON_DEFS['rifle'].fire_rate / (1 + 3 * config.RIFLE_SPEED_PER_LEVEL))
+        self.assertFalse(game.player.can_shoot(10000 + lv3_gap))
         for _ in range(3):
             game._upgrade_weapon('rifle')
-        self.assertTrue(game.player.can_shoot(10225))
+        self.assertTrue(game.player.can_shoot(10000 + lv3_gap))
         with patch('game_core.game.random.random', return_value=.99):
-            game._shoot(10225)
+            game._shoot(10000 + lv3_gap)
         self.assertAlmostEqual(game.bullets[-1].damage, 1.3 * config.CAMPAIGN_BULLET_DAMAGE['rifle'])
 
         game.player.current_weapon = 'sniper'
@@ -322,7 +323,7 @@ class DesktopGameTests(unittest.TestCase):
         game.player.current_weapon = 'sniper'
         game.player.gold = 200
         for level, blast_damage in enumerate(config.SNIPER_MISSILE_DAMAGE, 1):
-            child_damage = blast_damage / 2
+            child_damage = blast_damage * config.SNIPER_SUBMISSILE_DAMAGE_MULT
             with self.subTest(level=level):
                 game.player.weapon_upgrades['sniper'] = level
                 game.player.sniper_shots = 3
@@ -382,7 +383,7 @@ class DesktopGameTests(unittest.TestCase):
                 self.assertTrue(child.sniper_can_hit_original)
                 damage_before = original.damage_taken
                 game._apply_bullet_passive(original, child, now)
-                self.assertAlmostEqual(original.damage_taken - damage_before, child.damage * .25)
+                self.assertAlmostEqual(original.damage_taken - damage_before, child.damage * config.SNIPER_RETURN_DAMAGE_MULT)
                 game._apply_bullet_passive(other, child, now)
                 self.assertAlmostEqual(other.damage_taken, child.damage)
                 break
@@ -1327,7 +1328,33 @@ class DesktopGameTests(unittest.TestCase):
                     expected_speed = wdef.speed * 0.8 * 0.9
                     for bullet in game.bullets:
                         self.assertAlmostEqual(bullet.speed, expected_speed)
-                    expected_gap = math.ceil(wdef.fire_rate / 0.70)
+                    expected_gap = wdef.fire_rate
                     game.player.last_shot_time = 10000
                     self.assertFalse(game.player.can_shoot(10000 + expected_gap - 1))
                     self.assertTrue(game.player.can_shoot(10000 + expected_gap))
+
+    def test_tab_peeks_pause_screen_while_held_and_closes_on_release(self):
+        pygame.init()
+        self.addCleanup(pygame.quit)
+        pygame.display.set_mode((960, 720))
+        game = Game(desktop_controls=True)
+        game._start_game('medium')
+        game.state = GameState.PLAYING
+        game.level_title_until = 0
+        self.assertFalse(getattr(game, 'stats_peek', False))
+
+        game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_TAB, mod=0)])
+        self.assertTrue(game.stats_peek)
+        self.assertEqual(game.state, GameState.PLAYING)
+
+        game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_TAB, mod=0, repeat=True)])
+        self.assertTrue(game.stats_peek)
+
+        game.handle_events([pygame.event.Event(pygame.KEYUP, key=pygame.K_TAB, mod=0)])
+        self.assertFalse(game.stats_peek)
+        self.assertEqual(game.state, GameState.PLAYING)
+
+        game.handle_events([pygame.event.Event(pygame.KEYDOWN, key=pygame.K_TAB, mod=0)])
+        self.assertTrue(game.stats_peek)
+        game.handle_events([pygame.event.Event(pygame.WINDOWFOCUSLOST)])
+        self.assertFalse(game.stats_peek)

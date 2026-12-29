@@ -30,8 +30,6 @@ class CrewRescueTests(unittest.TestCase):
                 self.assertNotIn(recruit, game.player.owned_characters)
                 game.keys.add(INTERACT)
                 game.step()
-                self.assertEqual(game.player.character, current)
-                game.command('hero', recruit)
                 self.assertEqual(game.player.character, recruit)
                 roster.append(recruit)
 
@@ -46,8 +44,6 @@ class CrewRescueTests(unittest.TestCase):
             self.assertNotIn(gun, game.player.owned_weapons)
             game.y = floor
             game.step()
-            self.assertEqual(game.player.current_weapon, current)
-            game.command('weapon_next')
             self.assertEqual(game.player.current_weapon, gun)
             weapons.append(gun)
             game.stage_cleared()
@@ -204,6 +200,11 @@ class CrewRescueTests(unittest.TestCase):
         world = json.loads(json.dumps(room.snapshot()))['world']
         self.assertEqual(world['owned_characters'], ['water', 'ice'])
         self.assertEqual(world['owned_weapons'], ['pistol', 'rifle'])
+        # First rescued 'ice' while it was unoccupied, so first auto-switched to 'ice'.
+        self.assertEqual(first.player.character, 'ice')
+        self.assertEqual(second.player.character, 'water')
+        select(1, 'hero')
+        self.assertIsNone(first.player.character)
         select(2, 'hero', 'ice')
         select(1, 'hero', 'water')
         self.assertEqual(second.player.character, 'ice')
@@ -227,3 +228,44 @@ class CrewRescueTests(unittest.TestCase):
         select(3, 'hero')
         select(3, 'weapon')
         self.assertEqual((third.player.character, third.player.current_weapon), ('ice', 'shotgun'))
+
+    def test_room_auto_equips_free_unlocks_and_skips_occupied_ones(self):
+        room = RunGunRoom()
+        room.start_stage(1)
+        first, second = room.actors
+        first.mission.operations.index = len(first.mission.operations.route)
+        # Stage 1 has recruit 'fire' and pickup 'shotgun'; neither is occupied initially.
+        self.assertEqual((first.player.character, first.player.current_weapon), (None, 'pistol'))
+        self.assertEqual((second.player.character, second.player.current_weapon), ('water', 'rifle'))
+
+        # If teammate is already using 'fire', rescuing 'fire' must NOT switch first.
+        second.player.character = 'fire'
+        first.x, first.y = CREW_SUPPLIES[1].sites[0]
+        second.x, second.y = first.x - 100, first.y
+        room.mode_input(1, dict(type='mode_input', x=0, y=0, held=USE))
+        room.step()
+        self.assertIn('fire', first.player.owned_characters)
+        self.assertIsNone(first.player.character)
+
+        # If teammate is already using 'shotgun', picking up 'shotgun' must NOT switch first.
+        second.player.current_weapon = 'shotgun'
+        (gun, gx, gfloor), = first.mission.weapon_pickups
+        self.assertEqual(gun, 'shotgun')
+        first.x, first.y = gx, gfloor
+        second.x, second.y = gx - 100, gfloor
+        room.mode_input(1, dict(type='mode_input', x=0, y=0, held=0))
+        room.step()
+        self.assertIn('shotgun', first.player.owned_weapons)
+        self.assertEqual(first.player.current_weapon, 'pistol')
+
+        # When pickup weapon is NOT occupied by any teammate, picker auto-switches to it.
+        room2 = RunGunRoom()
+        room2.start_stage(1)
+        p1, p2 = room2.actors
+        p1.mission.operations.index = len(p1.mission.operations.route)
+        (gun, gx, gfloor), = p1.mission.weapon_pickups
+        p1.x, p1.y = gx - 100, gfloor
+        p2.x, p2.y = gx, gfloor
+        room2.step()
+        self.assertEqual(p2.player.current_weapon, gun)
+        self.assertEqual(p1.player.current_weapon, 'pistol')

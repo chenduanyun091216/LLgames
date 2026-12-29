@@ -50,6 +50,18 @@ def status_lamp(surface, center, size, color):
     scenery_sprite(surface, 'status_lamp', (x-size/2, y-size/2, size, size), tint=color)
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=2)
+def _load_fallback_panorama(converted):
+    root = Path(ASSET_DIR)
+    harbor = root / 'backgrounds/evacuation-harbor.png'
+    image = pygame.image.load(str(harbor if harbor.is_file() else root / SCENERY / 'harbor_panorama.png'))
+    if converted:
+        try:
+            return image.convert()
+        except pygame.error:
+            return image
+    return image
+
+
 def fallback_panorama():
-    return pygame.image.load(str(Path(ASSET_DIR) / SCENERY / 'harbor_panorama.png'))
+    return _load_fallback_panorama(pygame.display.get_surface() is not None)

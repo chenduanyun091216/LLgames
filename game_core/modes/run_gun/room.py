@@ -3,10 +3,12 @@ import math
 
 from ... import config
 from ...combat_stats import CombatStats
+from .boss_patterns import boss_arena_bounds, boss_arena_camera, boss_arena_locked
 from .controls import AIM_LOCK, INTERACT, JUMP, LOCK, SHOOT, USE
 from .game import RunGun
 from .pose import aim_vector
 from .mission import REVIVE_REACH
+from .stage_mechanics import difficulty_spec
 
 
 STARTER_ROLES = (None, 'water', 'ice', 'fire', 'radiation')
@@ -20,12 +22,14 @@ class RunGunRoom:
         self.choice = False
         self.phase = 'playing'
         self.player_slots = player_slots
+        self.difficulty = options.get('difficulty', 'medium')
         self.actors = []
         self._actors_by_slot = {}
         self.score = 0
         self.combat_stats = CombatStats()
         self.cargo_secured = False
-        self.start_stage(0)
+        initial_stage = max(0, min(len(RunGun.STAGES) - 1, int(start_level) - 1))
+        self.start_stage(initial_stage)
 
     def start_stage(self, stage):
         self.stage = stage
@@ -34,7 +38,8 @@ class RunGunRoom:
         for slot in self.player_slots:
             player = previous[slot].player if slot in previous else None
             self.actors.append(RunGun(stage, player=player, auto_fire=False, slot=slot,
-                                      combat_stats=self.combat_stats, combat_id=getattr(player, 'combat_id', None)))
+                                      combat_stats=self.combat_stats, combat_id=getattr(player, 'combat_id', None),
+                                      difficulty=self.difficulty))
         self._actors_by_slot = dict(zip(self.player_slots, self.actors))
         lead = self.actors[0]
         for actor in self.actors[1:]:
@@ -46,15 +51,17 @@ class RunGunRoom:
                 equipped.append(actor)
         self._sync_party()
         hp_mult = lead.encounter.hp_scale
+        boss_mult = 1.0 + (max(1, len(self.party)) - 1) * 0.4
         for unit in lead.encounter.units:
-            unit['hp'] = unit['max_hp'] = unit['max_hp'] * hp_mult
+            mult = boss_mult if unit['kind'] == 'boss' else hp_mult
+            unit['hp'] = unit['max_hp'] = config.round_enemy_hp(unit['max_hp'] * mult)
         for crab in lead.crabs:
-            crab[1] *= hp_mult
+            crab[1] = config.round_enemy_hp(crab[1] * hp_mult)
         if len(self.party) > 2:
             for index, actor in enumerate(self.party):
                 actor.x += index * 48
                 actor.checkpoint = (actor.x, actor.y)
-        self.retries = 2
+        self.retries = difficulty_spec(self.difficulty).retries
         self.rescue = dict.fromkeys(self.player_slots, 0)
         self.camera = 0
         self.epoch += 1
@@ -62,28 +69,27 @@ class RunGunRoom:
     @staticmethod
     def _share_stage(actor, lead):
         actor.crabs, actor.mission, actor.encounter = lead.crabs, lead.mission, lead.encounter
+        actor.platforms = lead.platforms
         actor.player.owned_characters = lead.player.owned_characters
-        actor.player.owned_weapons = lead.player.owned_weapons
 
     @staticmethod
     def _assign_loadout(actor, teammates):
         player = actor.player
-        for attribute, available, owned in (
-            ('character', STARTER_ROLES, player.owned_characters),
-            ('current_weapon', config._WEAPON_KEYS_ORDERED, player.owned_weapons),
-        ):
-            occupied = {getattr(ally.player, attribute) for ally in teammates}
-            if getattr(player, attribute) not in occupied:
-                continue
-            free = [key for key in available if key not in occupied]
-            key = next((key for key in free if key is None or key in owned), free[0])
-            if key is not None and key not in owned:
-                owned.append(key)
-                if attribute == 'character':
-                    mission = actor.mission
-                    mission.crew_recruits = tuple(None if recruit == key else recruit
-                                                  for recruit in mission.crew_recruits)
-            setattr(player, attribute, key)
+        if 'pistol' not in player.owned_weapons:
+            player.owned_weapons.insert(0, 'pistol')
+        if player.current_weapon not in player.owned_weapons:
+            player.current_weapon = 'pistol'
+        occupied = {ally.player.character for ally in teammates}
+        if player.character not in occupied:
+            return
+        free = [key for key in STARTER_ROLES if key not in occupied]
+        key = next((key for key in free if key is None or key in player.owned_characters), free[0])
+        if key is not None and key not in player.owned_characters:
+            player.owned_characters.append(key)
+            mission = actor.mission
+            mission.crew_recruits = tuple(None if recruit == key else recruit
+                                          for recruit in mission.crew_recruits)
+        player.character = key
 
     def _sync_party(self):
         self.party = tuple(actor for slot, actor in self._actors_by_slot.items() if slot not in self.departed)
@@ -102,7 +108,8 @@ class RunGunRoom:
         if msg['type']=='mode_action':
             action = msg['action']
             key = msg.get('key')
-            if key is not None and key not in (config.WEAPON_DEFS if action == 'weapon' else config.CHARACTER_DEFS):
+            if key is not None and key not in (config.WEAPON_DEFS if action == 'weapon'
+                                               else (*config.CHARACTER_DEFS, 'fisher')):
                 return 'invalid_equipment'
             if self.choice and action in ('continue_solo','end_run'):
                 self.choice = False
@@ -198,6 +205,7 @@ class RunGunRoom:
                 self.rescue = dict.fromkeys(self.player_slots, 0)
             return
         world.advance(actors)
+        world.collect_pickups(actors)
         marker=max(a.marker_index for a in actors)
         for a in actors:
             if a.state=='playing':
@@ -230,10 +238,16 @@ class RunGunRoom:
                 self.rescue[slot]=0
                 world.effect('evac_objective', (a.x, a.y - 25), (133, 236, 200))
                 alive.append(a)
-        rear = min(a.x for a in alive)
-        for actor in alive:
-            actor.x = min(actor.x, rear + 720)
-        self.camera=max(0,min(leader.length-960,(rear+max(a.x for a in alive))/2-480))
+        if boss_arena_locked(world):
+            arena_left, arena_right = boss_arena_bounds(self.stage, leader.length, leader.EXIT, 960)
+            for actor in alive:
+                actor.x = max(arena_left, min(arena_right, actor.x))
+            self.camera = boss_arena_camera(leader.length, 960)
+        else:
+            rear = min(a.x for a in alive)
+            for actor in alive:
+                actor.x = min(actor.x, rear + 720)
+            self.camera = max(0, min(leader.length - 960, (rear + max(a.x for a in alive)) / 2 - 480))
         mission.advance(world, alive)
         if mission.ready(world) and all(a.in_evacuation_zone() for a in alive):
             self.cargo_secured = self.cargo_secured or mission.cargo
@@ -245,11 +259,18 @@ class RunGunRoom:
 
     def snapshot(self):
         players=[dict(slot=slot,x=a.x,y=a.y,hp=a.hp,alive=a.state=='playing',
-                      character=a.player.character,weapon=a.player.current_weapon,moving=abs(a.vx)>5,
+                      character=a.player.character,weapon=a.player.current_weapon,
+                      owned_weapons=a.player.owned_weapons.copy(),
+                      weapon_upgrades=a.player.weapon_upgrades.copy(),
+                      moving=abs(a.vx)>5,
                       cooldowns=a.cast_ready,aim=getattr(a,"aim",None),skill=a.player.animation_skill,cast=a.player.animation_skill_at,shot=a.player.last_shot_time,
                       facing=a.facing,crouching=getattr(a,'crouching',False),grounded=a.grounded,climbing=a.climbing,
                       boost=a.player.water_boost_until, guard=a.safe_until, rescue=self.rescue[slot], marker=a.marker_index,
                       support_ammo=a.support_ammo,
+                      heavy_weapon=a.heavy_weapon, heavy_ammo=a.heavy_ammo,
+                      air_buff=a.air_buff, air_buff_until=a.air_buff_until, air_shield=a.air_shield,
+                      dodge_ticks=a.dodge_ticks, dodge_cd=a.dodge_cd, melee_ticks=a.melee_ticks,
+                      mech_id=a.mech.id if a.mech is not None else None,
                       shield=(a.player.fire_shield_until, a.player.fire_shield_hits),
                       laser_until=a.radiation.laser_until, radiation=a.radiation.snapshot(), dart_charge=a.radiation.charge)
                  for slot,a in self._actors_by_slot.items() if slot not in self.departed]
@@ -269,14 +290,18 @@ class RunGunRoom:
             camera=self.camera,clock=a.encounter.clock,
             encounter=a.encounter.snapshot(self.camera),crabs=a.crabs,objectives=a.objectives,winch=a.mission.elapsed,
             winch_at=a.mission.winch_at,cargo=a.mission.cargo,cargo_secured=self.cargo_secured,score=self.score,
+            retries=self.retries,
             operations=a.mission.operations.snapshot(),
             sortie=a.mission.sortie.snapshot(),
             crew_released=a.mission.crew_released, crew_recruits=a.mission.crew_recruits,
             weapon_collected=a.mission.weapon_collected.copy(),
             owned_characters=a.player.owned_characters.copy(), owned_weapons=a.player.owned_weapons.copy(),
+            skill_nameplates=list(a.skill_nameplates),
             total_ticks=self.tick,
             effects=[*((kind, x - dx + self.camera, y, self.camera, dy, start)
                        if kind == 'airstrike_plane' else (kind, x, y, dx, dy, start)
                        for kind, x, y, dx, dy, start in a.encounter.skill_airstrike_effects()), *(e for actor in self.actors for e in actor.visible_effects())],
             bullets=rounds, bullet_styles=[(bullet.radius, bullet.color) for bullet in bullets],
-            bullet_missiles=missiles))
+            bullet_missiles=missiles,
+            bullet_air_art=[(index, bullet.air_art) for index, bullet in enumerate(bullets)
+                            if getattr(bullet, 'air_art', None)]))

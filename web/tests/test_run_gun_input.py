@@ -176,3 +176,79 @@ class RunGunWebInputTests(unittest.TestCase):
             frame([])
             self.assertEqual(messages[-1]['held'], 0)
             self.assertNotIn('aim', messages[-1])
+
+    def test_pc_hud_clicks_switch_weapons_heroes_and_cast_skills_without_stray_shot(self):
+        from game_core.modes.run_gun.hud import desktop_hud_slots
+        canvas = pygame.Surface((960, 540), pygame.SRCALPHA)
+        with patch.multiple(config, SCR=canvas, VIEW_SIZE=canvas.get_size(), VIEW_SCALE=1, VIEW_OFFSET=(0, 0)):
+            actor = RunGun(web_controls=False, touch=False, auto_fire=False)
+            actor.player.owned_weapons = ['pistol', 'rifle', 'sniper']
+            actor.player.owned_characters = ['fire', 'radiation']
+            slots = desktop_hud_slots(actor)
+            # Click sniper slot on left
+            action = actor.play_pointer_down('mouse', slots['weapon:sniper'].center)
+            self.assertEqual(action, 'weapon:sniper')
+            self.assertIsNone(actor.mouse_target)
+            actor.command(action)
+            self.assertEqual(actor.player.current_weapon, 'sniper')
+            # Click radiation avatar on right
+            action = actor.play_pointer_down('mouse', slots['hero:radiation'].center)
+            self.assertEqual(action, 'hero:radiation')
+            actor.command(action)
+            self.assertEqual(actor.player.character, 'radiation')
+            # Click fisher avatar after swap cooldown
+            actor.tick = actor.swap_ready
+            action = actor.play_pointer_down('mouse', slots['hero:fisher'].center)
+            self.assertEqual(action, 'hero:fisher')
+            actor.command(action)
+            self.assertIsNone(actor.player.character)
+
+    def test_web_touch_layout_has_left_weapons_right_heroes_core_buttons_and_bottom_right_auto_fire(self):
+        canvas = pygame.Surface((844, 390), pygame.SRCALPHA)
+        with patch.multiple(config, SCR=canvas, VIEW_SIZE=canvas.get_size(), VIEW_SCALE=1, VIEW_OFFSET=(0, 0)):
+            actor = RunGun(web_controls=True, touch=True, auto_fire=True)
+            actor.player.owned_weapons = ['pistol', 'rifle', 'shotgun', 'sniper']
+            actor.player.owned_characters = ['ice', 'water', 'fire', 'radiation']
+            actor.player.character = 'radiation'
+            buttons = actor.buttons()
+            # Weapons on left above joystick
+            for wkey in ('pistol', 'rifle', 'shotgun', 'sniper'):
+                rect = buttons[f'weapon:{wkey}']
+                self.assertLess(rect.centerx, canvas.get_width() // 2)
+                self.assertLess(rect.centery, buttons['move'].centery)
+            # Characters on right
+            for tag in ('fisher', 'ice', 'water', 'fire', 'radiation'):
+                self.assertGreater(buttons[f'hero:{tag}'].centerx, canvas.get_width() // 2)
+            # Core buttons (dodge, jump, shoot) + skills above + auto_fire at most bottom-right
+            for key in ('dodge', 'jump', 'shoot', 'auto_fire', 'skill1', 'skill2', 'skill3'):
+                self.assertIn(key, buttons)
+            self.assertGreater(buttons['auto_fire'].centerx, buttons['shoot'].centerx)
+            self.assertGreater(buttons['auto_fire'].centery, buttons['shoot'].centery)
+            self.assertLess(buttons['skill1'].centery, buttons['jump'].centery)
+            self.assertLess(buttons['skill2'].centery, buttons['shoot'].centery)
+            # Tapping dodge triggers dodge roll; tapping auto_fire toggles auto_fire
+            act = actor.play_pointer_down(1, buttons['dodge'].center)
+            self.assertEqual(act, 'dodge')
+            actor.command(act)
+            self.assertGreater(actor.dodge_ticks, 0)
+            act = actor.play_pointer_down(2, buttons['auto_fire'].center)
+            self.assertEqual(act, 'auto_fire')
+            actor.command(act)
+            self.assertFalse(actor.auto_fire)
+
+    def test_take_hit_records_hurt_tick_and_low_hp_overlays_render(self):
+        from game_core.modes.run_gun.art import draw_low_hp_vignette, draw_overhead_hp
+        canvas = pygame.Surface((960, 540), pygame.SRCALPHA)
+        with patch.multiple(config, SCR=canvas, VIEW_SIZE=canvas.get_size(), VIEW_SCALE=1, VIEW_OFFSET=(0, 0)):
+            actor = RunGun(web_controls=False, touch=False)
+            actor.tick = 120
+            actor.take_hit((actor.x, actor.y - 20), 2000, fallen=False, cooperative=False)
+            self.assertEqual(actor.hp, actor.MAX_HP - 1)
+            self.assertEqual(actor.last_hurt_tick, 120)
+            # Low HP vignette paints red alpha on screen edges at HP == 1
+            canvas.fill((0, 0, 0, 0))
+            draw_low_hp_vignette(canvas, 1, 120, last_hurt_tick=120)
+            self.assertGreater(canvas.get_at((4, 4)).r, 150)
+            self.assertGreater(canvas.get_at((4, 4)).a, 40)
+            # Center stays completely clear (alpha == 0)
+            self.assertEqual(canvas.get_at((480, 270)).a, 0)

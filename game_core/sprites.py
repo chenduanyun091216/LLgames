@@ -71,7 +71,8 @@ def blit_lit_sprite(target, image, position, color, strength=140, source=None, *
             return
         master = (tuple(target.length(value) for value in breathing_size)
                   if breathing_size is not None else size)
-        art, dx, dy = _render_lit_sprite(source or image, master, color, strength, prefilter, angle)
+        q_angle = round(angle) % 360 if angle else 0
+        art, dx, dy = _render_lit_sprite(source or image, master, color, strength, prefilter, q_angle)
         if master != size and art.get_width() and art.get_height():
             # Breathing rescales the same outlined pose rather than rebuilding masks every frame.
             sx, sy = size[0] / master[0], size[1] / master[1]
@@ -81,9 +82,13 @@ def blit_lit_sprite(target, image, position, color, strength=140, source=None, *
                 q = 4 if prefilter else 2
                 rescaled_w = max(q, (rescaled_w + q // 2) // q * q)
                 rescaled_h = max(q, (rescaled_h + q // 2) // q * q)
+            elif not target.desktop_ui and min(rescaled_w, rescaled_h) >= 24:
+                rescaled_w = max(2, (rescaled_w + 1) // 2 * 2)
+                rescaled_h = max(2, (rescaled_h + 1) // 2 * 2)
             art = scale_surface_cached(art, (rescaled_w, rescaled_h))
             dx, dy = round(dx * sx), round(dy * sy)
-        target.blit_pixels(art, (x + size[0] // 2 + dx, y + size[1] // 2 + dy))
+        cx, cy = x + size[0] // 2, y + size[1] // 2
+        target.blit_pixels(art, (cx + dx, cy + dy))
         return
     if angle:
         center = image.get_rect(topleft=position).center

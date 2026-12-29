@@ -89,8 +89,13 @@ def blit_label(target, font, text, color, center, size, *, bold=False, face=None
         image = font.render(text, True, color)
         blit = target.blit
     if alpha != 255:
-        image = image.copy()
+        prev_alpha = image.get_alpha()
         image.set_alpha(alpha)
+        try:
+            blit(image, image.get_rect(center=center))
+        finally:
+            image.set_alpha(prev_alpha)
+        return
     blit(image, image.get_rect(center=center))
 
 
@@ -163,12 +168,8 @@ def draw_sniper_blast(surface, origin, radius, progress, sparks):
     center = (pad, pad)
     Draw.circle(layer, (38, 124, 255, round(120 * fade)), center, wave, 5)
     Draw.circle(layer, (186, 250, 255, round(245 * fade)), center, wave, 1)
-    diameter = radius * (.55 + 1.58 * (1 - fade ** 6))
-    skill_sprite(layer, 'sniper-plasma', center, (diameter, diameter),
-                 opacity=round(255 * min(1, fade * 1.55) ** 2))
     if progress < .23:
         flash = round(255 * (1 - progress / .23))
-        draw_glow(layer, center, 37, (225, 252, 255), flash)
         Draw.line(layer, (244, 255, 255, flash), (pad - wave, pad), (pad + wave, pad), 2)
     for index, spark in enumerate(sparks):
         dx, dy = spark['x'] - origin[0], spark['y'] - origin[1]
@@ -176,6 +177,12 @@ def draw_sniper_blast(surface, origin, radius, progress, sparks):
         tail = (pad + dx * 1.17, pad + dy * 1.17)
         color = (255, 188, 69) if index % 3 == 0 else (149, 236, 255)
         Draw.line(layer, (*color, round(250 * fade)), tail, tip, max(1, round(spark['size'] * fade * .65)))
+    # Composite vector rings first, then draw pre-alpha sprite/glow directly onto surface (avoiding double-blit).
+    diameter = radius * (.55 + 1.58 * (1 - fade ** 6))
+    skill_sprite(surface, 'sniper-plasma', origin, (diameter, diameter),
+                 opacity=round(255 * min(1, fade * 1.55) ** 2))
+    if progress < .23:
+        draw_glow(surface, origin, 37, (225, 252, 255), round(255 * (1 - progress / .23)))
     blit_effect(surface, layer, (origin[0] - pad, origin[1] - pad))
 
 
@@ -194,17 +201,16 @@ def draw_torpedo_blast(surface, origin, radius, progress, sparks):
     Draw.circle(layer, (255, 164, 54, alpha // 7), center, wave)
     Draw.circle(layer, (255, 174, 61, alpha // 2), center, wave, 6)
     Draw.circle(layer, (255, 240, 182, alpha), center, wave, 2)
-    draw_glow(layer, center, 67, (255, 129, 32), round(255 * fade ** 2))
-
-    diameter = radius * (.36 + 1.24 * min(1, progress * 3))
-    skill_sprite(layer, 'torpedo-blast', center, (diameter, diameter),
-                 opacity=round(255 * min(1, fade * 2) ** 2))
     for spark in sparks:
         dx, dy = spark['x'] - cx, spark['y'] - cy
         tip = (pad + dx * 1.7, pad + dy * 1.7)
         Draw.line(layer, (255, 218, 100, alpha), (pad + dx * 1.55, pad + dy * 1.55), tip,
                   max(1, round(spark['size'] * fade)))
     blit_effect(surface, layer, (cx - pad, cy - pad))
+    draw_glow(surface, origin, 67, (255, 129, 32), round(255 * fade ** 2))
+    diameter = radius * (.36 + 1.24 * min(1, progress * 3))
+    skill_sprite(surface, 'torpedo-blast', origin, (diameter, diameter),
+                 opacity=round(255 * min(1, fade * 2) ** 2))
 
 
 def draw_sonar_impact(surface, origin, progress, sparks, *, boss=False):
@@ -214,10 +220,10 @@ def draw_sonar_impact(surface, origin, progress, sparks, *, boss=False):
         radius = round((22 if boss else 14) + (28 if boss else 18) * progress)
         Draw.circle(surface, (72, 245, 236, alpha), origin, radius, 2)
         return
+    draw_glow(surface, origin, 49 if boss else 30, (72, 245, 236), alpha)
     pad = 92
     layer = effect_layer(surface, (2 * pad + 1, 2 * pad + 1))
     cx, cy = origin
-    draw_glow(layer, (pad, pad), 49 if boss else 30, (72, 245, 236), alpha)
     for i, spark in enumerate(sparks):
         size = max(1, round(spark['size'] * fade))
         x = pad + spark['x'] - cx
@@ -340,34 +346,61 @@ def _scaled_bubble(radius, opacity, diameter):
     return pygame.transform.smoothscale(bubble, (diameter, diameter))
 
 
-def draw_water_drift(surface, now):
-    width, height = surface.get_size()
-    rendered = isinstance(surface, RenderSurface)
+@lru_cache(maxsize=16)
+def _water_drift_table(width, height, reduced):
     radii = (3, 4, 6, 8)
-    if rendered:
-        diameters = {radius: surface.length(radius * 2 + 2) for radius in radii}
-    margin = max(radii) + 2  # Wrap fully outside the visible area.
-    layers = ((height, 12, 0),) if config.reduced_effects else ((height, 30, 0), (max(1, height // 3), 16, 30))
+    margin = max(radii) + 2
+    layers = ((height, 12, 0),) if reduced else ((height, 30, 0), (max(1, height // 3), 16, 30))
+    rows = []
     for rise, count, seed in layers:
         travel = rise + 2 * margin
+        inv_fade = 8.0 / (rise * 0.45)
+        y_base = height - rise
         for index in range(count):
             i = index + seed
             radius = radii[0] if seed else radii[i % len(radii)]
             speed = 0.025 + (radius - 3) * 0.006 + (i % 4) * 0.002
+            base_x = width * (0.06 + 0.88 * ((i * 47 + 13) % 97) / 97)
+            rows.append((i, radius, speed, travel, travel * index / count, margin,
+                         inv_fade, y_base, base_x, radius + 4, radius + 1))
+    return tuple(rows)
+
+
+def draw_water_drift(surface, now):
+    width, height = surface.get_size()
+    rendered = isinstance(surface, RenderSurface)
+    rows = _water_drift_table(width, height, config.reduced_effects)
+    if rendered:
+        diameters = {r: surface.length(r * 2 + 2) for r in (3, 4, 6, 8)}
+        point = surface.point
+        blit_pixels = surface.blit_pixels
+        for i, radius, speed, travel, start_pos, margin, inv_fade, y_base, base_x, sway_amp, offset_r in rows:
             distance = now * speed
-            position = (travel * index / count - distance) % travel - margin
-            opacity = round(8 * max(0, min(1, position / (rise * 0.45))))
-            if opacity == 0:
+            pos_y = (start_pos - distance) % travel - margin
+            if pos_y <= 0:
                 continue
-            y = height - rise + position
-            x = width * (0.06 + 0.88 * ((i * 47 + 13) % 97) / 97)
-            x += math.sin(distance * 0.045 + i) * (radius + 4)
-            position = (round(x) - radius - 1, round(y) - radius - 1)
-            if rendered:
-                bubble = _scaled_bubble(radius, opacity, diameters[radius])
-                surface.blit_pixels(bubble, surface.point(position))
-            else:
-                surface.blit(_bubble(radius, opacity), position)
+            opacity = round(pos_y * inv_fade)
+            if opacity <= 0:
+                continue
+            if opacity > 8:
+                opacity = 8
+            x = base_x + math.sin(distance * 0.045 + i) * sway_amp
+            bubble = _scaled_bubble(radius, opacity, diameters[radius])
+            blit_pixels(bubble, point((round(x) - offset_r, round(y_base + pos_y) - offset_r)))
+    else:
+        blit = surface.blit
+        for i, radius, speed, travel, start_pos, margin, inv_fade, y_base, base_x, sway_amp, offset_r in rows:
+            distance = now * speed
+            pos_y = (start_pos - distance) % travel - margin
+            if pos_y <= 0:
+                continue
+            opacity = round(pos_y * inv_fade)
+            if opacity <= 0:
+                continue
+            if opacity > 8:
+                opacity = 8
+            x = base_x + math.sin(distance * 0.045 + i) * sway_amp
+            blit(_bubble(radius, opacity), (round(x) - offset_r, round(y_base + pos_y) - offset_r))
 
 
 @lru_cache(maxsize=128)
@@ -394,10 +427,13 @@ def draw_electric_arc(surface, start, end, color, alpha, now, seed=0, thickness=
     widths = [max(1, round(w * visual_scale)) for w in (thickness + 5, thickness + 1, 1)]
     if isinstance(surface, RenderSurface):
         # All three strokes share a path; the widest already covers their dirty tiles.
-        points = [surface.point(p) for p in points]
-        surface.mark(pygame.draw.lines(surface.surface, strokes[0], False, points, surface.length(widths[0])))
-        for ink, width in zip(strokes[1:], widths[1:]):
-            pygame.draw.lines(surface.surface, ink, False, points, surface.length(width))
+        s = surface.scale
+        ox, oy = surface._ox, surface._oy
+        px_pts = [(round(px * s) + ox, round(py * s) + oy) for px, py in points]
+        raw = surface.surface
+        surface.mark(pygame.draw.lines(raw, strokes[0], False, px_pts, max(1, round(widths[0] * s))))
+        pygame.draw.lines(raw, strokes[1], False, px_pts, max(1, round(widths[1] * s)))
+        pygame.draw.lines(raw, strokes[2], False, px_pts, max(1, round(widths[2] * s)))
     else:
         for ink, width in zip(strokes, widths):
             pygame.draw.lines(surface, ink, False, points, width)

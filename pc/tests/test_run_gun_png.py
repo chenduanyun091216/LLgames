@@ -31,6 +31,7 @@ class EvacuationPngTests(unittest.TestCase):
             path = Path(ASSET_DIR) / 'modes/run_gun/ground' / f'floor_{stage+1:02}.png'
             with Image.open(path) as png:
                 png_alpha = png.convert('RGBA').getchannel('A')
+                scale = png.width // (CHUNK_WIDTH * COLUMNS)
             stations = {*range(0, length, 29), *terrain.stations,
                         *range(CHUNK_WIDTH-1, length, CHUNK_WIDTH), *range(0, length, CHUNK_WIDTH)}
             for x in sorted(stations):
@@ -39,10 +40,10 @@ class EvacuationPngTests(unittest.TestCase):
                 cell = ground_cell(floor, atlas_x, atlas_y, height)
                 y = terrain.floor_y(x) - GROUND_TOP
                 # SDL on desktop tolerated an invalid palette index that drew white in the browser.
-                px, py = atlas_x * CHUNK_WIDTH + column, atlas_y * height + y
+                px, py = (atlas_x * CHUNK_WIDTH + column) * scale, (atlas_y * height + y) * scale
                 self.assertEqual((png_alpha.getpixel((px, py-1)), png_alpha.getpixel((px, py))), (0, 255),
                                  (stage, x))
-                self.assertEqual((cell.get_at((column, y-1)).a, cell.get_at((column, y)).a),
+                self.assertEqual((cell.get_at((column * scale, y * scale - 1)).a, cell.get_at((column * scale, y * scale)).a),
                                  (0, 255), (stage, x))
 
     def test_battle_handover_legacy_flooded_hold_and_pause_render_without_primitives(self):

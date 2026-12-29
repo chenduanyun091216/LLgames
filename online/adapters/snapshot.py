@@ -41,10 +41,10 @@ SCHEMA = {
 # Explicit inherited field groups keep the wire vocabulary reviewable. Surfaces,
 # fonts, cached animation frames and simulation-only sets are never transmitted.
 SCHEMA['Player'] += 'character_upgrades swift_field_until fire_shield_until fire_shield_hits radiation_field_until'.split()
-SCHEMA['Player'] += ['sniper_haste_until', 'ocean_grip', 'ocean_grip_until', 'ocean_push', 'ocean_blind_until']
+SCHEMA['Player'] += ['ocean_grip', 'ocean_grip_until', 'ocean_push', 'ocean_blind_until']
 SCHEMA['Bullet'] += ['rifle_explosive']
 SCHEMA['NiuBoss'] = SCHEMA['Boss'] + 'opening_skill_pending lightning_xs lightning_warning_until lightning_until shield_until shield_damage shield_hit_at shield_hit_offset shield_break_at running_left axe_slam_impact'.split()
-SCHEMA['ZongBoss'] = SCHEMA['Boss'] + 'body_hp easy_campaign next_fusion_time fusion_until fusion_end_volley snow_until opening_snow_done expression_hit_at pending_projectiles crescent_projectiles crescent_started_at crescent_count crescent_target crescent_origin next_revive_check campaign_revived fusion_warning_mode'.split()
+SCHEMA['ZongBoss'] = SCHEMA['Boss'] + 'body_hp easy_campaign next_fusion_time fusion_until fusion_end_volley shield_icicle_waves snow_until opening_snow_done expression_hit_at pending_projectiles crescent_projectiles crescent_started_at crescent_count crescent_target crescent_origin next_revive_check campaign_revived fusion_warning_mode'.split()
 SCHEMA['OrochiBoss'] = SCHEMA['Boss'] + 'skill skill_at next_skill opening_pending spawned_at emitted shots impacts head_hp bubble_breaks storm_target storm_warning_age final_storm invincible_until death_at death_particles split_hp split_xy split_dive split_next_dive split_charged split_charge_until split_velocity split_last_update split_regroup_at split_target'.split()
 SCHEMA['OrochiBoss'] += ['side_head', 'side_head_at']
 SCHEMA['ReturningAxe'] = SCHEMA['BossProjectile'] + 'boss origin side red target_x impact_x impact_pending blast_reason'.split()
@@ -52,6 +52,7 @@ SCHEMA['CrescentWave'] = SCHEMA['BossProjectile'] + ['unblockable']
 SCHEMA['ZongBomb'] = SCHEMA['BossProjectile'] + 'color proximity_detonated'.split()
 SCHEMA['ZongFireball'] = list(SCHEMA['BossProjectile'])
 SCHEMA['ZongReflectBullet'] = list(SCHEMA['BossProjectile'])
+SCHEMA['ZongIcicle'] = SCHEMA['BossProjectile'] + 'width height warning_ms start_y'.split()
 SCHEMA['NiuShieldShard'] = SCHEMA['BossProjectile'] + ['index', 'width', 'origin']
 SCHEMA['NiuFanBullet'] = SCHEMA['BossProjectile'] + ['red']
 SCHEMA['OrochiFireball'] = SCHEMA['BossProjectile'] + ['color']
@@ -75,7 +76,7 @@ CLASSES = {name: getattr(E, name) for name in (
     'Player Enemy Bullet Coin GiftBox GiftBoat Particle DefeatBurst Explosion FireWall IceFloor SkillProjectile '
     'Lightning MagneticStorm RadiationLaser SpinningDarts BossProjectile DragonFireball Boss').split()}
 CLASSES.update({name: getattr(S, name) for name in (
-    'NiuBoss ZongBoss ReturningAxe CrescentWave ZongBomb ZongFireball ZongReflectBullet NiuFanBullet NiuShieldShard').split()})
+    'NiuBoss ZongBoss ReturningAxe CrescentWave ZongBomb ZongFireball ZongReflectBullet ZongIcicle NiuFanBullet NiuShieldShard').split()})
 CLASSES.update({name: getattr(A, name) for name in ('MechaLizardBoss', 'AncientWhaleBoss', 'AbyssProjectile')})
 CLASSES.update(LeviathanBoss=LeviathanBoss, ShieldfishBoss=T.ShieldfishBoss, TrenchSpire=T.TrenchSpire, TrenchBolt=T.TrenchBolt)
 CLASSES.update(BossSignature=BossSignature, OrochiBoss=O.OrochiBoss, OrochiFireball=O.OrochiFireball)

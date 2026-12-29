@@ -7,29 +7,53 @@ import pygame
 from ...arcade import flipped
 from ... import animation, bitmap_ui, config
 from ...asset_loader import cover_image_asset, image_asset, image_variant, scale_surface_cached
+from ...nameplate_hud import draw_nameplate
 from ...bosses.trench import ShieldfishBoss
 from ...render import RenderSurface, scaled_surface, trim_transparent
 from . import BACKDROPS
+from .boss_patterns import BOSS_ARENA_MODES, boss_arena_bounds, boss_arena_locked
 from .controls import portrait_controls, scene_bounds, scene_projection, web_toolbar
 from .effect_art import draw_steam, effect_beam, effect_sprite, effect_trail
-from .encounter import (AIRSTRIKE_AFTERGLOW, AIRSTRIKE_FLIGHT, BOSSES, MORTAR_FLIGHT, WARNINGS,
-                        shield_raised, zone_bounds)
+from .encounter import (AIRSTRIKE_AFTERGLOW, AIRSTRIKE_FLIGHT, BOSS_INTRO_TICKS, BOSSES, MORTAR_FLIGHT,
+                        WARNINGS, shield_raised, zone_bounds)
 from .feedback import draw_fire_shield, draw_round, draw_skill
-from .hostile_fire import SHOT_TINT, draw_rays, draw_round as draw_hostile_round
+from .hostile_fire import Round, SHOT_TINT, draw_rays, draw_round as draw_hostile_round
 from .hud import AMBER, DANGER, MINT, bar, draw_hud, draw_sortie_hud, draw_touch, label_image, nearby_interaction, panel
 from .mission import CORE_DAMAGE, CORE_STAGES, SIGNAL_STAGES, VALVE_STAGES, VALVE_TICKS
-from .pose import GUN_ART, armed_pose, gun_offset, hand_position, hero_asset, muzzle_position
+from .pose import (CLIMB_POSES, GUN_ART, armed_pose, body_tilt_degrees, gun_offset, gun_pivot, hand_position,
+                   hero_asset, muzzle_position, shoulder_position, solve_ik_2bone)
 from .radiation import draw_radiation
+from .mech_art import draw_mech_projectiles_and_fx, draw_titan_mech
 from .rail_cart import draw_rail_cart
 from .rescue_scenes import RescueScene
 from .scenery import fallback_panorama, scenery_sprite, status_lamp
-from .terrain_art import draw_route, draw_weather
+from .terrain_art import draw_route, draw_water_foreground, draw_weather
 from .skills import CAST_POSE_MS
-from .specialists import SPECIALISTS
+from .specialists import SPECIALISTS, STAGE_CRAB_SKINS
 from .stage import CARGO_FLOOR, CARGO_X
+from .stage_mechanics import AIR_BUFFS, HEAVY_WEAPONS
 from .supplies import CREW_SUPPLIES
 
-RECOIL = {'pistol': 2, 'rifle': 2, 'shotgun': 4, 'sniper': 5}
+RECOIL = {'pistol': 2.5, 'rifle': 2.5, 'shotgun': 5, 'sniper': 6}
+RECOIL_KICK = {'pistol': 5, 'rifle': 3, 'shotgun': 7, 'sniper': 8}
+
+# (outline, sleeve, sleeve_hi, cuff, forearm, hand, hand_shade) sampled from each hero sprite.
+HERO_LIMBS = {
+    'fisher': ((38, 22, 16), (92, 134, 124), (124, 162, 150), (141, 172, 153),
+               (250, 189, 136), (251, 180, 119), (218, 134, 84)),
+    'ice': ((16, 24, 42), (46, 78, 130), (92, 146, 206), (78, 92, 112),
+            (38, 60, 88), (44, 68, 108), (20, 32, 54)),
+    'fire': ((42, 10, 14), (198, 22, 32), (255, 83, 58), (86, 60, 68),
+             (185, 16, 26), (192, 18, 28), (118, 22, 28)),
+    'water': ((10, 44, 68), (8, 176, 220), (78, 238, 248), (12, 202, 240),
+              (0, 158, 209), (8, 170, 214), (0, 84, 128)),
+    'radiation': ((24, 18, 34), (68, 62, 88), (138, 122, 162), (226, 206, 48),
+                  (62, 58, 84), (58, 56, 82), (32, 26, 44)),
+}
+
+
+def _darken(color, factor=0.68):
+    return tuple(max(0, round(c * factor)) for c in color)
 ENEMY_ACTION_ART = {'jelly': 'animations/enemies/enemy_jellyfish_action.png',
                     'sentry': 'animations/enemies/enemy_mecha_crab_action.png',
                     'bulwark': 'animations/enemies/enemy_mecha_drill_action.png',
@@ -44,7 +68,7 @@ def backdrop(stage, size, variant):
     return image if image is not None else scale_surface_cached(fallback_panorama(), size)
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=256)
 def aimed_gun(image, width, height, native_flip, angle, facing):
     gun = scale_surface_cached(trim_transparent(image)[0], (width, height))
     if native_flip:
@@ -54,11 +78,125 @@ def aimed_gun(image, width, height, native_flip, angle, facing):
     return flipped(gun) if facing < 0 else gun
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=128)
+def _tilted_body(image, width, height, tilt_bucket, reverse):
+    body = scale_surface_cached(image, (width, height))
+    if tilt_bucket:
+        body = pygame.transform.rotate(body, tilt_bucket)
+    return flipped(body) if reverse else body
+
+
+@lru_cache(maxsize=256)
+def _cached_grip_hand(r, pad, facing, deg_bucket, fill, shade, outline):
+    rx, ry = r + max(0, round(r * 0.18)), max(2, round(r * 0.88))
+    w, h = (rx + pad) * 2 + 2, (ry + pad) * 2 + 2
+    glove = pygame.Surface((w, h), pygame.SRCALPHA)
+    cx, cy = w // 2, h // 2
+    pygame.draw.ellipse(glove, outline, (cx - rx - pad, cy - ry - pad, (rx + pad) * 2, (ry + pad) * 2))
+    pygame.draw.ellipse(glove, shade, (cx - rx, cy - ry, rx * 2, ry * 2))
+    irx, iry = max(1, round(rx * 0.84)), max(1, round(ry * 0.78))
+    pygame.draw.ellipse(glove, fill, (cx - irx + round(facing * rx * 0.08), cy - iry - max(1, round(ry * 0.16)),
+                                      irx * 2, iry * 2))
+    kx = cx + round(facing * rx * 0.18)
+    ky = cy - max(1, round(ry * 0.34))
+    pygame.draw.circle(glove, tuple(min(255, c + 30) for c in fill), (kx, ky), max(1, round(r * 0.24)))
+    if deg_bucket:
+        glove = pygame.transform.rotate(glove, deg_bucket)
+    return glove
+
+
+@lru_cache(maxsize=128)
 def impact_flash(image):
     lit = image.copy()
     lit.fill((150, 135, 110), special_flags=pygame.BLEND_RGB_ADD)
     return lit
+
+
+@lru_cache(maxsize=32)
+def armed_body_art(image, character, pose):
+    """Trim the baked horizontal outstretched arm with a feathered shoulder seam so 2-bone IK arms blend cleanly."""
+    w, h = image.get_size()
+    body = image.copy()
+    if pose == 'low':
+        poly = [(w * 0.65, h * 0.49), (w, h * 0.49), (w, h * 0.68), (w * 0.63, h * 0.68)]
+        seam_x = round(w * 0.64)
+        y0, y1 = round(h * 0.49), round(h * 0.68)
+    else:
+        top = 0.405 if character == 'fire' and pose == 'idle' else (0.42 if pose == 'idle' else 0.425)
+        bot = 0.59 if pose == 'idle' else 0.605
+        chin_x = 0.72 if character in ('fire', 'radiation') and pose == 'idle' else 0.68
+        poly = [(w * chin_x, h * top), (w, h * top), (w, h * bot), (w * 0.59, h * bot), (w * 0.59, h * (top + 0.04))]
+        seam_x = round(w * 0.59)
+        y0, y1 = round(h * top), round(h * bot)
+    pygame.draw.polygon(body, (0, 0, 0, 0), [(round(px), round(py)) for px, py in poly])
+    # Feather a narrow 4px transition along the inner shoulder edge so no razor cutoff shows.
+    for dx in range(1, 5):
+        sx = seam_x - dx
+        if 0 <= sx < w:
+            factor = dx / 5.0
+            for sy in range(max(0, y0), min(h, y1)):
+                r, g, b, a = body.get_at((sx, sy))
+                if a:
+                    body.set_at((sx, sy), (r, g, b, round(a * factor)))
+    return body
+
+
+def draw_limb_segment(surface, p0, p1, radius, fill, highlight, outline):
+    """Draw a 3-tone cel-shaded capsule limb segment with outline, shadow underside, and top highlight."""
+    s0 = surface.point(p0)
+    s1 = surface.point(p1)
+    r = max(1, surface.length(radius))
+    pad = max(1, surface.length(1.0))
+    ro = r + pad
+    pygame.draw.line(surface.surface, outline, s0, s1, ro * 2)
+    pygame.draw.circle(surface.surface, outline, s0, ro)
+    pygame.draw.circle(surface.surface, outline, s1, ro)
+    shade = _darken(fill, 0.72)
+    pygame.draw.line(surface.surface, shade, s0, s1, r * 2)
+    pygame.draw.circle(surface.surface, shade, s0, r)
+    pygame.draw.circle(surface.surface, shade, s1, r)
+    # Shift the midtone slightly upward/forward to give a crisp cel-shaded underside shadow.
+    dx, dy = s1[0] - s0[0], s1[1] - s0[1]
+    length = math.hypot(dx, dy)
+    if length > 1:
+        nx, ny = -dy / length, dx / length
+        if ny > 0:
+            nx, ny = -nx, -ny
+    else:
+        nx, ny = 0.0, -1.0
+    m_off = r * 0.16
+    mr = max(1, round(r * 0.84))
+    m0 = (round(s0[0] + nx * m_off), round(s0[1] + ny * m_off))
+    m1 = (round(s1[0] + nx * m_off), round(s1[1] + ny * m_off))
+    pygame.draw.line(surface.surface, fill, m0, m1, mr * 2)
+    pygame.draw.circle(surface.surface, fill, m0, mr)
+    pygame.draw.circle(surface.surface, fill, m1, mr)
+    if length > 2 and r >= 2:
+        h_off = r * 0.44
+        h0 = (round(s0[0] + nx * h_off), round(s0[1] + ny * h_off))
+        h1 = (round(s1[0] + nx * h_off), round(s1[1] + ny * h_off))
+        pygame.draw.line(surface.surface, highlight, h0, h1, max(1, round(r * 0.42)))
+
+
+def draw_grip_hand(surface, center, angle_rad, facing, radius, fill, shade, outline):
+    """Draw a cached cel-shaded gloved fist oriented along the weapon axis."""
+    sc = surface.point(center)
+    r = max(2, surface.length(radius))
+    pad = max(1, surface.length(0.95))
+    deg_bucket = 5 * round((-math.degrees(angle_rad) * facing) / 5)
+    glove = _cached_grip_hand(r, pad, facing, deg_bucket, fill, shade, outline)
+    surface.blit_pixels(glove, glove.get_rect(center=sc))
+
+
+def fit_size(art, w, h):
+    """Fit art inside (w, h) while preserving its exact 1:1 native aspect ratio."""
+    if art is None:
+        return w, h
+    iw, ih = art.get_size()
+    if iw <= 0 or ih <= 0:
+        return w, h
+    scale = min(w / iw, h / ih)
+    return iw * scale, ih * scale
 
 
 def sprite(surface, art, x, y, w, h, reverse=False):
@@ -110,14 +248,17 @@ class FieldSurface(RenderSurface):
             candidates = (base.move(dx, round(dy * self.label_height / 24)) for dx, dy in self.label_offsets)
             box = next((box for box in candidates if bounds.contains(box) and box.collidelist(occupied) < 0), None)
             if box is None and reserved:
-                # A large thumb cluster can block every nearby offset. Try its edges.
+                # Try edges of only the buttons that actually collide with base (avoids O(B^2) explosion).
                 xs, ys = {base.x}, {base.y}
                 for button in reserved:
-                    xs.update((button.left - base.w, button.right))
-                    ys.update((button.top - base.h, button.bottom))
-                candidates = (pygame.Rect(x, y, *base.size) for x in sorted(xs) for y in sorted(ys))
-                box = min((box for box in candidates if bounds.contains(box) and box.collidelist(occupied) < 0),
-                          key=lambda box: (box.x - base.x) ** 2 + (box.y - base.y) ** 2, default=None)
+                    if button.colliderect(base.inflate(48, 48)):
+                        xs.update((button.left - base.w, button.right))
+                        ys.update((button.top - base.h, button.bottom))
+                candidates = sorted(
+                    (pygame.Rect(x, y, *base.size) for x in xs for y in ys),
+                    key=lambda b: (b.x - base.x) ** 2 + (b.y - base.y) ** 2,
+                )
+                box = next((b for b in candidates[:24] if bounds.contains(b) and b.collidelist(occupied) < 0), None)
             if box is None:
                 continue
             occupied.append(box.inflate(4, 4))
@@ -153,7 +294,8 @@ def draw_crew(surface, actor, camera):
         frame = image_asset('modes/run_gun/rescue_frame.png')
         sprite(surface, frame, x, floor, 52, 60)
         if released is None:
-            sprite(surface, image_asset(hero_asset(character, 'low')), x, floor - 4, 31, 39)
+            crew_low = image_asset(hero_asset(character, 'low'))
+            sprite(surface, crew_low, x, floor - 4, *fit_size(crew_low, 36, 39))
             scenery_sprite(surface, 'cage_door', (x-22,floor-49,44,47))
             lamp = AMBER if actor.tick % 50 < 36 else (147, 103, 62)
             status_lamp(surface, (x,floor-57), 7, lamp)
@@ -173,8 +315,9 @@ def draw_crew(surface, actor, camera):
             age = actor.tick - released
             if 0 <= age < 54:
                 pose = 'run' if age // 7 % 2 else 'idle'
-                sprite(surface, image_asset(hero_asset(character, pose)),
-                       x - age * 1.6, floor, 33, 44, True)
+                crew_art = image_asset(hero_asset(character, pose))
+                cw = 44 * crew_art.get_width() / crew_art.get_height() if crew_art is not None else 33
+                sprite(surface, crew_art, x - age * 1.6, floor, cw, 44, True)
             if 0 <= age < 108:
                 hint = ('可切换' if actor.touch else 'C 换人') if recruit else f'{supply.ammo} +{supply.charges}'
                 world_label(surface, x, floor - 86, f'{name}获救 · {hint}', MINT, 164, urgent=bool(recruit))
@@ -182,25 +325,30 @@ def draw_crew(surface, actor, camera):
 
 def draw_weapon_pickups(surface, actor, camera):
     mission = actor.mission
-    for (key, wx, floor), collected in zip(mission.weapon_pickups, mission.weapon_collected):
+    labels = getattr(mission, 'weapon_upgrade_labels', ())
+    for idx, ((key, wx, floor), collected) in enumerate(zip(mission.weapon_pickups, mission.weapon_collected)):
         x = wx - camera
         if not -60 < x < surface.get_size()[0] + 60:
             continue
         weapon = config.WEAPON_DEFS[key]
         if collected is not None:
             if 0 <= actor.tick - collected < 108:
-                world_label(surface, x, floor - 71, f'已拾取{weapon.name}', MINT, 125, urgent=True)
-            continue
-        if key in actor.player.owned_weapons:
+                msg = labels[idx] if idx < len(labels) and labels[idx] else f'已拾取{weapon.name}'
+                world_label(surface, x, floor - 71, msg, MINT, 165, urgent=True)
             continue
         y = floor - 10 - round(3 * math.sin(actor.tick / 12))
         gun = GUN_ART[key]
-        scenery_sprite(surface, 'contact_shadow', (x-24,floor-3,48,8))
-        bitmap_ui.stamp(surface, 'meter', (x-21,floor-2,42,3), weapon.color)
+        pw, ph = round(gun.width * 0.82), gun.height * 0.82
+        sw = max(48, round(pw * 1.1))
+        scenery_sprite(surface, 'contact_shadow', (x - sw / 2, floor - 3, sw, 8))
+        bitmap_ui.stamp(surface, 'meter', (x - sw * 0.42, floor - 2, sw * 0.84, 3), weapon.color)
         art = image_asset(f'weapons/weapon_{gun.asset}.png')
         if art is not None:
-            sprite(surface, trim_transparent(art)[0], x, y, gun.width, gun.height, gun.flip)
-        world_label(surface, x, y - 53, f'拾取{weapon.name}', weapon.color, 115, urgent=True)
+            sprite(surface, trim_transparent(art)[0], x, y, pw, ph, gun.flip)
+        owned = key in actor.player.owned_weapons
+        action_text = f'升级{weapon.name}' if owned else f'拾取{weapon.name}'
+        label_color = (255, 224, 118) if owned else weapon.color
+        world_label(surface, x, y - 53, action_text, label_color, 118, urgent=True)
 
 
 def draw_operation(surface, actor, camera):
@@ -296,8 +444,8 @@ def draw_landmarks(surface, actor, camera):
         if -30 < x < surface.get_size()[0] + 30:
             y = actor.encounter.floor(marker).top
             tint = MINT if actor.marker_index > index else (163, 142, 103)
-            scenery_sprite(surface, 'checkpoint_post', (x - 3, y - 32, 6, 33))
-            scenery_sprite(surface, 'checkpoint_light', (x - 8, y - 41, 16, 16), tint=tint)
+            scenery_sprite(surface, 'checkpoint_post', (x - 6, y - 38, 12, 39))
+            scenery_sprite(surface, 'checkpoint_light', (x - 7, y - 47, 14, 14), tint=tint)
     if actor.stage == 0:
         x = 2580 - camera
         if -70 < x < surface.get_size()[0] + 70:
@@ -338,8 +486,9 @@ def draw_landmarks(surface, actor, camera):
             scenery_sprite(surface, 'objective_valve_indicator', box, tint=tint)
             if 0 < value < VALVE_TICKS:
                 bar(surface, (valve-13,367,26,3), value/VALVE_TICKS, tint)
-            if actor.stage in (3, 7) and value < VALVE_TICKS:
-                world_label(surface, valve, 303, '地热阀' if actor.stage == 7 else '落桥绞盘', tint, 78)
+            if actor.stage in (3, 7, 10) and value < VALVE_TICKS:
+                label = {3: '落桥绞盘', 7: '地热阀', 10: '排风阀'}[actor.stage]
+                world_label(surface, valve, 303, label, tint, 78)
     elif actor.stage in CORE_STAGES:
         for i, value in enumerate(actor.objectives):
             if value < CORE_DAMAGE:
@@ -355,12 +504,13 @@ def draw_landmarks(surface, actor, camera):
         status_lamp(surface, (lx,301), 10+2*(actor.objectives[0]//7), (255,238,174))
         if ready and actor.stage == 6:
             effect_beam(surface, 'beam', (lx,301), (lx+320,223+38*math.sin(actor.tick/46)), 12, tint=(254,227,157))
-        if actor.stage == 9:
-            world_label(surface, lx, 257, '撤离舱信标', MINT if ready else AMBER, 90)
+        if actor.stage in (9, 11):
+            label = '撤离舱信标' if actor.stage == 9 else '空运艇信标'
+            world_label(surface, lx, 257, label, MINT if ready else AMBER, 90)
 
 
 def draw_mortar_round(surface, zone, clock, camera):
-    _, wx, floor, start, _, origin_x, origin_y = zone
+    _, wx, floor, start, _, origin_x, origin_y = zone[:7]
     x, ox = wx - camera, origin_x - camera
     if clock >= start:
         age = (clock - start) / 13
@@ -424,11 +574,69 @@ def draw_bombing_run(surface, strike, clock, camera):
 
 HAZARD_ART = {
     'shockwave': 'bosses/ancient_whale/effects/whale_reef_crescent.png',
+    'wave': 'bosses/ancient_whale/effects/whale_reef_crescent.png',
     'geyser': 'bosses/ancient_whale/effects/whale_breach_column.png',
     'drill': 'bosses/mecha_lizard/effects/mecha_plasma_rail.png',
+    'lava': 'effects/skills/fire-impact.png',
     'surge': 'surge',
     'anchor': 'anchor',
 }
+
+
+def draw_falling_warnings(surface, actor, camera):
+    """Draw clear ground-level impact indicators below all falling lava bombs and falling rocks."""
+    terrain = actor.terrain
+    clock = actor.encounter.clock
+    vis_l, vis_r = surface.visible.left, surface.visible.right
+    tr = getattr(actor.encounter, 'terrain_runtime', None)
+
+    # 1. Volcanic eruption falling lava bombs (parabolic gravity vy += 0.13/tick)
+    if tr is not None:
+        for lx, ly, vx, vy, rad, _ in tr.lava_bombs:
+            fy = terrain.floor_y(lx)
+            if ly >= fy - 12:
+                continue
+            # Solve 0.065 * t^2 + vy * t - (fy - ly) = 0 for exact landing X
+            dy = max(1.0, fy - ly)
+            t = (-vy + math.sqrt(vy * vy + 4.0 * 0.065 * dy)) / (2.0 * 0.065)
+            ix_world = lx + vx * t
+            iy = terrain.floor_y(ix_world)
+            ix = ix_world - camera
+            if ix < vis_l - 80 or ix > vis_r + 80:
+                continue
+            closeness = max(0.0, min(1.0, 1.0 - (iy - ly) / 420.0))
+            pulse = 0.85 + 0.15 * math.sin(clock * 0.55)
+            ring_w = (74 - 22 * closeness) * pulse
+            effect_beam(surface, 'beam', (lx - camera, ly + rad * 0.6), (ix, iy - 4),
+                        4, tint=(255, 138, 62))
+            effect_sprite(surface, 'effects/skills/fire-armor-ring.png', ix, iy - 4,
+                          ring_w, max(12, ring_w * 0.28),
+                          opacity=round(165 + 85 * closeness))
+            world_label(surface, ix, iy - 34, '熔岩落点', DANGER if closeness > 0.55 else AMBER, 68, urgent=True)
+
+    # 2. Abyss / Stage 9 falling rocks (Round.CAPSULE falling from above)
+    for shot in actor.encounter.shots:
+        if len(shot) >= 6 and shot[5] == Round.CAPSULE and shot[3] > 1.5:
+            rx, ry, vx, vy = shot[0], shot[1], shot[2], shot[3]
+            fy = terrain.floor_y(rx)
+            if ry >= fy - 24:
+                continue
+            t = max(0.0, (fy - ry) / max(0.5, vy))
+            ix_world = rx + vx * t
+            iy = terrain.floor_y(ix_world)
+            ix = ix_world - camera
+            if ix < vis_l - 80 or ix > vis_r + 80:
+                continue
+            closeness = max(0.0, min(1.0, 1.0 - (iy - ry) / 420.0))
+            pulse = 0.85 + 0.15 * math.sin(clock * 0.55)
+            ring_w = (72 - 20 * closeness) * pulse
+            effect_beam(surface, 'beam', (rx - camera, ry + 12), (ix, iy - 4),
+                        4, tint=(255, 198, 92))
+            effect_sprite(surface, 'effects/skills/emp-burst-ring.png', ix, iy - 4,
+                          ring_w, max(12, ring_w * 0.28),
+                          tint=DANGER if closeness > 0.55 else AMBER,
+                          opacity=round(160 + 85 * closeness))
+            world_label(surface, ix, iy - 34, '落石!', DANGER if closeness > 0.55 else AMBER, 54, urgent=True)
 
 
 def draw_hazards(surface, encounter, camera):
@@ -475,27 +683,37 @@ def boss_pose(asset, unit, clock):
             return animation.square_frame(atlas, clock // 8 % 8, atlas.get_width() // 8, row=row)
     if asset == 'boss_niu':
         if charging or since < 28:
-            axe = unit.get('move') == '刮轨'
+            axe = unit.get('move') in ('刮轨', '刮轨重斩', '铁牛暴走')
             path = 'boss_niu_axe_sequence' if axe else 'boss_niu_actions'
             sheet = image_asset(f'bosses/niu/{path}.png')
             if sheet is not None:
                 index = (1 if charging else min(3, 2 + since // 14)) if axe else (
                     2 if unit.get('move') == '车顶切割' else 3)
                 return quarter_pose(sheet, index)
+        swim = image_asset('bosses/niu/boss_niu_swim.png')
+        if swim is not None:
+            return quarter_pose(swim, clock // 9 % 4)
         return image_asset('bosses/niu/boss_niu_scooter.png')
     if asset == 'boss_mecha_lizard':
         return animation.frame(asset, 2 + clock // 9 % 3 if charging else 6 if since < 23 else clock // 28 % 2)
     if asset == 'boss_orochi':
         if charging or since < 30:
-            pose = 'laser' if unit.get('move') == '祭坛光束' else 'slam'
+            pose = 'laser' if unit.get('move') in ('祭坛光束', '潮印灵珠') else 'slam'
             return image_asset(f'bosses/orochi/boss_orochi_{pose}.png')
         return None
     if asset == 'boss_shieldfish':
         row = 1 if moving else 2 if charging or since < 26 else 0
         return ShieldfishBoss.pose(row, clock // 8 % 6)
+    if asset == 'zongzong':
+        if charging or since < 30 or moving:
+            move = unit.get('move', '')
+            action = 'bomb' if move in ('粽弹连投', '天降巨粽') else 'wave' if move in ('双钳浪', '风眼', '双雷环', '粽叶回旋') else 'attack'
+            index = 1 if charging else 2 if moving or since < 12 else 3
+            return animation.frame(f'boss_zongzong_{action}', index)
+        return None
     if charging or since < 30 or moving:
         index = 1 if charging else 2 if moving or since < 12 else 3
-        beam = unit.get('move') in ('系缆', '落雷', '交叉雷')
+        beam = unit.get('move') in ('系缆', '落雷', '交叉雷', '深渊吐息', '热能扫射', '过载热切', '赤钳合击')
         return animation.frame(asset + ('_laser' if beam else '_attack'), index)
     return None
 
@@ -508,12 +726,16 @@ def draw_enemies(surface, actor, camera):
            'bulwark': 'enemies/enemy_mecha_drill.png', 'mortar': 'enemies/enemy_mecha_forge.png',
            **{kind: f'enemies/enemy_{spec.art}.png' for kind, spec in SPECIALISTS.items()},
            'boss': f'bosses/{boss_asset}.png'}
+    crab_skin = STAGE_CRAB_SKINS[actor.stage] if 0 <= actor.stage < len(STAGE_CRAB_SKINS) else 'crab'
+    crab_art = f'enemies/enemy_{crab_skin}.png'
+    crab_image = image_asset(crab_art)
+    crab_w, crab_h = fit_size(crab_image, 48, 37)
     for origin, hp in actor.crabs:
         if hp > 0 and camera - 70 < origin < camera + surface.get_size()[0] + 70:
             rect = actor.crab_rect(origin)
-            sprite(surface, image_asset('enemies/enemy_crab.png'), rect.centerx - camera, rect.bottom + 3, 48, 37)
+            sprite(surface, crab_image, rect.centerx - camera, rect.bottom + 3, crab_w, crab_h)
             if origin in world.frozen_crabs:
-                effect_sprite(surface, 'ice_shell', rect.centerx - camera, rect.centery, 48, 37, opacity=171)
+                effect_sprite(surface, 'ice_shell', rect.centerx - camera, rect.centery, crab_w, crab_h, opacity=171)
     for unit in world.units:
         x, y = unit['x'] - camera, unit['y']
         if unit['hp'] <= 0 or not -110 < x < surface.get_size()[0] + 110:
@@ -524,13 +746,21 @@ def draw_enemies(surface, actor, camera):
         frozen = world.clock < unit.get('frozen_until', 0)
         recoil = max(0, 6 - (world.clock - unit.get('recoil', -20)))
         hit_age = world.clock - unit.get('hit', -1000)
-        dashing = kind in ('jelly', 'rusher') and world.clock < unit.get('dash_until', 0)
-        action_art = ENEMY_ACTION_ART.get(kind) if not frozen and (unit['fire'] or dashing or recoil) else None
+        dashing = kind in ('jelly', 'rusher', 'roller') and world.clock < unit.get('dash_until', 0)
+        skin = unit.get('skin')
         if kind == 'boss':
             image = boss_pose(boss_asset, unit, world.clock)
+        elif skin:
+            skin_action = (f'animations/enemies/enemy_{skin}_action.png'
+                           if not frozen and (unit['fire'] or dashing or recoil) and skin != 'zongzong' else None)
+            skin_base = 'bosses/zongzong/zongzong.png' if skin == 'zongzong' else f'enemies/enemy_{skin}.png'
+            image = (image_asset(skin_action) if skin_action else None) or image_asset(skin_base)
         else:
+            action_art = ENEMY_ACTION_ART.get(kind) if not frozen and (unit['fire'] or dashing or recoil) else None
             image = image_asset(action_art) if action_art else None
         image = image or image_asset(art[kind])
+        if image is not None:
+            width, height = fit_size(image, width, height)
         # Hold the contact pose briefly, then settle along the direction of impact.
         flinch = max(0, min(8, 12 - 1.65 * hit_age)) * (.45 if kind == 'boss' else 1)
         push_x, push_y = unit.get('hit_push', (-unit['facing'], 0))
@@ -543,14 +773,56 @@ def draw_enemies(surface, actor, camera):
             _, floor = unit['mark']
             effect_sprite(surface, 'dust', x, min(y, floor) - 7, 44, 18, opacity=218)
         else:
+            if kind not in ('jelly', 'skimmer', 'stinger', 'splitter', 'hanger') and (
+                kind != 'boss' or BOSS_ARENA_MODES[actor.stage] not in ('ceiling', 'bottom_submerge', 'fly_sweep')
+            ):
+                sw = min(130, max(30, width * 0.72))
+                scenery_sprite(surface, 'contact_shadow', (x - sw / 2, hitbox.bottom - 4, sw, 8))
             sprite(surface, image, x - unit['facing'] * recoil * .66,
                    hitbox.bottom + flinch * push_y, width, height, unit['facing'] > 0)
+        if kind == 'boss':
+            boss_mode = BOSS_ARENA_MODES[actor.stage]
+            if boss_mode == 'ceiling' and actor.stage == 3:
+                # S04 Octopus ceiling anchor tethers
+                for ox in (-28, 28):
+                    effect_beam(surface, 'beam', (x + ox, 0), (x + ox * 0.6, max(10, y - 34)),
+                                4, opacity=145, tint=(148, 178, 214))
+            elif boss_mode == 'center_bg':
+                # S09 Orochi shrine centerpiece aura
+                pulse = 0.92 + 0.08 * math.sin(world.clock * 0.12)
+                effect_sprite(surface, 'energy_shield', x, y, width * 1.18 * pulse, height * 1.12 * pulse,
+                              opacity=85, tint=(124, 238, 206))
+            elif boss_mode == 'bottom_submerge' and y > 404:
+                # S03 Whale / S11 Mosasaur waterline ripple indicator while stalking underneath
+                ripple_tint = (122, 236, 255) if actor.stage == 2 else (146, 255, 198)
+                effect_sprite(surface, 'dust', x, 400, 126, 26, opacity=195, tint=ripple_tint)
+            if world.clock < unit.get('phase_armor_until', 0):
+                effect_sprite(surface, 'energy_shield', x, y, width * 1.05, height * 1.05,
+                              opacity=150, tint=(255, 148, 86))
+            elif world.clock < unit.get('overheat_until', 0):
+                pulse = 0.85 + 0.15 * math.sin(world.clock * 0.4)
+                effect_sprite(surface, 'muzzle', x, y - 14, width * 0.65 * pulse, height * 0.65 * pulse,
+                              opacity=165, tint=(255, 226, 142))
+            blink = unit.get('blink_target')
+            if blink is not None and unit['fire'] > world.clock:
+                bx = blink[0] - camera
+                if -80 < bx < surface.get_size()[0] + 80:
+                    effect_sprite(surface, 'energy_shield', bx, blink[1], 88, 88,
+                                  opacity=175, tint=(192, 118, 255))
+            if world.clock < unit.get('pull_until', 0) or world.clock < unit.get('wind_until', 0):
+                pulling = world.clock < unit.get('pull_until', 0)
+                tint = (128, 236, 255) if pulling else (196, 172, 255)
+                flow = unit.get('pull_dir', 1) if pulling else unit.get('wind_dir', -1)
+                for i in range(4):
+                    fx = ((world.clock * 9 * flow + i * 190) % 720) + 120
+                    fy = 250 + i * 42
+                    effect_beam(surface, 'beam', (fx, fy), (fx + flow * 48, fy), 4, opacity=140, tint=tint)
         if kind == 'bulwark':
             side = unit['facing']
             if shield_raised(unit, world.clock):
                 edge = x + side * 24
-                sprite(surface, image_asset('modes/run_gun/effects/bulwark_shield.png'),
-                       edge, y + 25, 21, 50, side < 0)
+                shield_art = image_asset('modes/run_gun/effects/bulwark_shield.png')
+                sprite(surface, shield_art, edge, y + 25, *fit_size(shield_art, 25, 50), side < 0)
             if world.clock - unit['armor_hit'] < 32:
                 label = '集火破盾 / 绕后' if unit['armor'] else '破盾'
                 world_label(surface, x, hitbox.top - 36, label, MINT if unit['armor'] else AMBER,
@@ -577,7 +849,11 @@ def draw_enemies(surface, actor, camera):
                 world_label(surface, x, hitbox.top - 33, spec.tell, color, label_width, urgent=True)
         elif kind == 'boss':
             if unit.get('move'):
-                world_label(surface, max(55, min(905, x)), hitbox.top - 38, unit['move'],
+                if BOSS_ARENA_MODES[actor.stage] == 'ceiling':
+                    label_y = max(56, min(370, hitbox.bottom + 8))
+                else:
+                    label_y = max(56, min(370, hitbox.top - 34))
+                world_label(surface, max(55, min(905, x)), label_y, unit['move'],
                             AMBER, 102, urgent=True)
         else:
             size = 12 + (unit['fire'] - world.clock) % 8
@@ -586,54 +862,216 @@ def draw_enemies(surface, actor, camera):
             effect_sprite(surface, 'muzzle', *muzzle, size, size, tint=tint, opacity=192)
     for shot in world.shots:
         draw_hostile_round(surface, shot, camera, world.clock)
+    if boss_arena_locked(world):
+        arena_left, _ = boss_arena_bounds(actor.stage, actor.length, actor.EXIT, actor.WIDTH)
+        bx = arena_left - camera - 8
+        if -16 <= bx <= surface.get_size()[0] + 16:
+            pulse = 140 + round(55 * math.sin(world.clock * 0.18))
+            effect_beam(surface, 'beam', (bx, 68), (bx, 488), 6, opacity=pulse, tint=(255, 92, 76))
+            effect_beam(surface, 'beam', (bx + 4, 68), (bx + 4, 488), 2, opacity=min(255, pulse + 40), tint=(255, 214, 150))
 
 
 def draw_hero(surface, x, y, tick, character, facing, low, moving, grounded, weapon, cast, shot, aim, boost, alive,
-              *, climbing=False):
+              *, climbing=False, vy=0.0, dodge=0, melee=0, shadow_floor=None, hit_flash=False):
     now = tick * 1000 // 60
     shot_age = now - shot
     firing = 0 <= shot_age < 90
     climbing = climbing and alive
-    low = low and not climbing
+    low = (low or dodge > 0) and not climbing
     pose = armed_pose(tick, low, moving, grounded, climb_y=y if climbing else None)
     if not climbing and cast is not None and 0 <= now - cast < CAST_POSE_MS:
         pose = 'cast'
     if not alive:
         low, pose = True, 'low'
     art = image_asset(hero_asset(character, pose))
-    height = 43 if low else 65
+    if hit_flash and alive and art is not None:
+        art = impact_flash(art)
+    is_climb = pose in CLIMB_POSES
+    # Climbing frames include outstretched arms above the head and margin padding, so 80px matches the 65px standing body size.
+    height = 43 if low else (80 if is_climb else 65)
     width = height * art.get_width() / art.get_height() if art else 52
-    feet = y - (pose == 'run')
+    air_tuck = -2 if (not grounded and not climbing and vy < -80) else (1 if (not grounded and not climbing and vy > 120) else 0)
+    feet = y + (1 if is_climb else (-(pose == 'run') + air_tuck))
     if not climbing:
-        scenery_sprite(surface, 'contact_shadow', (x-24,y-3,48,9))
+        sy = y if shadow_floor is None else max(y, shadow_floor)
+        height_above = max(0.0, sy - y)
+        if height_above < 190:
+            shrink = max(0.38, 1.0 - height_above / 210.0)
+            shadow_w = 48 * shrink
+            scenery_sprite(surface, 'contact_shadow', (x - shadow_w / 2, sy - 3, shadow_w, max(4, 9 * shrink)))
     if now < boost and alive:
         effect_sprite(surface, 'water_aura', x, y - 7, 67, 29, opacity=152 + 38 * math.sin(tick * .2))
-    body = sprite(surface, art, x, feet, width, height, facing < 0)
-    if pose == 'cast' or not alive:
-        return
+    armed_rig = alive and pose in ('idle', 'run', 'low') and art is not None and dodge <= 0
     gun = GUN_ART[weapon]
     image = image_asset(f'weapons/weapon_{gun.asset}.png')
+    if is_climb and alive:
+        # Rear-view climb: steady orientation (no mid-ladder flicker) + tactical sling strap + rhythmic weapon sway.
+        sprite(surface, art, x, feet, width, height, False)
+        sway = math.sin(feet * 0.24) * 1.4
+        strap_top = surface.point((x - 8, feet - 48))
+        strap_bot = surface.point((x + 8, feet - 22))
+        pygame.draw.line(surface.surface, (36, 32, 28), strap_top, strap_bot, max(2, surface.length(2.4)))
+        pygame.draw.line(surface.surface, (86, 76, 62), strap_top, strap_bot, max(1, surface.length(1.1)))
+        if image is not None:
+            holster_w = surface.length(gun.width * 0.78)
+            holster_h = surface.length(gun.height * 0.78)
+            slung = aimed_gun(image, holster_w, holster_h, gun.flip, -54, 1)
+            back = surface.point((x + sway * 0.5, feet - 35 + abs(sway) * 0.3))
+            surface.blit_pixels(slung, slung.get_rect(center=back))
+        return
+    if dodge > 0 and alive and art is not None:
+        # Sleek forward-lean tactical combat dash with 2 directional speed streaks (no 360 cardboard spin).
+        dash_tilt = -facing * 15
+        dashed = _tilted_body(art, surface.length(width), surface.length(height), dash_tilt, facing < 0)
+        for ghost_idx in (2, 1):
+            gx = x - facing * ghost_idx * 13
+            effect_sprite(surface, 'water_aura', gx, feet - 22, 34 - ghost_idx * 6, 36 - ghost_idx * 5,
+                          opacity=115 - ghost_idx * 35, tint=(142, 224, 255))
+        rect = dashed.get_rect(midbottom=surface.point((x, feet)))
+        surface.blit_pixels(dashed, rect)
+        effect_sprite(surface, 'muzzle', x - facing * 16, feet - 20, 30, 13,
+                      angle=0 if facing > 0 else 180, opacity=148, tint=(180, 232, 255))
+        return
+    if not armed_rig:
+        sprite(surface, art, x, feet, width, height, facing < 0)
+        if pose == 'cast' or not alive:
+            return
     aim = aim or (facing, 0)
     hand = hand_position(x, feet, character, pose, facing)
+    strength = (1 - shot_age / 90) if firing else 0.0
+    recoil = RECOIL[weapon] * strength
+    kick = RECOIL_KICK[weapon] * strength
+    base_rad = math.atan2(aim[1], facing * aim[0])
+    render_rad = base_rad - math.radians(kick)
+    render_aim = (facing * math.cos(render_rad), math.sin(render_rad))
+    pivot = gun_pivot(hand, gun, facing, render_aim)
+    recoil_x, recoil_y = aim[0] * recoil, aim[1] * recoil
+    grip_world = (pivot[0] - recoil_x, pivot[1] - recoil_y)
+    forend_pt = gun.forend or gun.grip
+    fx, fy = gun_offset(gun, forend_pt, render_aim, facing)
+    forend_world = (pivot[0] + fx - recoil_x, pivot[1] + fy - recoil_y)
+    key = character if character in HERO_LIMBS else 'fisher'
+    outline, sleeve, sleeve_hi, cuff, forearm, palm, palm_shade = HERO_LIMBS[key]
+    is_long_gun = gun.width >= 40
+    bend_hint = (-facing * (0.45 if is_long_gun else 0.35), 1.0)
+    tilt_deg = 2 * round(body_tilt_degrees(aim, facing, grounded, vy) / 2)
+    if armed_rig:
+        near_sh = shoulder_position(x, feet, key, pose, facing)
+        # Transmit a fraction of weapon recoil into the shoulder socket for tactile punch.
+        near_sh = (near_sh[0] - recoil_x * 0.35, near_sh[1] - recoil_y * 0.25)
+        far_sh = (near_sh[0] + facing * (3.2 if is_long_gun else 2.2), near_sh[1] - 0.8)
+        arm_scale = 0.88 if pose == 'low' else 1.0
+        far_len = (11.6 if is_long_gun else 10.6) * arm_scale
+        near_len = (10.2 if is_long_gun else 9.8) * arm_scale
+        far_el = solve_ik_2bone(far_sh, forend_world, far_len, far_len, bend_hint=bend_hint)
+        near_el = solve_ik_2bone(near_sh, grip_world, near_len, near_len, bend_hint=bend_hint)
+        # Layer 1: Far-side support arm (behind body & gun).
+        draw_limb_segment(surface, far_sh, far_el, 2.6, _darken(sleeve, 0.72), _darken(sleeve_hi, 0.72), outline)
+        draw_limb_segment(surface, far_el, forend_world, 2.3, _darken(forearm, 0.78), _darken(palm, 0.82), outline)
+        # Layer 2: Arm-trimmed hero body with subtle jump/aim posture tilt.
+        body_surf = armed_body_art(art, key, pose)
+        if tilt_deg:
+            tilted = _tilted_body(body_surf, surface.length(width), surface.length(height), tilt_deg, facing < 0)
+            surface.blit_pixels(tilted, tilted.get_rect(midbottom=surface.point((x, feet))))
+        else:
+            sprite(surface, body_surf, x, feet, width, height, facing < 0)
+    # Layer 3: Weapon sprite (angle quantized to 3 deg steps for cache hit rate).
     if image is not None:
-        angle = round(math.degrees(math.atan2(aim[1], facing * aim[0])))
+        angle = 3 * round(math.degrees(render_rad) / 3)
         gun_image = aimed_gun(image, surface.length(gun.width), surface.length(gun.height), gun.flip, angle, facing)
-        ox, oy = gun_offset(gun, (.5, .5), aim, facing)
-        recoil = RECOIL[weapon] * (1 - shot_age / 90) if firing else 0
-        center = surface.point((hand[0] + ox - aim[0] * recoil, hand[1] + oy - aim[1] * recoil))
+        ox, oy = gun_offset(gun, (.5, .5), render_aim, facing)
+        center = surface.point((pivot[0] + ox - recoil_x, pivot[1] + oy - recoil_y))
         surface.blit_pixels(gun_image, gun_image.get_rect(center=center))
-        if body is not None:
-            body_image, body_rect = body
-            grip = pygame.Rect(0, 0, surface.length(8), surface.length(6))
-            grip.center = surface.point(hand)
-            grip = grip.clip(body_rect)
-            surface.surface.blit(body_image, grip, grip.move(-body_rect.x, -body_rect.y))
+    if armed_rig:
+        # Layer 4: Front support hand cradling the handguard / pump / forend.
+        draw_grip_hand(surface, forend_world, render_rad, facing, 2.5, _darken(palm, 0.92), _darken(palm_shade, 0.9), outline)
+        # Layer 5: Near-side shooting arm tucked in front of the buttstock + trigger hand.
+        draw_limb_segment(surface, near_sh, near_el, 3.1, sleeve, sleeve_hi, outline)
+        cuff_pt = (near_el[0] + (grip_world[0] - near_el[0]) * 0.22,
+                   near_el[1] + (grip_world[1] - near_el[1]) * 0.22)
+        draw_limb_segment(surface, near_el, cuff_pt, 3.0, cuff, sleeve_hi, outline)
+        draw_limb_segment(surface, cuff_pt, grip_world, 2.5, forearm, palm, outline)
+        draw_grip_hand(surface, grip_world, render_rad, facing, 2.6, palm, palm_shade, outline)
+    if melee > 0 and alive:
+        # Metal Slug-style close-quarters combat slash arc using an existing effect sprite.
+        arc_x = x + facing * 28
+        arc_y = feet - 32
+        effect_sprite(surface, 'ice_blades', arc_x, arc_y, 40, 28,
+                      angle=0 if facing > 0 else 180, opacity=min(240, melee * 26), tint=(255, 242, 185))
     if firing:
-        mx, my = muzzle_position(hand, gun, aim, facing)
-        strength = 1 - shot_age / 90
-        reach = 14 + (20 if weapon == 'sniper' else 12) * strength
-        effect_beam(surface, 'muzzle', (mx, my), (mx + aim[0] * reach, my + aim[1] * reach),
-                    17 + (6 if weapon == 'shotgun' else 0), opacity=250 * strength)
+        mx, my = muzzle_position(hand, gun, render_aim, facing)
+        mx -= recoil_x
+        my -= recoil_y
+        reach = 16 + (24 if weapon == 'sniper' else 18 if weapon == 'shotgun' else 14) * strength
+        flash_h = 24 if weapon == 'shotgun' else (20 if weapon == 'sniper' else 16)
+        effect_beam(surface, 'muzzle', (mx, my), (mx + render_aim[0] * reach, my + render_aim[1] * reach),
+                    flash_h, opacity=240 * strength)
+
+
+def supply_sprite(surface, name, x, y, w, h, *, reverse=False, angle=0, opacity=255, tint=None):
+    image = image_asset(f'modes/run_gun/supply/{name}.png')
+    if image is None:
+        return
+    if reverse:
+        image = flipped(image)
+    scale = min(w / image.get_width(), h / image.get_height())
+    effect_sprite(surface, image, x, y, image.get_width() * scale, image.get_height() * scale,
+                  angle=angle, opacity=opacity, tint=tint)
+
+
+def draw_sky_pods(surface, encounter, camera, tick):
+    for px, py, vx, _, _, code, _ in getattr(encounter, 'sky_pods', ()):
+        sx = px - camera
+        if not -110 < sx < surface.get_size()[0] + 110:
+            continue
+        spec = AIR_BUFFS.get(code)
+        if spec is None:
+            continue
+        facing = 1 if vx >= 0 else -1
+        pulse = .83 + .17 * math.sin(tick * .24)
+        supply_sprite(surface, 'exhaust', sx - facing * 37, py, 61, 27,
+                      reverse=facing < 0, opacity=int(230 * pulse), tint=spec.color)
+        supply_sprite(surface, 'shuttle', sx, py, 52, 30, reverse=facing < 0)
+        supply_sprite(surface, f'pickup_{code.lower()}', sx, py, 17, 16)
+        world_label(surface, sx, py - 39, spec.short, spec.color, 34)
+
+
+def draw_air_buff_aura(surface, x, y, tick, code, shield=0, *, low=False):
+    if code not in AIR_BUFFS:
+        return
+    cy = y - (22 if low else 33)
+    scale = 0.86 if low else 1.0
+    pulse = .84 + .16 * math.sin(tick * .22)
+    if code == 'NOVA':
+        phase = tick * .14
+        orbit_x = 48 * scale
+        orbit_y = y - (30 if low else 46)
+        for sign in (-1, 1):
+            ang = phase + (0 if sign > 0 else math.pi)
+            ox = x + math.cos(ang) * orbit_x
+            oy = orbit_y + math.sin(ang * 2) * 12
+            supply_sprite(surface, 'nova_drone', ox, oy, 26, 21,
+                          reverse=sign < 0, opacity=int(220 * pulse))
+    elif code == 'PRISM':
+        size = 120 * scale
+        supply_sprite(surface, 'prism_aura', x, cy, size, size,
+                      angle=((tick * 2) // 6 * 6) % 360, opacity=160)
+    elif code == 'OVERDRIVE':
+        size = 122 * scale
+        supply_sprite(surface, 'overdrive_aura', x, cy, size, size,
+                      angle=((tick * 3) // 6 * 6) % 360, opacity=160)
+    elif code == 'AEGIS':
+        size = 118 * scale
+        supply_sprite(surface, 'aegis_aura', x, cy, size, size,
+                      opacity=int(min(185, 82 + shield * 34) * pulse))
+        orbit = 50 * scale
+        for n in range(shield):
+            a = tick * .09 + n * math.tau / shield
+            supply_sprite(surface, 'pickup_aegis', x + math.cos(a) * orbit, cy + math.sin(a) * orbit,
+                          12, 12, opacity=195)
+    elif code == 'METEOR':
+        supply_sprite(surface, 'meteor_beacon', x, y - (70 if low else 88) + math.sin(tick * .15) * 3,
+                      43, 34, opacity=int(230 * pulse))
 
 
 def draw_rescue(surface, x, y, progress, label):
@@ -642,14 +1080,187 @@ def draw_rescue(surface, x, y, progress, label):
         bar(surface, (x-32,y-63,64,3), progress/72, MINT)
 
 
+_OVERHEAD_HP_HOLD_TICKS = 180
+_OVERHEAD_HP_FADE_TICKS = 24
+
+
+def draw_overhead_hp(surface, x, y, hp, max_hp, tick, *, last_hurt_tick=-999, crouching=False, actor_scale=1.0):
+    """Compact 5-pip HP bar right above the hero using PNG bitmap_ui (zero per-frame Surface alloc)."""
+    max_hp = max(1, int(max_hp))
+    hp = max(0, min(max_hp, int(hp)))
+    hurt_age = tick - last_hurt_tick
+    low_hp = hp <= 2
+    recently_hurt = 0 <= hurt_age < _OVERHEAD_HP_HOLD_TICKS
+    if not low_hp and not recently_hurt:
+        return
+    alpha = 1.0
+    if not low_hp and hurt_age > _OVERHEAD_HP_HOLD_TICKS - _OVERHEAD_HP_FADE_TICKS:
+        alpha = max(0.0, (_OVERHEAD_HP_HOLD_TICKS - hurt_age) / _OVERHEAD_HP_FADE_TICKS)
+    if alpha <= 0.05:
+        return
+
+    pip_w, pip_h, gap, pad = 6, 3, 2, 2
+    total_w = max_hp * pip_w + (max_hp - 1) * gap + pad * 2
+    total_h = pip_h + pad * 2
+    bar_x = x - total_w / 2
+    bar_y = y - (48 if crouching else 66) * actor_scale
+    a_byte = max(32, min(240, round(alpha * 4) * 60))
+    if hp <= 1:
+        pulse = (tick // 8) % 2
+        fill_color = (255, 118 if pulse else 82, 96 if pulse else 68)
+        rim_color = (255, 118, 96)
+    elif hp == 2:
+        fill_color = AMBER
+        rim_color = (239, 193, 115)
+    else:
+        fill_color = MINT
+        rim_color = (96, 152, 168)
+
+    bitmap_ui.plate(surface, (bar_x, bar_y, total_w, total_h), (8, 20, 30, a_byte), edge=rim_color, radius=3)
+    for i in range(max_hp):
+        pip_col = fill_color if i < hp else (52, 42, 48)
+        bitmap_ui.stamp(surface, 'pip', (bar_x + pad + i * (pip_w + gap), bar_y + pad, pip_w, pip_h),
+                        (*pip_col, a_byte))
+
+
+@lru_cache(maxsize=24)
+def _low_hp_vignette_strips(width, height, alpha_bucket, converted):
+    """Pre-baked 4-edge red vignette strips with per-pixel alpha baked in.
+    Avoids full-screen SRCALPHA + set_alpha scalar software blending (~90% faster at 2K/4K)."""
+    bw, bh = 96, 54
+    base = pygame.Surface((bw, bh), pygame.SRCALPHA)
+    scale_a = alpha_bucket / 255.0
+    for py in range(bh):
+        ny = (py + 0.5) / (bh * 0.5) - 1.0
+        for px in range(bw):
+            nx = (px + 0.5) / (bw * 0.5) - 1.0
+            dist = math.hypot(nx, ny)
+            if dist > 0.68:
+                t = min(1.0, (dist - 0.68) / 0.52)
+                a = round((t * t) * 235 * scale_a)
+                if a > 0:
+                    base.set_at((px, py), (218, 28, 38, a))
+    # Crop into 4 thin border bands (skipping the completely transparent center ~62% of screen!).
+    top_bh = max(4, round(bh * 0.22))
+    side_bw = max(4, round(bw * 0.18))
+    top_h = max(4, round(height * top_bh / bh))
+    side_w = max(4, round(width * side_bw / bw))
+    mid_h = max(1, height - top_h * 2)
+
+    def _make_strip(src_rect, dest_size):
+        s = pygame.transform.smoothscale(base.subsurface(src_rect), dest_size)
+        if converted:
+            try:
+                return s.convert_alpha()
+            except pygame.error:
+                pass
+        return s
+
+    top_s = _make_strip((0, 0, bw, top_bh), (width, top_h))
+    bot_s = _make_strip((0, bh - top_bh, bw, top_bh), (width, top_h))
+    left_s = _make_strip((0, top_bh, side_bw, bh - top_bh * 2), (side_w, mid_h))
+    right_s = _make_strip((bw - side_bw, top_bh, side_bw, bh - top_bh * 2), (side_w, mid_h))
+    return ((top_s, (0, 0)), (bot_s, (0, height - top_h)),
+            (left_s, (0, top_h)), (right_s, (width - side_w, top_h)))
+
+
+def draw_low_hp_vignette(target, hp, tick, *, last_hurt_tick=-999):
+    """Screen-edge red pulse at low HP (<=2) plus a brief hit flash on damage."""
+    hurt_age = tick - last_hurt_tick
+    flash = ((1.0 - hurt_age / 18.0) ** 2) * 145.0 if 0 <= hurt_age < 18 else 0.0
+    low_alpha = 0.0
+    if hp == 1:
+        if config.reduced_effects:
+            low_alpha = 115.0
+        else:
+            low_alpha = 108.0 + 42.0 * math.sin(tick * 0.22)
+    elif hp == 2:
+        if config.reduced_effects:
+            low_alpha = 54.0
+        else:
+            low_alpha = 52.0 + 18.0 * math.sin(tick * 0.12)
+    alpha = min(192, round(max(low_alpha, flash)))
+    if alpha <= 16:
+        return
+    alpha_bucket = max(32, min(192, round(alpha / 32) * 32))
+    converted = pygame.display.get_surface() is not None
+    for strip, pos in _low_hp_vignette_strips(*target.get_size(), alpha_bucket, converted):
+        target.blit(strip, pos)
+
+
+def draw_boss_intro(hud, pixels, actor):
+    """Cinematic letterbox & WARNING banner transition when entering a Boss battle."""
+    boss = actor.encounter.boss
+    intro_at = boss.get('intro_at')
+    if intro_at is None or boss['hp'] <= 0:
+        return
+    age = actor.encounter.clock - intro_at
+    if not 0 <= age < BOSS_INTRO_TICKS:
+        return
+    t = age / BOSS_INTRO_TICKS
+    # Smooth ease-in (0..0.16), hold (0.16..0.78), ease-out (0.78..1.0)
+    if t < 0.16:
+        ease = 1.0 - (1.0 - t / 0.16) ** 2
+    elif t > 0.78:
+        ease = max(0.0, (1.0 - t) / 0.22) ** 1.4
+    else:
+        ease = 1.0
+
+    pw, ph = pixels.get_size()
+    # 1. Brief crimson entry flash
+    if t < 0.22:
+        flash_alpha = round((1.0 - t / 0.22) ** 1.6 * 105)
+        if flash_alpha > 4:
+            flash = pygame.Surface((pw, ph), pygame.SRCALPHA)
+            flash.fill((220, 42, 48, flash_alpha))
+            pixels.blit(flash, (0, 0))
+
+    # 2. Top & bottom cinematic letterbox bars with pulsing warning trim
+    bar_h = max(2, round(ph * 0.088 * ease))
+    pulse = 0.55 + 0.45 * math.sin(age * 0.38)
+    trim_col = (255, round(72 + 54 * pulse), round(62 + 32 * pulse))
+    pygame.draw.rect(pixels, (8, 12, 20), (0, 0, pw, bar_h))
+    pygame.draw.rect(pixels, (8, 12, 20), (0, ph - bar_h, pw, bar_h))
+    trim_h = max(2, round(ph * 0.006))
+    pygame.draw.rect(pixels, trim_col, (0, bar_h - trim_h, pw, trim_h))
+    pygame.draw.rect(pixels, trim_col, (0, ph - bar_h, pw, trim_h))
+
+    # 3. Center sliding Boss Warning banner
+    if ease <= 0.05:
+        return
+    hud_w, hud_h = hud.get_size()
+    cy = round(hud_h * 0.44)
+    band_h = round(84 * ease)
+    slide_x = round((1.0 - ease) * 140)
+    band_rect = (0, cy - band_h // 2, hud_w, band_h)
+    bitmap_ui.plate(hud, band_rect, (12, 16, 26, round(215 * ease)), edge=trim_col, radius=0)
+
+    boss_name = BOSSES[actor.stage][0]
+    warn_img = label_image('WARNING  //  BOSS 警报', hud.length(15), trim_col, True)
+    title_img = label_image(boss_name, hud.length(34), (255, 232, 164), True)
+    sub_img = label_image(f'STAGE {actor.stage + 1:02d} · 区域封锁', hud.length(13), (186, 214, 228), False)
+    if ease < 0.99:
+        alpha = max(16, min(255, round(255 * ease)))
+        warn_img = warn_img.copy()
+        title_img = title_img.copy()
+        sub_img = sub_img.copy()
+        warn_img.set_alpha(alpha)
+        title_img.set_alpha(alpha)
+        sub_img.set_alpha(alpha)
+    hud.blit_pixels(warn_img, warn_img.get_rect(center=hud.point((hud_w / 2 - slide_x, cy - 24))))
+    hud.blit_pixels(title_img, title_img.get_rect(center=hud.point((hud_w / 2 + slide_x, cy + 4))))
+    hud.blit_pixels(sub_img, sub_img.get_rect(center=hud.point((hud_w / 2 - slide_x * 0.5, cy + 29))))
+
+
 def web_hud_surface(target, portrait):
     w, h = target.get_size()
-    logical_w, logical_h = config.SCR.get_size()
+    scr = config.SCR if config.SCR is not None else target
+    logical_w, logical_h = scr.get_size()
     left, top, right, bottom = config.WEB_SAFE_INSETS
     left, right = (round(v * w / logical_w) for v in (left, right))
     top, bottom = (round(v * h / logical_h) for v in (top, bottom))
     safe = pygame.Rect(left, top, w - left - right, h - top - bottom)
-    tool = web_toolbar(config.SCR, touch=False)[1]
+    tool = web_toolbar(scr, touch=False)[1]
     gap = logical_w - config.WEB_SAFE_INSETS[2] - tool.right
     hud_right = round((tool.left - gap) * w / logical_w)
     available = hud_right - safe.left
@@ -667,11 +1278,21 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
     tall_view = portrait_controls(target.get_height(), viewport.h)
     portrait = (actor.touch or episode is not None) and tall_view
     if not actor.web_controls and viewport.size != target.get_size():
-        bitmap_ui.stamp(target, 'scrim', target.get_rect(), (7,19,30))
+        tw, th = target.get_size()
+        if viewport.top > 0:
+            target.fill((7, 19, 30), (0, 0, tw, viewport.top))
+        if viewport.bottom < th:
+            target.fill((7, 19, 30), (0, viewport.bottom, tw, th - viewport.bottom))
+        if viewport.left > 0:
+            target.fill((7, 19, 30), (0, viewport.top, viewport.left, viewport.h))
+        if viewport.right < tw:
+            target.fill((7, 19, 30), (viewport.right, viewport.top, tw - viewport.right, viewport.h))
     pixels = target if actor.web_controls else target.subsurface(viewport)
     projection = scene_projection(target, actor)
     surface = FieldSurface(pixels, portrait=tall_view, projection=projection if actor.web_controls else None)
-    camera, tick = projection.camera, actor.tick
+    kick_x, _ = actor.combat_feedback.camera_kick_2d()
+    camera = max(0.0, min(max(0.0, actor.length - actor.WIDTH), projection.camera + kick_x))
+    tick = actor.tick
     if not isinstance(episode, RescueScene):
         bg = backdrop(actor.stage, pixels.get_size(), image_variant())
         travel = max(0, min(1, camera / (actor.length - actor.WIDTH)))
@@ -699,28 +1320,75 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
     cart = actor.encounter.rail_cart
     if cart:
         draw_rail_cart(surface, cart, camera, tick)
-        if cart.x == cart.START and abs(actor.x - cart.deck.centerx) < 400:
-            world_label(surface, cart.deck.centerx - camera, cart.TOP - 85, '跳上轨道车', MINT)
+        if cart.x == cart.START and abs(actor.x - cart.deck.centerx) < 420:
+            world_label(surface, cart.deck.centerx - camera, cart.TOP - 85, f'跳上{cart.name}', MINT)
+    for mech in getattr(actor.encounter, 'mechs', ()):
+        if not mech.is_piloted:
+            draw_titan_mech(surface, mech, camera, tick, world_label=world_label)
+    # Draw damage bars on chipped destructible crates and bobbing Metal Slug loot pickups.
+    for rect, hp, max_hp, _ in getattr(actor.encounter, 'destructibles', ()):
+        if 0 < hp < max_hp and camera - 40 < rect.centerx < camera + surface.get_size()[0] + 40:
+            bar(surface, (rect.x - camera + 4, rect.top - 9, max(20, rect.w - 8), 3), hp / max_hp, AMBER)
+    draw_sky_pods(surface, actor.encounter, camera, tick)
+    for px, py, kind, _ in getattr(actor.encounter, 'pickups', ()):
+        sx = px - camera
+        if not -48 < sx < surface.get_size()[0] + 48:
+            continue
+        bob = math.sin(tick * 0.14 + px * 0.05) * 4.0
+        if isinstance(kind, str) and kind.startswith('AIR:'):
+            spec = AIR_BUFFS.get(kind[4:])
+            if spec is not None:
+                cy = py + bob - 4
+                effect_sprite(surface, 'water_aura', sx, cy, 45, 45, opacity=120, tint=spec.color)
+                supply_sprite(surface, f'pickup_{kind[4:].lower()}', sx, cy, 32, 32)
+                world_label(surface, sx, cy - 40, spec.short, spec.color, 32)
+                continue
+        spec = HEAVY_WEAPONS.get(kind)
+        pcolor = (124, 236, 195) if kind == 'MED' else ((255, 224, 108) if kind == 'GOLD' else (spec.color if spec else AMBER))
+        plabel = '+HP' if kind == 'MED' else ('★400' if kind == 'GOLD' else f'[{kind}]')
+        cy = py + bob - 4
+        effect_sprite(surface, 'water_aura', sx, cy, 42, 38, opacity=105, tint=pcolor)
+        supply_sprite(surface, f'loot_{kind.lower()}', sx, cy, 34, 31)
+        world_label(surface, sx, cy - 40, plabel, pcolor, 30)
     draw_hazards(surface, actor.encounter, camera)
+    draw_falling_warnings(surface, actor, camera)
     draw_enemies(surface, actor, camera)
 
     player = actor.player
     now = tick * 1000 // 60
     alive = getattr(actor, 'view_alive', actor.state != 'lost')
     crouching = getattr(actor, 'crouching', False)
-    x, y = actor.x - camera, actor.y
+    hero_x = actor.x if getattr(actor, 'render_x', None) is None else actor.render_x
+    hero_y = actor.y if getattr(actor, 'render_y', None) is None else actor.render_y
+    x, y = hero_x - camera, hero_y
     hero_surface = scaled_surface(surface, (x, y), actor_scale)
     surface.protect_hero(x, y, crouching, actor_scale)
-    if tick >= actor.safe_until or tick % 8 < 6 or not alive:
-        draw_hero(hero_surface, x, y, tick, player.character, actor.facing,
-                  crouching, abs(actor.vx) > 5, actor.grounded, player.current_weapon,
-                  player.animation_skill_at, -1000 if now < actor.radiation.laser_until else player.last_shot_time,
-                  getattr(actor, 'aim', None),
-                  player.water_boost_until, alive, climbing=actor.climbing)
-    if alive and now < player.fire_shield_until and player.fire_shield_hits:
-        draw_fire_shield(hero_surface, x, y, tick, crouching)
+    if alive and getattr(actor, 'mech', None) is None and now < player.fire_shield_until and player.fire_shield_hits:
+        draw_fire_shield(hero_surface, x, y, tick, crouching, player.fire_shield_hits)
+    if alive and getattr(actor, 'air_buff', None) and now < getattr(actor, 'air_buff_until', 0):
+        draw_air_buff_aura(hero_surface, x, y, tick, actor.air_buff, getattr(actor, 'air_shield', 0), low=crouching)
+    if tick >= actor.safe_until or tick % 6 < 3 or not alive:
+        if alive and getattr(actor, 'mech', None) is not None:
+            draw_titan_mech(surface, actor.mech, camera, tick,
+                            aim=getattr(actor, 'aim', None) or (actor.facing, 0),
+                            moving=abs(actor.vx) > 5, grounded=actor.grounded, crouching=crouching)
+        else:
+            shadow_floor = actor.encounter.landing_floor(hero_x, hero_y)
+            hit_flash = 0 <= tick - getattr(actor, 'last_hurt_tick', -999) < 5
+            draw_hero(hero_surface, x, y, tick, player.character, actor.facing,
+                      crouching, abs(actor.vx) > 5, actor.grounded, player.current_weapon,
+                      player.animation_skill_at, player.last_shot_time,
+                      getattr(actor, 'aim', None),
+                      player.water_boost_until, alive, climbing=actor.climbing,
+                      vy=getattr(actor, 'vy', 0.0), dodge=getattr(actor, 'dodge_ticks', 0),
+                      melee=getattr(actor, 'melee_ticks', 0),
+                      shadow_floor=shadow_floor, hit_flash=hit_flash)
+    if alive:
+        draw_overhead_hp(surface, x, y, actor.hp, getattr(actor, 'MAX_HP', 5), tick,
+                         last_hurt_tick=getattr(actor, 'last_hurt_tick', -999),
+                         crouching=crouching, actor_scale=actor_scale)
     if not alive and getattr(actor, 'view_party', False):
-        draw_rescue(surface, actor.x - camera, actor.y, getattr(actor, 'rescue_progress', 0), '待救援')
+        draw_rescue(surface, hero_x - camera, hero_y, getattr(actor, 'rescue_progress', 0), '待救援')
 
     for mate in teammates:
         x, y = mate['x'] - camera, mate['y']
@@ -728,18 +1396,37 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
             continue
         hero_surface = scaled_surface(surface, (x, y), actor_scale)
         surface.protect_hero(x, y, mate['crouching'], actor_scale)
-        shot = -1000 if now < mate.get('laser_until', 0) else mate.get('shot', -1000)
-        draw_hero(hero_surface, x, y, tick, mate.get('character'), mate['facing'], mate['crouching'], mate.get('moving'),
-                  mate.get('grounded', True), mate.get('weapon', 'pistol'), mate.get('cast'), shot, mate.get('aim'),
-                  mate.get('boost', 0), mate['alive'], climbing=mate.get('climbing', False))
         if mate['alive']:
             deadline, hits = mate.get('shield', (0, 0))
-            if now < deadline and hits:
-                draw_fire_shield(hero_surface, x, y, tick, mate['crouching'])
+            if mate.get('mech_id') is None and now < deadline and hits:
+                draw_fire_shield(hero_surface, x, y, tick, mate['crouching'], hits)
+            if mate.get('air_buff') and now < mate.get('air_buff_until', 0):
+                draw_air_buff_aura(hero_surface, x, y, tick, mate['air_buff'], mate.get('air_shield', 0),
+                                   low=mate['crouching'])
+        shot = mate.get('shot', -1000)
+        mate_mech_id = mate.get('mech_id')
+        mate_mech = (next((m for m in getattr(actor.encounter, 'mechs', ()) if m.id == mate_mech_id), None)
+                     if mate_mech_id is not None else None)
+        if tick >= mate.get('guard', 0) or tick % 6 < 3 or not mate['alive']:
+            if mate['alive'] and mate_mech is not None:
+                draw_titan_mech(surface, mate_mech, camera, tick,
+                                aim=mate.get('aim') or (mate['facing'], 0),
+                                moving=mate.get('moving', False), grounded=mate.get('grounded', True),
+                                crouching=mate.get('crouching', False))
+            else:
+                draw_hero(hero_surface, x, y, tick, mate.get('character'), mate['facing'], mate['crouching'], mate.get('moving'),
+                          mate.get('grounded', True), mate.get('weapon', 'pistol'), mate.get('cast'), shot, mate.get('aim'),
+                          mate.get('boost', 0), mate['alive'], climbing=mate.get('climbing', False),
+                          dodge=mate.get('dodge_ticks', 0), melee=mate.get('melee_ticks', 0))
+        if mate['alive']:
             world_label(surface, x, y - 87 * actor_scale, f"P{mate['slot']}", MINT, 37)
+            if mate.get('hp', 5) <= 2:
+                draw_overhead_hp(surface, x, y, mate['hp'], getattr(actor, 'MAX_HP', 5), tick,
+                                 crouching=mate['crouching'], actor_scale=actor_scale)
         else:
             label = f"P{mate['slot']} 待救援" if actor.web_controls else ('操作救援' if actor.touch else '按 F 救援')
             draw_rescue(surface, x, y, mate.get('rescue', 0), label)
+    draw_water_foreground(surface, actor, camera, sprite)
 
     world_layer = RenderSurface(pixels, surface.logical_size, surface.view_size,
                                 surface.point((-camera, 0)), desktop_ui=True)
@@ -750,11 +1437,12 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
         draw_skill(surface, effect, camera, actor.encounter.clock)
     for effect in actor.encounter.skill_airstrike_effects():
         draw_skill(surface, effect, camera, actor.encounter.clock)
+    draw_mech_projectiles_and_fx(surface, actor.encounter, camera, tick)
     radiation = getattr(actor, 'radiation_view', None)
     if radiation is None:
         radiation = actor.radiation.snapshot()
     if any(radiation):
-        draw_radiation(world_layer, actor.x, actor.y, radiation, actor.encounter.clock, actor.radiation.charge)
+        draw_radiation(world_layer, hero_x, hero_y, radiation, actor.encounter.clock, actor.radiation.charge)
     for mate in teammates:
         radiation = mate.get('radiation', ())
         if any(radiation):
@@ -763,8 +1451,10 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
 
     if alive and (actor.mouse_target is not None or actor.manual_aim or actor.pressed('lock')):
         ax, ay = getattr(actor, 'aim', None) or actor.aim_direction()
-        reach = 82 / math.hypot(ax, ay)
-        mx, my = muzzle_position(actor.gun_hand(actor.facing), GUN_ART[player.current_weapon], (ax, ay), actor.facing)
+        reach = 82 / max(1e-6, math.hypot(ax, ay))
+        hand = actor.gun_hand(actor.facing)
+        hand = (hand[0] + hero_x - actor.x, hand[1] + hero_y - actor.y)
+        mx, my = muzzle_position(hand, GUN_ART[player.current_weapon], (ax, ay), actor.facing)
         sight = (mx - camera + ax * reach, my + ay * reach)
         bitmap_ui.badge(surface, 'reticle', sight, 16, MINT)
 
@@ -781,7 +1471,23 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
                                         math.floor((y - oy) / surface.scale),
                                         math.ceil(w / surface.scale), math.ceil(h / surface.scale)).inflate(8, 8))
     surface.draw_labels(reserved)
+    if alive:
+        draw_low_hp_vignette(pixels, actor.hp, tick, last_hurt_tick=getattr(actor, 'last_hurt_tick', -999))
     interaction = nearby_interaction(actor, teammates) if actor.web_controls else None
     draw_hud(actor, hud, control_surface, portrait=portrait, interaction=interaction)
+    draw_boss_intro(hud, pixels, actor)
+    plates = getattr(actor, 'skill_nameplates', None)
+    if plates:
+        boss = actor.encounter.boss
+        boss_vis = boss['hp'] > 0 and boss['x'] - actor.camera < 1070
+        plate_y = 56 if boss_vis else 76
+        draw_nameplate(hud, plates, now, center_x=hud.get_size()[0] / 2, top_y=plate_y)
     if touch_surface is not None:
         draw_touch(actor, touch_surface, buttons, interaction=interaction)
+
+
+def clear_caches():
+    for fn in (backdrop, impact_flash, _low_hp_vignette_strips, _tilted_body, aimed_gun):
+        clear = getattr(fn, 'cache_clear', None)
+        if callable(clear):
+            clear()

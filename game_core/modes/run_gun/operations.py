@@ -67,6 +67,18 @@ ROUTES = (
      Operation(25100, '护送检压探机', 'escort', ('jelly', 'skimmer', 'sentry')),
      Operation(30900, '通风井封锁', 'assault', ('burrower', 'mortar', 'prism')),
      Operation(38400, '发射台指挥官', 'command', ('bulwark', 'skimmer', 'sapper'))),
+    (Operation(6900, '孢网封锁', 'breach', ('burrower', 'prism', 'sapper')),
+     Operation(13200, '菌桥伏击', 'assault', ('skimmer', 'jelly', 'bulwark')),
+     Operation(19900, '回收滤芯电瓶', 'recover', ('sapper', 'burrower', 'prism')),
+     Operation(26900, '护送采样探机', 'escort', ('jelly', 'skimmer', 'mortar')),
+     Operation(33100, '巨伞卫队', 'assault', ('bulwark', 'prism', 'burrower')),
+     Operation(40400, '菌林守望长', 'command', ('prism', 'burrower', 'skimmer'))),
+    (Operation(7100, '风帆阻击', 'assault', ('skimmer', 'prism', 'sentry')),
+     Operation(13600, '风力联锁塔', 'breach', ('turret', 'skimmer', 'mortar')),
+     Operation(20600, '护送气象探机', 'escort', ('jelly', 'skimmer', 'prism')),
+     Operation(28200, '回收浮空电池', 'recover', ('sapper', 'skimmer', 'turret')),
+     Operation(34800, '云巅防线', 'assault', ('bulwark', 'mortar', 'prism')),
+     Operation(42100, '天穹巡航长', 'command', ('skimmer', 'bulwark', 'prism'))),
 )
 
 
@@ -135,9 +147,10 @@ class Operations:
             self.active = True
             self.deploy(world, living)
             if spec.task == 'breach':
+                ramp = 1.0 + world.stage * world.diff_spec.stage_hp_ramp
                 for x in (spec.gate - 375, spec.gate - 110):
                     floor = world.floor(x, 474).top
-                    hp = 8 * world.hp_scale
+                    hp = max(6, round(8 * world.hp_scale * world.diff_spec.mob_hp_mult * ramp))
                     self.relays.append([x, floor, hp, hp])
             elif spec.task == 'recover':
                 x = spec.gate - 550
@@ -162,14 +175,17 @@ class Operations:
                 return
         elif spec.task == 'command':
             squad = [unit for unit in world.units if unit.get('operation') == self.index]
-            chief = next(unit for unit in squad if 'command_shield' in unit)
-            self.remaining = sum(unit['hp'] > 0 for unit in squad if unit is not chief)
-            if self.remaining == 0 and chief['command_shield']:
-                chief['command_shield'] = False
-                self.wave = 2
-                world.effect('evac_shield_break', (chief['x'], chief['y']), (139, 233, 254), heavy=True)
-            if chief['hp'] > 0:
-                return
+            chief = next((unit for unit in squad if 'command_shield' in unit), None)
+            if chief is None:
+                self.remaining = 0
+            else:
+                self.remaining = sum(unit['hp'] > 0 for unit in squad if unit is not chief)
+                if self.remaining == 0 and chief['command_shield']:
+                    chief['command_shield'] = False
+                    self.wave = 2
+                    world.effect('evac_shield_break', (chief['x'], chief['y']), (139, 233, 254), heavy=True)
+                if chief['hp'] > 0:
+                    return
         elif spec.task == 'assault':
             self.remaining = sum(unit['hp'] > 0 and unit.get('operation') == self.index for unit in world.units)
             if self.remaining:
@@ -198,7 +214,7 @@ class Operations:
         self.cleared_at = world.clock
         world.effect('evac_objective', (spec.gate, 365), (121, 242, 201))
         for actor in living:
-            actor.hp = min(3, actor.hp + 1)
+            actor.hp = min(getattr(actor, 'MAX_HP', 5), actor.hp + 1)
             actor.support_ammo += 3
         self.index += 1
         self.active = False

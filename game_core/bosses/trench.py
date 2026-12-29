@@ -10,7 +10,7 @@ from .abyss import AbyssBoss, AbyssProjectile, WHALE_HEAD_ASSET, _blit
 from ..asset_loader import image_asset, scale_surface_cached, web_atlas_frame
 from ..entities import BossProjectile
 from ..render import Draw, RenderSurface, scaled_surface
-from ..skill_art import skill_sprite
+from ..skill_art import _rotate_cached, skill_sprite
 from ..visuals import draw_glow
 
 
@@ -45,7 +45,7 @@ def _cannon_layout():
 def cannon_muzzle(side, *, whale=False):
     layout = _cannon_layout()
     if whale:
-        left, min_y, height_ratio = (.28, 120, .22) if layout == 'wide' else (.29, 166, .33)
+        left, min_y, height_ratio = (.16, 82, .14) if layout == 'wide' else (.19, 116, .22)
         x = 1 - left if side else left
         return x * config.SCREEN_WIDTH, max(min_y, config.SCREEN_HEIGHT * height_ratio)
     x, y = config.TRENCH_CANNON['muzzles'][layout][side]
@@ -446,14 +446,19 @@ class ShieldfishBoss(AbyssBoss):
             if morph < 1:
                 fish = pygame.transform.rotate(art, -turn)
                 fish.set_alpha(round(255 * (1 - morph)))
-                _blit(surf, fish, mid, tuple(v / scale for v in fish.get_size()))
+                _blit(surf, fish, mid)
             diameter = self.h * visual_scale * (.40 + .36 * morph)
             rock = scale_surface_cached(rock, (round(diameter * scale),) * 2)
-            rock = pygame.transform.rotate(rock, -turn)
-            rock.set_alpha(round(255 * morph))
-            _blit(surf, rock, mid, tuple(v / scale for v in rock.get_size()))
+            if morph >= 1:
+                q_angle = round(-turn) % 360
+                rock = _rotate_cached(rock, q_angle) if q_angle else rock
+                _blit(surf, rock, mid)
+            else:
+                rock = pygame.transform.rotate(rock, -turn)
+                rock.set_alpha(round(255 * morph))
+                _blit(surf, rock, mid)
         else:
-            _blit(surf, art, mid, size)
+            _blit(surf, art, mid)
         if self.exposed(now):
             pulse = .5 + .5 * math.sin(age / 80)
             draw_glow(surf, (self.x - self.w * .12, self.y + self.h * .79),

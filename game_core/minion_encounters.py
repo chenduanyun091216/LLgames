@@ -105,12 +105,14 @@ def divide_trench_comb(enemy, now, *, player_bounds=None):
 
 def trench_shield_links(enemies, now):
     for enemy in enemies:
-        if enemy.trench_shielded(now) and enemy.x < enemy.trench_partner.x:
-            yield enemy.rect().center, enemy.trench_partner.rect().center
+        partner = getattr(enemy, 'trench_partner', None)
+        if partner is not None and enemy.x < partner.x and enemy.trench_shielded(now):
+            yield enemy.rect().center, partner.rect().center
 
 
-def hits_trench_shield(enemies, shot, start, now):
-    links = tuple(trench_shield_links(enemies, now))
+def hits_trench_shield(enemies, shot, start, now, *, links=None):
+    if links is None:
+        links = tuple(trench_shield_links(enemies, now))
     if not links:
         return False
     coverage = shot.rect()

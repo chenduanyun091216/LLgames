@@ -65,13 +65,13 @@ class OperationTests(unittest.TestCase):
         self.assertEqual(ops.index, 1)
 
     def test_solo_and_room_continue_past_the_lighthouse_and_win_at_stage_ten(self):
-        self.assertEqual(len(STAGES), 10)
+        self.assertEqual(len(STAGES), 12)
         solo = RunGun(6)
         for stage in range(7, len(STAGES)):
             solo.stage_cleared()
             self.assertEqual((solo.stage, solo.state), (stage, 'playing'))
         solo.stage_cleared()
-        self.assertEqual((solo.stage, solo.state), (9, 'won'))
+        self.assertEqual((solo.stage, solo.state), (11, 'won'))
 
         room = RunGunRoom()
         for stage in range(2, len(STAGES)):

@@ -19,6 +19,7 @@ from .controls import INTERACT, sortie_actions
 from .skills import skills_for
 from .scenery import fallback_panorama
 from .stage import BRIEFINGS, STAGES
+from .stage_mechanics import difficulty_spec, stage_mechanic
 from .sorties import STATIONS
 from .supplies import CREW_SUPPLIES
 from .touch_icons import action_icon
@@ -46,7 +47,7 @@ def menu_target(target):
         config.SCR = screen
 
 
-@lru_cache(maxsize=12)
+@lru_cache(maxsize=48)
 def _stage_art(backdrop, size, variant, darkness):
     image = cover_image_asset(f'backgrounds/{backdrop}.png', size, variant=variant)
     if image is None:
@@ -150,19 +151,29 @@ def picker_layout():
     return PickerLayout(back, cards, detail, footer, (campaign, practice, drill, start), columns)
 
 
+def picker_difficulty_rect(layout):
+    width = min(168, max(124, layout.footer.w // 5))
+    return pygame.Rect(layout.footer.right - width, layout.back.y, width, layout.back.h)
+
+
 def draw_picker(game, actor):
-    back, cards, detail, footer, (campaign, practice, drill, start), _ = picker_layout()
+    layout = picker_layout()
+    back, cards, detail, footer, (campaign, practice, drill, start), _ = layout
+    diff_btn = picker_difficulty_rect(layout)
     screen = config.SCR
     selected = actor.selection
     backdrop = BACKDROPS[selected]
     _scene(backdrop, (0, 0, *screen.get_size()), 178)
     game._draw_scrim(157)
     _button(game, back, '返回', hint='Esc', style='ghost', font=game.font_tiny)
-    title = pygame.Rect(back.right + 14, back.y, min(128, footer.right - back.right - 14), back.h)
+    title = pygame.Rect(back.right + 14, back.y, min(128, diff_btn.left - back.right - 20), back.h)
     _text(game, '撤离路线', title, font=game.font_heading, color=GOLD)
-    if not game.mobile_web:
-        hint = pygame.Rect(title.right + 6, back.y, footer.right - title.right - 6, back.h)
+    if not game.mobile_web and diff_btn.left - title.right > 140:
+        hint = pygame.Rect(title.right + 6, back.y, diff_btn.left - title.right - 14, back.h)
         keycaps.draw_key_hints(config.SCR, hint, keycaps.MOVEMENT_KEYS)
+    diff = difficulty_spec(getattr(actor, 'difficulty', 'medium'))
+    _button(game, diff_btn, f'难度：{diff.label}', active=(diff.key != 'medium'),
+            hint='Tab', font=game.font_tiny)
     for index, (card, preview, (name, *_)) in enumerate(zip(cards, BACKDROPS, STAGES)):
         active = index == selected
         hover = card.collidepoint(game.cursor_pos)
@@ -193,14 +204,14 @@ def draw_picker(game, actor):
     line_y = heading.bottom + 2
     bitmap_ui.rule(screen, EDGE, (info.x, line_y), (info.right, line_y))
     supply = CREW_SUPPLIES[selected]
+    mech = stage_mechanic(selected)
     tip = ('拖动射击键自由瞄准，跳跃后可滑回射击。' if actor.touch
-           else '左键自由瞄准射击，Ctrl 加上下键微调仰角。')
+           else '左键自由瞄准，Shift 闪避翻滚，贴脸自动挥砍。')
     briefing = (
-        (f'开局  {FISHER_NAME} · {config.WEAPON_DEFS["pistol"].name}', INK),
-        (f'本幕救援补给 · {supply.ammo}', supply.color),
-        (STATIONS[selected].order, INK),
-        (BRIEFINGS[selected][1], INK),
-        (tip, GOLD),
+        (f'特色玩法 · {mech.name}（{mech.badge}）', GOLD),
+        (f'开局  {FISHER_NAME} · {config.WEAPON_DEFS["pistol"].name}  |  补给 · {supply.ammo}', supply.color),
+        (f'{BRIEFINGS[selected][0]} {BRIEFINGS[selected][1]}', INK),
+        (tip, MUTED),
     )
     row_h = (info.bottom - line_y - 4) // len(briefing)
     for index, (label, color) in enumerate(briefing):
@@ -212,7 +223,7 @@ def draw_picker(game, actor):
             hint='P' if actor.practice else '', font=game.font_tiny)
     _button(game, practice, '单幕练习', active=actor.practice,
             hint='' if actor.practice else 'P', font=game.font_tiny)
-    _button(game, drill, '练中段', hint='M', font=game.font_tiny)
+    _button(game, drill, '速战演练', hint='M', font=game.font_tiny)
     _button(game, start, '出发', primary=True, hint='Enter')
 
 
@@ -243,7 +254,7 @@ def control_reference(actor):
         shortcuts = {'shoot': f"左键 / {keys('shoot')}", 'jump': keys('jump'), 'use': key_name(INTERACT)}
         return rows + [(label, shortcuts[action]) for action, label in sortie_actions(episode).items()]
     rows.extend([('瞄准射击', '按住鼠标左键'), ('微调仰角', 'Ctrl + ↑ / ↓'),
-                 ('射击键', keys('shoot')), ('跳跃', keys('jump'))])
+                 ('射击 / 近战', f"{keys('shoot')}（贴脸挥砍）"), ('跳跃 / 闪避', f"{keys('jump')} / Shift")])
     for i, skill in enumerate(skills_for(actor.player.character), 1):
         rows.append((skill.name.removeprefix(FISHER_NAME), keys(f'skill{i}')))
     if actor.player.character is None:
@@ -309,7 +320,7 @@ def overlay_layout(state):
     return panel, left, right
 
 
-def draw_overlay(game, actor, state, *, online=False):
+def draw_overlay(game, actor, state, *, online=False, stats=None):
     panel, left, right = overlay_layout(state)
     if state == 'departed':
         game._draw_scrim(151)
@@ -332,14 +343,31 @@ def draw_overlay(game, actor, state, *, online=False):
 
     minutes, seconds = divmod(actor.total_ticks // 60, 60)
     elapsed = f'{minutes:02d}:{seconds:02d}'
-    if actor.sortie_practice:
-        detail = actor.mission.sortie.station.name
-        stats = (('演练用时', elapsed),)
+    if stats is None:
+        stats = actor.combat_stats.snapshot() if hasattr(actor, 'combat_stats') else {}
+    kills = sum(row[1] for row in stats.get('players', ()))
+    deaths = sum(row[1] for row in stats.get('player_deaths', ()))
+    s_limit = 60 * (round(actor.length / 185) + 45)
+    a_limit = 60 * (round(actor.length / 130) + 75)
+    if state == 'lost':
+        rank = 'D'
+    elif deaths == 0 and actor.total_ticks <= s_limit:
+        rank = 'S'
+    elif deaths <= 1 and actor.total_ticks <= a_limit:
+        rank = 'A'
+    elif deaths <= 2:
+        rank = 'B'
     else:
-        detail = '额外回收货箱 1 箱 · 500 分' if actor.cargo_secured else actor.title
-        stats = (('撤离积分', actor.score), ('用时', elapsed))
+        rank = 'C'
+    detail = '额外回收货箱 1 箱 · 500 分' if actor.cargo_secured else f'{actor.title} · 评级 {rank}'
+    summary = (('撤离积分', actor.score), ('击破数', kills), ('用时', elapsed), ('战绩评级', rank))
     _caption(game, panel, detail)
     top = panel.y + 105
     _stats(game, pygame.Rect(panel.x + 16, top, panel.w - 32, right.top - top - 14),
-           stats, columns=len(stats))
+           summary, columns=len(summary))
+    if not online:
+        if state == 'lost':
+            _button(game, left, '立即重试', hint='R')
+        elif actor.stage < len(actor.STAGES) - 1:
+            _button(game, left, '下一幕', hint='R')
     _button(game, right, '返回首页' if online else '返回选关', primary=True, hint='Enter')

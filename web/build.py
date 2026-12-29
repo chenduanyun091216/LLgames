@@ -199,12 +199,23 @@ DEFAULT_ASSET_SCALE = 0.75
 def prepare_image(path, target_images, hd_images):
     from PIL import Image
 
-    evacuation = path.stem.startswith('evacuation-')
-    fixed_layout = path.parent in (IMAGE_SOURCE / 'modes/run_gun/ground', IMAGE_SOURCE / 'modes/run_gun/skin')
-    if evacuation or fixed_layout:
-        # Stage paintings and coordinate-indexed sheets are shared by both browser quality tiers.
+    evacuation = path.stem.startswith('evacuation-') or path.stem == 'sortie-flooded'
+    ground = path.parent == IMAGE_SOURCE / 'modes/run_gun/ground'
+    if evacuation or ground or path.parent == IMAGE_SOURCE / 'modes/run_gun/skin':
         target_images.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, target_images / path.name)
+        with Image.open(path) as source:
+            if evacuation and source.width > 1672:
+                size = (1672, round(source.height * 1672 / source.width))
+                source.resize(size, Image.Resampling.LANCZOS).save(target_images / path.name)
+            elif ground and source.width > (1920 if path.stem.startswith('floor_') else 480):
+                source.resize((source.width // 2, source.height // 2), Image.Resampling.NEAREST).save(
+                    target_images / path.name)
+            else:
+                shutil.copy2(path, target_images / path.name)
+                return
+        # High-detail PNGs remain lossless, while the default browser tier keeps its original footprint.
+        hd_images.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, hd_images / path.name)
         return
     background = re.fullmatch(
         r'bg[0-9]+|background|trench-boss-(wide|portrait)|whale-(water|mouth(-closed)?|belly)',

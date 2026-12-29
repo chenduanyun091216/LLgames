@@ -16,10 +16,15 @@ from ..sprites import blit_lit_sprite
 from ..visuals import draw_electric_arc, draw_glow
 
 
+@lru_cache(maxsize=12)
+def _trimmed_art(art):
+    return art.subsurface(art.get_bounding_rect(min_alpha=8))
+
+
 def _load_art(path):
     art = image_asset(path)
     if art is not None:
-        return art.subsurface(art.get_bounding_rect(min_alpha=8))
+        return _trimmed_art(art)
 
 
 def _blit_art(surf, art, rect):
@@ -216,7 +221,7 @@ class OrochiBoss(Boss):
             self.split_regroup_at = None
             self.split_target = (self._center_x(), config.GAME_AREA_BOTTOM * .7)
         if skill == 'storm':
-            self.head_hp = [self._head_health_base * self.STORM_HEAD_HP_RATIO] * len(self.HEAD_CENTERS)
+            self.head_hp = [max(1, round(self._head_health_base * self.STORM_HEAD_HP_RATIO))] * len(self.HEAD_CENTERS)
             self.bubble_breaks = []
             self.storm_target = None
             self.storm_warning_age = 0
@@ -228,7 +233,7 @@ class OrochiBoss(Boss):
 
     @property
     def head_max_hp(self):
-        return self._head_health_base * self.HEAD_HP_RATIO
+        return max(1, round(self._head_health_base * self.HEAD_HP_RATIO))
 
     def _finish_skill(self, now):
         self.skill = None
@@ -753,31 +758,61 @@ class OrochiBoss(Boss):
             glow = 125 + round(100 * (.5 + .5 * math.sin(now * .012)))
             draw_glow(surf, body.center, max(body.w, body.h) // 2, (89, 169, 255), glow)
             charged = _charged_sprite(art)
-            lit = scale_surface_cached(charged, rect.size)
-            blit_lit_sprite(surf, lit, rect.topleft, (176, 229, 255), 220, charged)
+            if isinstance(surf, RenderSurface):
+                blit_lit_sprite(surf, charged, rect.topleft, (176, 229, 255), 220, charged, logical_size=rect.size)
+            else:
+                lit = scale_surface_cached(charged, rect.size)
+                blit_lit_sprite(surf, lit, rect.topleft, (176, 229, 255), 220, charged)
         else:
             _blit_art(surf, art, rect)
+
+    @staticmethod
+    @lru_cache(maxsize=16)
+    def _storm_crack_overlay(size_px, logical_size, stage):
+        surf = pygame.Surface(size_px, pygame.SRCALPHA)
+        view = RenderSurface(surf, logical_size, size_px, (0, 0)) if size_px != logical_size else surf
+        w, h = logical_size
+        radius = w // 2
+        if stage >= 1:
+            Draw.lines(view, (98, 76, 121, 185), False,
+                       ((w - 3, radius // 2), (radius + 2, radius - 2),
+                        (radius + 3, radius + 1), (radius - 1, radius + 3)))
+        if stage >= 2:
+            Draw.lines(view, (98, 76, 121, 185), False,
+                       ((radius + 3, radius + 1), (radius + 4, radius + 4),
+                        (radius + 2, h - 3)))
+        return surf
 
     def _draw_storm(self, surf, now, visual_scale):
         art = image_asset(self.sprite_asset)
         body = scale_rect(self._body_art_rect(), visual_scale)
         _blit_art(surf, art or self.surface, body)
+        rendered = isinstance(surf, RenderSurface)
         for i, rect in self._active_heads(now):
             rect = scale_rect(rect, visual_scale)
             art = self.bubble_art[i]
             if art is not None:
                 _blit_art(surf, art, rect)
+            ratio = self.head_hp[i] / (self._head_health_base * self.STORM_HEAD_HP_RATIO)
+            crack_stage = 2 if ratio < .35 else (1 if ratio < .75 else 0)
+            if art is not None:
+                if crack_stage:
+                    size_px = (surf.length(rect.w), surf.length(rect.h)) if rendered else rect.size
+                    crack = self._storm_crack_overlay(size_px, rect.size, crack_stage)
+                    if rendered:
+                        surf.blit_pixels(crack, surf.point(rect.topleft))
+                    else:
+                        surf.blit(crack, rect.topleft)
+                continue
             radius = rect.w // 2
             bubble = effect_layer(surf, rect.size)
-            if art is None:
-                Draw.circle(bubble, (*self.BUBBLE_COLORS[i], 150), (radius, radius), radius)
-                Draw.circle(bubble, (*self.BUBBLE_COLORS[i], 255), (radius, radius), radius, 2)
-            ratio = self.head_hp[i] / (self._head_health_base * self.STORM_HEAD_HP_RATIO)
-            if ratio < .75:
+            Draw.circle(bubble, (*self.BUBBLE_COLORS[i], 150), (radius, radius), radius)
+            Draw.circle(bubble, (*self.BUBBLE_COLORS[i], 255), (radius, radius), radius, 2)
+            if crack_stage >= 1:
                 Draw.lines(bubble, (98, 76, 121, 185), False,
                            ((rect.w - 3, radius // 2), (radius + 2, radius - 2),
                             (radius + 3, radius + 1), (radius - 1, radius + 3)))
-            if ratio < .35:
+            if crack_stage >= 2:
                 Draw.lines(bubble, (98, 76, 121, 185), False,
                            ((radius + 3, radius + 1), (radius + 4, radius + 4),
                             (radius + 2, rect.h - 3)))

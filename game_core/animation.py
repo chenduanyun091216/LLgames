@@ -3,7 +3,7 @@ from functools import lru_cache
 
 import pygame
 
-from .asset_loader import image_asset, sprite_sheet_path, web_atlas_frame
+from .asset_loader import image_asset, image_variant, sprite_sheet_path, web_atlas_frame
 from .config import CHARACTER_DEFS
 from .bosses.skills import BITE_REPEAT_MS, CHASE_MS, CLAW_DELAY_MS, LASH_MS, TRIDENT_INTERVAL_MS
 
@@ -87,11 +87,21 @@ def _signature_pose(signature, now):
     return _ATTACK_POSES[min(7, age // 75)]
 
 
+_FRAME_CACHE = {}
+
+
 def frame(name, index):
+    key = (name, index, image_variant())
+    cached = _FRAME_CACHE.get(key)
+    if cached is not None:
+        return cached
     path = sprite_sheet_path(name)
     if name.startswith(('enemy_trench_', 'player')):
         pose = web_atlas_frame(path, index % 4 if name.startswith('player') else index)
         if pose is not None:
+            if len(_FRAME_CACHE) >= 256:
+                _FRAME_CACHE.clear()
+            _FRAME_CACHE[key] = pose
             return pose
     sheet = image_asset(path)
     if sheet is None:
@@ -100,7 +110,11 @@ def frame(name, index):
     count = sheet.get_width() // size
     if not count:
         return None
-    return square_frame(sheet, index % count, size)
+    result = square_frame(sheet, index % count, size)
+    if len(_FRAME_CACHE) >= 256:
+        _FRAME_CACHE.clear()
+    _FRAME_CACHE[key] = result
+    return result
 
 
 @lru_cache(maxsize=192)
@@ -114,6 +128,7 @@ def _visible_height_ratio(sprite):
 
 
 def clear_sprite_cache():
+    _FRAME_CACHE.clear()
     square_frame.cache_clear()
     _visible_height_ratio.cache_clear()
     _body_pose.cache_clear()

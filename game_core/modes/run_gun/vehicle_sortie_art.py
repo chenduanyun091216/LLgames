@@ -3,7 +3,7 @@ import math
 
 from ...asset_loader import image_asset
 from ... import bitmap_ui
-from .art import sprite
+from .art import fit_size, sprite
 from .effect_art import effect_beam, effect_sprite, effect_trail
 from .hud import AMBER, DANGER, MINT, bar, panel, text
 from .pose import climb_pose, hero_asset
@@ -80,7 +80,9 @@ def impact(s, spark, cam, clock, *, missile=False):
 def avatar(s, episode, x, y, facing=1, *, climbing=False):
     pose = climb_pose(y) if climbing else 'run' if episode.clock//9%2 else 'idle'
     image = image_asset(hero_asset(getattr(episode, 'operator', None), pose))
-    sprite(s, image, x, y, 49 if climbing else 55, 69, facing<0)
+    height = 85 if climbing else 69
+    width = height * image.get_width() / image.get_height() if image is not None else (60 if climbing else 55)
+    sprite(s, image, x, y + (3 if climbing else 0), width, height, facing<0)
 
 
 def water(s, cam, t):
@@ -108,9 +110,13 @@ def launch(s, e):
         pic(s,'sortie_boat',815,459,237,106)
         pic(s,'crate',68,450,84,78)
         if not e.pilot:
-            pic(s,'water_low',385,448,41,52)
+            pilot_art = image_asset('modes/run_gun/water_low.png')
+            pw = 52 * pilot_art.get_width() / pilot_art.get_height() if pilot_art is not None else 41
+            sprite(s, pilot_art, 385, 448, pw, 52)
         else:
-            pic(s,'water_run',max(385, e.x-44),449,40,53)
+            pilot_art = image_asset('modes/run_gun/water_run.png')
+            pw = 53 * pilot_art.get_width() / pilot_art.get_height() if pilot_art is not None else 44
+            sprite(s, pilot_art, max(385, e.x - 44), 449, pw, 53)
         if e.lock_hp:
             pic(s, 'rescue_frame', 385, 450, 60, 71)
             effect_sprite(s, f'{HARBOR_ART}/red_lock.png', 384, 418, 27, 24)
@@ -147,7 +153,9 @@ def launch(s, e):
         x = wx-cam
         if i not in e.rescued and s.visible.left - 55 < x < s.visible.right + 55:
             pic(s, 'harbor/tow_pontoon', x, wy + 13, 58, 24)
-            pic(s,'water_low',x,wy+1,26,31)
+            raft_art = image_asset('modes/run_gun/water_low.png')
+            rw, rh = fit_size(raft_art, 28, 31)
+            sprite(s, raft_art, x, wy + 1, rw, rh)
             sign(s,x,wy-59,'交互救援',MINT)
     for i,(wx,wy) in enumerate(GUN_BARGES):
         x=wx-cam

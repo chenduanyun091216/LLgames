@@ -1,7 +1,11 @@
 """Draw in game coordinates on a higher resolution browser surface."""
+from collections import OrderedDict
 from functools import lru_cache
+import sys
 
 import pygame
+
+from .asset_loader import scale_surface_cached
 
 
 def scale_rect(rect, scale):
@@ -24,15 +28,16 @@ def scaled_surface(target, anchor, scale):
                          desktop_ui=target.desktop_ui, blit_flags=target.blit_flags)
     view._dirty_rows = target._dirty_rows
     view.tile = target.tile
+    view._max_row = target._max_row
+    view._max_col = target._max_col
     return view
 
 
-@lru_cache(maxsize=24)
 def _scaled_static_image(image, size):
-    return pygame.transform.smoothscale(image, size)
+    return scale_surface_cached(image, size)
 
 
-@lru_cache(maxsize=128)
+@lru_cache(maxsize=512)
 def trim_transparent(image):
     bounds = image.get_bounding_rect()
     return (image.subsurface(bounds), bounds.x - image.get_width() // 2,
@@ -49,11 +54,14 @@ class RenderSurface:
         self.view_size = view_size
         self.scale = view_size[0] / logical_size[0]
         self.offset = offset
+        self._ox, self._oy = offset
         self.desktop_ui = desktop_ui
         self.blit_flags = blit_flags
         self.tile = 32 if not desktop_ui else self.TILE
         self._dirty_rows = ([0] * ((surface.get_height() + self.tile - 1) // self.tile)
                             if track_damage else None)
+        self._max_row = (len(self._dirty_rows) - 1) if self._dirty_rows is not None else -1
+        self._max_col = (surface.get_width() - 1) // self.tile
         self._previous_areas = []
 
     def get_size(self):
@@ -64,18 +72,22 @@ class RenderSurface:
                                desktop_ui=self.desktop_ui, blit_flags=self.blit_flags)
         target._dirty_rows = self._dirty_rows
         target.tile = self.tile
+        target._max_row = self._max_row
+        target._max_col = self._max_col
         return target
 
     def point(self, position):
-        x, y = position
-        ox, oy = self.offset
-        return round(x * self.scale) + ox, round(y * self.scale) + oy
+        s = self.scale
+        return round(position[0] * s) + self._ox, round(position[1] * s) + self._oy
 
     def length(self, value):
         return max(1, round(value * self.scale)) if value else 0
 
     def rect(self, rect):
-        return (*self.point(rect[:2]), *(self.length(value) for value in rect[2:]))
+        s = self.scale
+        w, h = rect[2], rect[3]
+        return (round(rect[0] * s) + self._ox, round(rect[1] * s) + self._oy,
+                max(1, round(w * s)) if w else 0, max(1, round(h * s)) if h else 0)
 
     def blit(self, image, position, *, static=False, logical_size=None):
         width, height = logical_size or image.get_size()
@@ -93,11 +105,29 @@ class RenderSurface:
     def mark(self, rect):
         rows = self._dirty_rows
         if rows is not None and rect:
-            left = rect.left // self.tile
-            right = (rect.right - 1) // self.tile
+            tile = self.tile
+            left = rect.left // tile
+            right = (rect.right - 1) // tile
+            top = rect.top // tile
+            bottom = (rect.bottom - 1) // tile
+            max_row = self._max_row
+            max_col = self._max_col
+            if right < 0 or bottom < 0 or top > max_row or left > max_col:
+                return rect
+            if left < 0:
+                left = 0
+            if top < 0:
+                top = 0
+            if bottom > max_row:
+                bottom = max_row
+            if right > max_col:
+                right = max_col
             mask = ((1 << (right - left + 1)) - 1) << left
-            for row in range(rect.top // self.tile, (rect.bottom - 1) // self.tile + 1):
-                rows[row] |= mask
+            if top == bottom:
+                rows[top] |= mask
+            else:
+                for row in range(top, bottom + 1):
+                    rows[row] |= mask
         return rect
 
     def blit_pixels(self, image, position, area=None):
@@ -131,12 +161,12 @@ class RenderSurface:
                     height += tile
                     next_row += 1
             while mask:
-                left = (mask & -mask).bit_length() - 1
-                end = left
-                while mask & (1 << end):
-                    end += 1
-                mask &= ~(((1 << (end - left)) - 1) << left)
-                area = pygame.Rect(left * tile, row * tile, (end - left) * tile, height).clip(bounds)
+                low = mask & -mask
+                left = low.bit_length() - 1
+                shifted = mask >> left
+                run = (~shifted & -~shifted).bit_length() - 1
+                mask ^= ((1 << run) - 1) << left
+                area = pygame.Rect(left * tile, row * tile, run * tile, height).clip(bounds)
                 self._previous_areas.append(area)
             self._dirty_rows[row] = 0
         return self._previous_areas
@@ -207,13 +237,37 @@ class Draw:
         return pygame.draw.aaline(surface, color, start, end)
 
 
-@lru_cache(maxsize=64)
-def _effect_buffer(size):
-    return pygame.Surface(size, pygame.SRCALPHA)
-
-
+_EFFECT_BUFFER_LIMIT = 16 * 1024 ** 2 if sys.platform in ('emscripten', 'wasi') else 64 * 1024 ** 2
+_EFFECT_BUFFERS = OrderedDict()
+_effect_buffer_bytes = 0
 _clean_effect_buffers = set()
 _active_effect_buffers = set()
+
+
+def _effect_buffer(size):
+    global _effect_buffer_bytes
+    cached = _EFFECT_BUFFERS.get(size)
+    if cached is not None:
+        _EFFECT_BUFFERS.move_to_end(size)
+        return cached
+    surf = pygame.Surface(size, pygame.SRCALPHA)
+    if pygame.display.get_surface() is not None:
+        try:
+            surf = surf.convert_alpha()
+        except pygame.error:
+            pass
+    cost = surf.get_pitch() * surf.get_height()
+    if cost <= _EFFECT_BUFFER_LIMIT:
+        while _effect_buffer_bytes + cost > _EFFECT_BUFFER_LIMIT and _EFFECT_BUFFERS:
+            old_key, old = _EFFECT_BUFFERS.popitem(last=False)
+            if id(old) in _active_effect_buffers:
+                _EFFECT_BUFFERS[old_key] = old
+                break
+            _effect_buffer_bytes -= old.get_pitch() * old.get_height()
+            _clean_effect_buffers.discard(id(old))
+        _EFFECT_BUFFERS[size] = surf
+        _effect_buffer_bytes += cost
+    return surf
 
 
 def _bucket_size(pixels):
@@ -223,15 +277,17 @@ def _bucket_size(pixels):
 
 def effect_layer(target, size, *, capacity=None):
     """Keep effect coordinates logical while drawing into physical pixels."""
+    size = (max(1, size[0]), max(1, size[1]))
     if not isinstance(target, RenderSurface):
-        return pygame.Surface(size, pygame.SRCALPHA)
+        return pygame.Surface((round(size[0]), round(size[1])), pygame.SRCALPHA)
     pixels = tuple(max(1, target.length(value)) for value in size)
     if capacity is None:
         bucket = _bucket_size(pixels)
         backing = _effect_buffer(bucket)
     else:
         # Pulsing effects use only their current rectangle of a stable backing surface.
-        backing = _effect_buffer(tuple(max(1, target.length(value)) for value in capacity))
+        cap_pixels = tuple(max(pixel, target.length(value)) for pixel, value in zip(pixels, capacity))
+        backing = _effect_buffer(cap_pixels)
     key = id(backing)
     sparse = pixels[0] * pixels[1] >= 128 * 128
     if key in _active_effect_buffers:
@@ -253,23 +309,33 @@ def effect_layer(target, size, *, capacity=None):
     return layer
 
 
-def blit_effect(target, layer, position):
+def blit_effects(target, layer, positions):
+    positions = tuple(positions)
     if isinstance(layer, RenderSurface):
-        dest_x, dest_y = target.point(position)
         backing_key = getattr(layer, '_effect_backing_key', None)
         if layer._dirty_rows is not None:
             clip = target.surface.get_clip()
-            for area in layer.collect_damage():
-                dx, dy = dest_x + area.x, dest_y + area.y
-                if clip.colliderect(dx, dy, area.w, area.h):
-                    target.blit_pixels(layer.surface, (dx, dy), area)
+            areas = layer.collect_damage()
+            for position in positions:
+                dest_x, dest_y = target.point(position)
+                for area in areas:
+                    dx, dy = dest_x + area.x, dest_y + area.y
+                    if clip.colliderect(dx, dy, area.w, area.h):
+                        target.blit_pixels(layer.surface, (dx, dy), area)
+            for area in areas:
                 layer.surface.fill((0, 0, 0, 0), area)
             if backing_key is not None:
                 _active_effect_buffers.discard(backing_key)
                 _clean_effect_buffers.add(backing_key)
         else:
-            target.blit_pixels(layer.surface, (dest_x, dest_y))
+            for position in positions:
+                target.blit_pixels(layer.surface, target.point(position))
             if backing_key is not None:
                 _active_effect_buffers.discard(backing_key)
     else:
-        target.blit(layer, position)
+        for position in positions:
+            target.blit(layer, position)
+
+
+def blit_effect(target, layer, position):
+    blit_effects(target, layer, (position,))

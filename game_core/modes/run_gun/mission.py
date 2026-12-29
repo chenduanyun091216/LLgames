@@ -1,6 +1,7 @@
 """Single authority for each stage's interactions and the harbor defense timer."""
 from ... import config
 from .stage import CARGO_FLOOR, CARGO_X, CREW_RECRUITS, WEAPON_PICKUPS
+from .stage_mechanics import LOOT_ORDER
 from .supplies import CREW_SUPPLIES
 from .operations import Operations
 from .sorties import Sortie
@@ -8,9 +9,9 @@ from .sorties import Sortie
 
 WINCH_TICKS = 12 * 60
 WAVE_TIMES = (48, 6 * 60)
-VALVE_STAGES = (1, 3, 7)
+VALVE_STAGES = (1, 3, 7, 10)
 CORE_STAGES = (2, 5, 8)
-SIGNAL_STAGES = (6, 9)
+SIGNAL_STAGES = (6, 9, 11)
 VALVE_TICKS, CORE_DAMAGE, SIGNAL_TICKS = 24, 10, 72
 SUPPLY_REACH, VALVE_REACH, SIGNAL_REACH, WINCH_REACH = 52, 45, 54, 56
 REVIVE_REACH = 75
@@ -30,6 +31,7 @@ class Evacuation:
         self.crew_recruits = tuple(key if key not in owned_characters else None for key in CREW_RECRUITS[stage])
         self.weapon_pickups = tuple((key, x, terrain.floor_y(x)) for key, x in WEAPON_PICKUPS[stage])
         self.weapon_collected = [None] * len(self.weapon_pickups)
+        self.weapon_upgrade_labels = [None] * len(self.weapon_pickups)
 
     @property
     def winch_x(self):
@@ -68,17 +70,37 @@ class Evacuation:
                 continue
             self.crew_released[i] = encounter.clock
             recruit = self.crew_recruits[i]
-            if recruit is not None and recruit not in inventory.owned_characters:
-                inventory.owned_characters.append(recruit)
+            if recruit is not None:
+                if recruit not in inventory.owned_characters:
+                    inventory.owned_characters.append(recruit)
+                operator.command('hero', recruit)
             for ally in living:
                 ally.support_ammo += supply.charges
+            # Metal Slug-style hostage drop: spawn a heavy weapon crate right beside the rescued crew.
+            drop_kind = LOOT_ORDER[(self.stage + i) % 4]
+            encounter.pickups.append([float(x + 26), float(floor - 14), drop_kind, encounter.clock])
             encounter.effect('evac_cargo', (x, floor - 32), supply.color)
             encounter.call_airstrike(operator)
         for i, (weapon, x, floor) in enumerate(self.weapon_pickups):
-            if weapon not in inventory.owned_weapons and self.operated(grounded, x, floor, 28):
-                inventory.owned_weapons.append(weapon)
+            if self.weapon_collected[i] is not None:
+                continue
+            picker = next((actor for actor in grounded if self.operated((actor,), x, floor, 28)), None)
+            if picker is not None:
                 self.weapon_collected[i] = encounter.clock
-                encounter.effect('evac_objective', (x, floor - 21), config.WEAPON_DEFS[weapon].color)
+                wdef = config.WEAPON_DEFS[weapon]
+                if weapon not in picker.player.owned_weapons:
+                    picker.player.owned_weapons.append(weapon)
+                    picker.command('weapon', weapon)
+                    self.weapon_upgrade_labels[i] = f'已拾取{wdef.name}'
+                    encounter.effect('evac_objective', (x, floor - 21), wdef.color)
+                else:
+                    level = picker.player.weapon_upgrades.get(weapon, 0) + 1
+                    picker.player.weapon_upgrades[weapon] = level
+                    bonus = {'rifle': '射速+10%', 'shotgun': '攻击+10%',
+                             'sniper': '导弹小炸弹+1'}.get(weapon, f'Lv+{level}')
+                    self.weapon_upgrade_labels[i] = f'{wdef.name}+{level} · {bonus}'
+                    encounter.effect('evac_wave', (x, floor - 21), wdef.color, heavy=True)
+                    encounter.effect('evac_objective', (x, floor - 28), (255, 226, 118))
         if self.stage in SIGNAL_STAGES and encounter.boss['hp'] <= 0 and self.objectives[0] < SIGNAL_TICKS:
             if self.operated(operators, self.exit_x - 130, 400, SIGNAL_REACH):
                 self.objectives[0] += 1

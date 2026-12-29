@@ -422,7 +422,7 @@ class UnifiedLANTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ray[4], unit['fire'])
 
     async def test_all_seats_receive_the_party_enemy_and_boss_health(self):
-        for count, enemy_hp, boss_hp in ((2, 3.9, 31), (3, 4.8, 38), (4, 5.7, 46)):
+        for count, enemy_hp, boss_hp in ((2, 4, 39), (3, 5, 48), (4, 6, 60)):
             with self.subTest(count=count):
                 info = await self.prepare()
                 room = self.host.room
@@ -1326,6 +1326,13 @@ class IllustratedHomeTests(unittest.TestCase):
 
                 self.assertFalse(game.side_game.frame(press(pygame.K_3), 0, False, game.font_small, window))
                 self.assertEqual(client.page, 'join')
+
+                client.page = 'home'
+                client.draw_home(game, press(pygame.K_4), window)
+                self.assertEqual(game.side_game.active.options[0][2], pygame.K_1)
+                self.assertTrue(game.side_game.frame(press(pygame.K_1), 0, False, game.font_small, window))
+                self.assertIsNot(game.side_game.active, game.side_game.menu)
+                self.assertEqual(game.side_game.active.state, 'select')
 
     def test_4k_home_art_covers_the_native_pixel_frame(self):
         from unittest.mock import patch

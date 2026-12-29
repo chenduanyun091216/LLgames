@@ -1093,10 +1093,15 @@ class LAN:
             else:
                 target.fill(config.OCEAN_DEEP)
         if view.bg_transition_prev is not None:
-            previous = pygame.transform.smoothscale(view.bg_transition_prev, view_size)
+            from game_core.asset_loader import scale_surface_cached
+            previous = scale_surface_cached(view.bg_transition_prev, view_size)
             remaining = (view.bg_transition_until - presentation.time_ms) / BG_FADE_MS
+            prev_alpha = previous.get_alpha()
             previous.set_alpha(round(255 * min(1, remaining) ** 3))
-            target.blit(previous, offset)
+            try:
+                target.blit(previous, offset)
+            finally:
+                previous.set_alpha(prev_alpha)
         config.SCR = (RenderSurface(target, local_surface.get_size(), view_size, offset, desktop_ui=True)
                       if world_target is not None else local_surface)
         try:
@@ -1105,7 +1110,7 @@ class LAN:
         finally:
             config.SCR = local_surface
         if world_target is not None:
-            world_target.composite_onto(target, offset=rect.topleft,
-                                        blit_flags=pygame.BLEND_ALPHA_SDL2 if view.web else 0)
+            blit_flags = 0 if not target.get_masks()[3] else pygame.BLEND_ALPHA_SDL2
+            world_target.composite_onto(target, offset=rect.topleft, blit_flags=blit_flags)
         else:
             target.blit(pygame.transform.smoothscale(presentation.surface, rect.size), rect)

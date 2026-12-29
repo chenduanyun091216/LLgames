@@ -14,6 +14,8 @@ STAGES = (
     ('地热裂谷', 39200, (2900, 6200, 9700, 12800, 16100, 19000, 21800, 24400, 27200, 30300, 33500, 36400)),
     ('珊瑚神殿', 41000, (3000, 6550, 10100, 13550, 16900, 19900, 22400, 25300, 28200, 31900, 35300, 38200)),
     ('深渊升降站', 43200, (3200, 7000, 10700, 14700, 18200, 21500, 24000, 26900, 29900, 33200, 36700, 40300)),
+    ('荧光菌林', 45000, (3300, 7200, 11100, 15100, 18900, 22600, 25600, 28900, 32300, 35800, 39200, 42100)),
+    ('云端浮岛', 46800, (3400, 7500, 11600, 15800, 19800, 23600, 26900, 30400, 34000, 37600, 41200, 44100)),
 )
 
 BRIEFINGS = (
@@ -27,6 +29,8 @@ BRIEFINGS = (
     ('沿玄武岩栈道前进，在蒸汽喷发间隙过桥。', '击败熔甲龙虾，关闭两只地热阀。'),
     ('穿过珊瑚拱廊，寻找沉在回廊内的潮纹。', '击败潮印大蛇，打碎高低两枚潮印。'),
     ('沿竖井检修廊深入，夺回撤离舱发射台。', '击败深渊盾鱼，呼叫撤离舱完成总撤离。'),
+    ('踏过荧光巨伞与丛林藤桥，游过深潭、焚毁荆棘突围。', '击败沧龙潜王，关闭两只排风阀。'),
+    ('跃上晴空浮岛与风蚀砂岩断桥，直抵云巅停机坪。', '击败天穹粽皇，呼叫空运艇完成终极撤离。'),
 )
 
 CARGO_X, CARGO_FLOOR = 3290, 474
@@ -41,6 +45,8 @@ RESCUE_BERTHS = (
     ((1740, 350), (8360, 326), (18650, 352), (30950, 336)),
     ((1790, 330), (9180, 340), (20210, 355), (33060, 329)),
     ((1940, 350), (9550, 337), (21730, 355), (34300, 340)),
+    ((2100, 345), (10300, 330), (21800, 350), (35500, 336)),
+    ((2200, 340), (10800, 325), (22600, 345), (36900, 332)),
 )
 
 # Named rescues match the berths above. Later routes give missed crew another chance to join.
@@ -55,19 +61,23 @@ CREW_RECRUITS = (
     ('fire', 'radiation', None, None),
     ('water', 'ice', None, None),
     ('radiation', 'water', 'ice', 'fire'),
+    ('water', 'ice', None, None),
+    ('fire', 'radiation', 'water', 'ice'),
 )
 
 WEAPON_PICKUPS = (
-    (('rifle', 915),),
-    (('shotgun', 935),),
-    (('sniper', 1450),),
-    (('rifle', 760),),
-    (('shotgun', 1950),),
-    (('sniper', 1240),),
-    (('rifle', 820), ('shotgun', 2260), ('sniper', 6830)),
-    (('rifle', 690), ('shotgun', 1750), ('sniper', 6180)),
-    (('rifle', 680), ('shotgun', 2430), ('sniper', 6800)),
-    (('rifle', 730), ('shotgun', 1890), ('sniper', 4950)),
+    (('rifle', 915), ('shotgun', 2850), ('sniper', 6400), ('rifle', 12400), ('shotgun', 18600), ('rifle', 26450)),
+    (('rifle', 640), ('shotgun', 935), ('sniper', 6200), ('rifle', 12800), ('sniper', 19200), ('rifle', 27850)),
+    (('rifle', 720), ('sniper', 1450), ('shotgun', 5800), ('rifle', 13200), ('shotgun', 19800), ('rifle', 29250)),
+    (('rifle', 760), ('shotgun', 2400), ('sniper', 6100), ('rifle', 13600), ('sniper', 20600), ('rifle', 30450)),
+    (('rifle', 740), ('shotgun', 1950), ('sniper', 6300), ('rifle', 14000), ('shotgun', 21400), ('rifle', 32050)),
+    (('rifle', 680), ('sniper', 1240), ('shotgun', 5900), ('rifle', 14400), ('sniper', 22200), ('rifle', 33850)),
+    (('rifle', 820), ('shotgun', 2260), ('sniper', 6830), ('rifle', 14800), ('shotgun', 23400), ('rifle', 36050)),
+    (('rifle', 690), ('shotgun', 1750), ('sniper', 6180), ('rifle', 15200), ('sniper', 24800), ('rifle', 37850)),
+    (('rifle', 680), ('shotgun', 2430), ('sniper', 6800), ('rifle', 15600), ('shotgun', 25200), ('rifle', 39650)),
+    (('rifle', 730), ('shotgun', 1890), ('sniper', 4950), ('rifle', 16000), ('sniper', 26000), ('rifle', 41850)),
+    (('rifle', 780), ('shotgun', 2150), ('sniper', 5400), ('rifle', 16400), ('shotgun', 27200), ('rifle', 43650)),
+    (('rifle', 800), ('shotgun', 2350), ('sniper', 5800), ('rifle', 16800), ('sniper', 28400), ('rifle', 45450)),
 )
 
 # Upper routes and low decks are laid out separately. Heights and gaps leave
@@ -122,8 +132,7 @@ CRABS = (
     (330, 1150, 1660, 2160, 2930, 3590, 4250, 4920, 5680, 6510, 7260),
 )
 
-HAZARDS = ((), (('steam', 3140), ('steam', 4660), ('steam', 5700)),
-           (('surge', 3240), ('surge', 4710), ('surge', 5950), ('surge', 7180)))
+HAZARDS = ((), (('steam', 3140), ('steam', 4660), ('steam', 5700)), ())
 
 CANISTERS = (((1080, 400), (3120, 474), (6480, 400)),
              ((725, 326), (3065, 474), (5410, 474), (7390, 400)),
@@ -154,60 +163,76 @@ CHAPTERS = (
     ((0, '玄武岩栈道', 'vent'), (3500, '热泉管桥', 'gantry'), (7600, '蒸汽断层', 'vent'),
      (12120, '沉降泵井', 'cascade'), (16900, '地热回流巷', 'vent'), (21400, '冷凝水槽', 'culvert'),
      (26500, '蓄压炉室', 'boiler'), (32600, '裂谷总闸', 'vent')),
-    ((0, '珊瑚外庭', 'reef'), (3950, '覆潮拱廊', 'sanctum'), (8450, '双层供龛', 'spiral'),
-     (13400, '潮痕石阶', 'sanctum'), (18000, '回声柱厅', 'sanctum'), (22600, '沉砂回廊', 'bastion'),
+    ((0, '珊瑚外庭', 'reef'), (3950, '覆潮拱廊', 'sanctum'), (8450, '沉沙古道', 'desert_ruin'),
+     (13400, '风蚀石阶', 'desert_dune'), (18000, '回声柱厅', 'sanctum'), (22600, '流沙回廊', 'desert_ruin'),
      (28500, '护殿水道', 'culvert'), (34400, '潮印祭台', 'sanctum')),
     ((0, '深潜驳接桥', 'truss'), (4000, '压力隔舱', 'caisson'), (8700, '悬吊货轨', 'cantilever'),
      (14000, '配重横井', 'caisson'), (18600, '回收机库', 'gantry'), (23900, '深压观测廊', 'caisson'),
      (29700, '备用通风井', 'cascade'), (35700, '撤离舱发射台', 'caisson')),
+    ((0, '菌林入口', 'canopy'), (4200, '藤蔓湿地', 'jungle_swamp'), (9100, '古树菌廊', 'jungle_canopy'),
+     (14400, '菌丝悬桥', 'mycelia'), (19400, '深潭荆棘', 'jungle_swamp'), (24700, '巨伞高台', 'canopy'),
+     (30600, '苔藓遗迹', 'jungle_canopy'), (36800, '排风总口', 'canopy')),
+    ((0, '云港栈桥', 'skybridge'), (4400, '风蚀浮台', 'desert_dune'), (9500, '悬空拱桥', 'cantilever'),
+     (14900, '晴空阶地', 'skybridge'), (20100, '沙岩遗廊', 'desert_ruin'), (25800, '云瀑悬桥', 'skybridge'),
+     (31900, '天穹塔群', 'beacon'), (38400, '云巅停机坪', 'citadel')),
 )
 SECTORS = tuple(tuple((x, label) for x, label, _ in route) for route in CHAPTERS)
 
 # Each later sector gets a deliberate mixture of ground pressure and elevated fire.
 # Positions are offsets within a sector, so an encounter stays with its architecture.
 FORMATIONS = {
-    'cantilever': ('skimmer', 'mortar', 'prism', 'bulwark', 'skimmer', 'sapper'),
-    'cascade': ('burrower', 'sapper', 'skimmer', 'prism', 'jelly', 'mortar'),
-    'hull': ('sentry', 'skimmer', 'mortar', 'bulwark', 'jelly', 'sapper'),
-    'hold': ('sapper', 'bulwark', 'sentry', 'mortar', 'burrower', 'skimmer'),
-    'truss': ('mortar', 'skimmer', 'turret', 'bulwark', 'skimmer', 'sapper'),
-    'slip': ('burrower', 'sentry', 'mortar', 'skimmer', 'burrower', 'bulwark'),
-    'gantry': ('skimmer', 'turret', 'sapper', 'mortar', 'bulwark', 'prism'),
-    'culvert': ('jelly', 'prism', 'sentry', 'burrower', 'mortar', 'bulwark'),
-    'reef': ('jelly', 'skimmer', 'prism', 'burrower', 'jelly', 'turret'),
-    'rift': ('skimmer', 'prism', 'burrower', 'jelly', 'mortar', 'skimmer'),
-    'bastion': ('mortar', 'bulwark', 'prism', 'sapper', 'skimmer', 'turret'),
-    'basin': ('burrower', 'mortar', 'bulwark', 'burrower', 'prism', 'sapper'),
-    'ridge': ('prism', 'skimmer', 'turret', 'prism', 'burrower', 'sentry'),
-    'grotto': ('burrower', 'prism', 'jelly', 'sapper', 'skimmer', 'mortar'),
-    'freight': ('sapper', 'skimmer', 'bulwark', 'sapper', 'turret', 'mortar'),
-    'hopper': ('burrower', 'sapper', 'mortar', 'bulwark', 'prism', 'skimmer'),
-    'boiler': ('sapper', 'turret', 'skimmer', 'mortar', 'sapper', 'prism'),
-    'spiral': ('prism', 'skimmer', 'mortar', 'burrower', 'bulwark', 'sapper'),
-    'beacon': ('skimmer', 'prism', 'sapper', 'mortar', 'bulwark', 'prism'),
-    'vent': ('sapper', 'mortar', 'burrower', 'turret', 'skimmer', 'bulwark'),
-    'sanctum': ('prism', 'jelly', 'skimmer', 'burrower', 'mortar', 'prism'),
-    'caisson': ('sentry', 'turret', 'prism', 'bulwark', 'sapper', 'skimmer'),
+    'cantilever': ('skimmer', 'mortar', 'sniper', 'bulwark', 'hanger', 'sapper'),
+    'cascade': ('burrower', 'roller', 'splitter', 'prism', 'jelly', 'mortar'),
+    'hull': ('sentry', 'skimmer', 'mortar', 'bulwark', 'jelly', 'heavy'),
+    'hold': ('sapper', 'bulwark', 'roller', 'mortar', 'burrower', 'hanger'),
+    'truss': ('mortar', 'hanger', 'turret', 'bulwark', 'sniper', 'sapper'),
+    'slip': ('burrower', 'sentry', 'roller', 'skimmer', 'burrower', 'heavy'),
+    'gantry': ('skimmer', 'turret', 'sapper', 'sniper', 'bulwark', 'prism'),
+    'culvert': ('jelly', 'prism', 'hanger', 'burrower', 'splitter', 'bulwark'),
+    'reef': ('splitter', 'skimmer', 'prism', 'burrower', 'jelly', 'heavy'),
+    'rift': ('skimmer', 'hanger', 'burrower', 'splitter', 'sniper', 'skimmer'),
+    'bastion': ('mortar', 'bulwark', 'sniper', 'sapper', 'roller', 'heavy'),
+    'basin': ('burrower', 'roller', 'bulwark', 'splitter', 'prism', 'sapper'),
+    'ridge': ('prism', 'hanger', 'turret', 'sniper', 'burrower', 'heavy'),
+    'grotto': ('burrower', 'hanger', 'splitter', 'sapper', 'roller', 'mortar'),
+    'freight': ('sapper', 'roller', 'bulwark', 'sniper', 'turret', 'heavy'),
+    'hopper': ('burrower', 'sapper', 'roller', 'bulwark', 'prism', 'skimmer'),
+    'boiler': ('sapper', 'turret', 'hanger', 'mortar', 'sniper', 'heavy'),
+    'spiral': ('prism', 'hanger', 'sniper', 'burrower', 'bulwark', 'splitter'),
+    'beacon': ('skimmer', 'sniper', 'hanger', 'mortar', 'bulwark', 'heavy'),
+    'vent': ('sapper', 'roller', 'burrower', 'turret', 'hanger', 'heavy'),
+    'sanctum': ('prism', 'splitter', 'hanger', 'burrower', 'sniper', 'heavy'),
+    'caisson': ('sentry', 'sniper', 'hanger', 'bulwark', 'roller', 'heavy'),
+    'canopy': ('burrower', 'hanger', 'splitter', 'jelly', 'sniper', 'heavy'),
+    'mycelia': ('splitter', 'burrower', 'sapper', 'hanger', 'roller', 'heavy'),
+    'skybridge': ('hanger', 'sniper', 'turret', 'splitter', 'bulwark', 'heavy'),
+    'citadel': ('prism', 'hanger', 'bulwark', 'sniper', 'roller', 'heavy'),
+    'jungle_canopy': ('burrower', 'hanger', 'spitter', 'splitter', 'sniper', 'heavy'),
+    'jungle_swamp': ('burrower', 'jelly', 'sapper', 'rusher', 'roller', 'heavy'),
+    'desert_dune': ('roller', 'burrower', 'sniper', 'skimmer', 'sapper', 'heavy'),
+    'desert_ruin': ('prism', 'bulwark', 'burrower', 'roller', 'sniper', 'heavy'),
 }
 
 # Fill the gaps between the existing formations. The first three stages have
 # hand-placed patrols around the early pickups and the rig's rail-cart route.
 INTRO_PATROLS = (
-    (('stinger', 1840), ('rusher', 2390), ('spitter', 3910), ('rusher', 5180)),
-    (('rusher', 1480), ('stinger', 1920), ('spitter', 4400), ('rusher', 6290)),
-    (('stinger', 1880), ('rusher', 2390), ('spitter', 3860), ('spitter', 6180)),
+    (('stinger', 1840), ('rusher', 2390), ('spitter', 3910), ('roller', 5180)),
+    (('rusher', 1480), ('hanger', 1920), ('spitter', 4400), ('roller', 6290)),
+    (('stinger', 1880), ('roller', 2390), ('spitter', 3860), ('splitter', 6180)),
 )
 PATROL_FORMATIONS = (
-    ('rusher', 'stinger', 'spitter'),
-    ('spitter', 'rusher', 'stinger'),
-    ('stinger', 'spitter', 'rusher'),
-    ('rusher', 'spitter', 'stinger'),
-    ('stinger', 'rusher', 'spitter'),
-    ('rusher', 'spitter', 'stinger'),
-    ('stinger', 'rusher', 'spitter'),
-    ('spitter', 'rusher', 'stinger'),
-    ('stinger', 'spitter', 'rusher'),
-    ('rusher', 'stinger', 'spitter'),
+    ('rusher', 'stinger', 'spitter', 'roller'),
+    ('spitter', 'rusher', 'hanger', 'sniper'),
+    ('stinger', 'spitter', 'roller', 'splitter'),
+    ('rusher', 'hanger', 'stinger', 'heavy'),
+    ('stinger', 'roller', 'spitter', 'splitter'),
+    ('rusher', 'sniper', 'stinger', 'roller'),
+    ('stinger', 'hanger', 'spitter', 'sniper'),
+    ('spitter', 'roller', 'rusher', 'heavy'),
+    ('stinger', 'splitter', 'roller', 'sniper'),
+    ('roller', 'hanger', 'splitter', 'sniper'),
+    ('spitter', 'splitter', 'hanger', 'rusher'),
+    ('hanger', 'splitter', 'sniper', 'heavy'),
 )
 
 
@@ -244,19 +269,10 @@ def populate(stage):
         x = round(start + (stop - start) * .67)
         if x > cutoff:
             crabs.append(x)
-            if theme in ('gantry', 'boiler', 'hopper', 'freight', 'hold', 'vent'):
+            if theme in ('gantry', 'boiler', 'hopper', 'freight', 'hold', 'vent', 'citadel'):
                 hazards.append(('steam', x + 170))
-            elif theme in ('reef', 'basin', 'culvert', 'grotto', 'sanctum', 'caisson'):
-                hazards.append(('surge', x + 170))
             tanks.append((x + 50, None))
     return tuple(enemies), tuple(crabs), tuple(tanks), tuple(hazards), tuple(patrols(stage, cutoff))
 
 
 ENEMIES, CRABS, CANISTERS, HAZARDS, PATROLS = zip(*(populate(i) for i in range(len(STAGES))))
-
-
-def stage_layout(stage, length):
-    from .terrain import build_terrain
-
-    terrain = build_terrain(stage)
-    return terrain.decks, terrain.props

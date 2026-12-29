@@ -825,7 +825,7 @@ class NewCampaignTests(unittest.TestCase):
                 self.assertIsInstance(whale, LeviathanBoss)
                 chapter_hp = config.round_boss_hp(game._infinite_boss_hp())
                 self.assertEqual(whale.max_hp, chapter_hp)
-                self.assertAlmostEqual(sum(whale.trial_hp), chapter_hp * .65 * LeviathanBoss.TRIAL_HP_MULTIPLIER)
+                self.assertAlmostEqual(sum(whale.trial_hp), chapter_hp * 1.3 * LeviathanBoss.TRIAL_HP_MULTIPLIER)
                 whale.gate = len(whale.THRESHOLDS)
                 whale.hp = 1
                 whale.on_minion_defeated(config.game_ticks(), 3)
@@ -1113,7 +1113,7 @@ class NewCampaignTests(unittest.TestCase):
             config.campaign_time_ms = game.level_title_until
             game.update()
         whale = game.boss
-        trial_base_hp = whale.max_hp / 4 if chapter else whale.max_hp * whale.CAMPAIGN_TRIAL_BASE_SCALE
+        trial_base_hp = whale.max_hp * (whale.ENDLESS_TRIAL_BASE_SCALE if chapter else whale.CAMPAIGN_TRIAL_BASE_SCALE)
         hp, lives, gold = game.player_hp, game.lives, game.player.gold
         candidates = []
         for gate, level in enumerate((1, 6, 10, 11)):

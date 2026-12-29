@@ -49,13 +49,22 @@ def _draw_water_ripple(surf, y_base, amplitude, color, alpha=80, frequency=0.02)
         pygame.draw.lines(surf, (*color[:3], alpha), False, pts, 1)
 
 
+def _background_veil_rgba():
+    if not asset_loader._BROWSER:
+        if config.visual_style == 'vivid':
+            return (10, 22, 52, 52)
+        if config.visual_style == 'fresh':
+            return (155, 228, 238, 28)
+    return (20, 39, 48, 76)
+
+
 @lru_cache(maxsize=4)
 def background_art(level, size):
     for stem in (f'bg{level}', 'background'):
         image = cover_image_asset(f'backgrounds/{stem}', size)
         if image is not None:
             fade = pygame.Surface(size, pygame.SRCALPHA)
-            fade.fill((20, 39, 48, 76))
+            fade.fill(_background_veil_rgba())
             image.blit(fade, (0, 0))
             return image.convert()
     return None
@@ -158,7 +167,7 @@ def _load_shaded_panorama(level, size, variant):
     if panorama is not None:
         width, height = panorama.get_size()
         fade = pygame.Surface((width, min(128, height)), pygame.SRCALPHA)
-        fade.fill((20, 39, 48, 76))
+        fade.fill(_background_veil_rgba())
         for y in range(0, height, fade.get_height()):
             panorama.blit(fade, (0, y))
     return panorama
@@ -208,6 +217,43 @@ def draw_scrolling_background_art(target, offset, level, size, progress):
         strip = _filtered_rows(panorama, top, strip_height, phase)
         start, end = max(y, top), min(y + height, top + strip.get_height())
         target.blit(strip, (offset[0], offset[1] + start - y), (0, start - top, width, end - start))
+    return True
+
+
+def restore_scrolling_background_art(target, offset, areas, level, size, progress, margin_color='black'):
+    """Restore only dirty regions of an unchanged scrolling background frame."""
+    panorama = _background_panorama(level, size)
+    if panorama is None:
+        return False
+    position = (panorama.get_height() - size[1]) * (1 - max(0, min(1, progress)))
+    y, phase = divmod(round(position * 4), 4)
+    bounds = pygame.Rect(offset, size)
+    if not phase:
+        frame = _panorama_frame(panorama, size, y)
+        for area in areas:
+            if not bounds.contains(area):
+                target.fill(margin_color, area)
+            visible = area.clip(bounds)
+            if visible:
+                target.blit(frame, visible.topleft, visible.move(-bounds.x, -bounds.y))
+        return True
+    strip_height = (size[1] + 7) // 8
+    for area in areas:
+        if not bounds.contains(area):
+            target.fill(margin_color, area)
+        visible = area.clip(bounds)
+        if not visible:
+            continue
+        rel_x = visible.x - bounds.x
+        y0 = y + visible.y - bounds.y
+        y1 = y0 + visible.h
+        for top in range(y0 - y0 % strip_height, y1, strip_height):
+            strip = _filtered_rows(panorama, top, strip_height, phase)
+            start = max(y0, top)
+            end = min(y1, top + strip.get_height())
+            if end > start:
+                target.blit(strip, (visible.x, bounds.y + start - y),
+                            (rel_x, start - top, visible.w, end - start))
     return True
 
 

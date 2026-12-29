@@ -136,6 +136,7 @@ class _PauseGeometry:
     switches: tuple
     quality: pygame.Rect | None
     effects: pygame.Rect | None
+    style: pygame.Rect | None
     stats: pygame.Rect
     actions: tuple
 
@@ -149,26 +150,28 @@ def _pause_geometry(game):
     heading = pygame.Rect(body.x, panel.y + 8, body.w, 28 if short else 34)
     setting_y = heading.bottom + 6
     setting_h = 31 if short else 40
-    quality_cell = quality = effects = None
+    quality_cell = quality = effects = style_rect = None
     left = body.x
     width = body.w
     if game.web or game.desktop_controls:
         if body.w >= (760 if game.web else 652):
-            quality_w = body.w * (48 if game.web else 44) // 100
+            quality_w = body.w * (54 if game.web else 50) // 100
             quality_cell = pygame.Rect(body.x, setting_y, quality_w, setting_h)
             left += quality_w
             width -= quality_w
         else:
             quality_cell = pygame.Rect(body.x, setting_y, body.w, setting_h)
             setting_y += setting_h
-        label_w = 50 if game.web else 68
+        label_w = 42 if game.web else 54
         controls_x = quality_cell.x + label_w
         controls_w = quality_cell.w - label_w - 7
-        gap = 6
-        effects_w = max(72, min(96 if game.web else 108, controls_w * (26 if game.web else 36) // 100))
-        quality_inner_w = max(1, controls_w - effects_w - gap)
+        gap = 5
+        effects_w = max(66, min(88 if game.web else 92, controls_w * (23 if game.web else 28) // 100))
+        style_w = max(68, min(92 if game.web else 98, controls_w * (24 if game.web else 29) // 100))
+        quality_inner_w = max(1, controls_w - effects_w - style_w - gap * 2)
         quality = pygame.Rect(controls_x, quality_cell.y + 3, quality_inner_w, setting_h - 6)
         effects = pygame.Rect(quality.right + gap, quality_cell.y + 3, effects_w, setting_h - 6)
+        style_rect = pygame.Rect(effects.right + gap, quality_cell.y + 3, style_w, setting_h - 6)
 
     zoom = pygame.Rect(left, setting_y, width // 2, setting_h)
     volume = pygame.Rect(zoom.right, setting_y, body.right - zoom.right, setting_h)
@@ -186,7 +189,7 @@ def _pause_geometry(game):
     leave = pygame.Rect(body.left, footer_y, button_w, footer_h)
     stats = pygame.Rect(body.x, volume.bottom + 5, body.w, max(1, footer_y - volume.bottom - 10))
     return _PauseGeometry(panel, heading, (quality_cell, zoom, volume), tuple(switches), quality,
-                          effects, stats, (resume, leave))
+                          effects, style_rect, stats, (resume, leave))
 
 
 def pause_layout(game, *, paid=False):
@@ -200,6 +203,10 @@ def pause_layout(game, *, paid=False):
 
 def pause_effects_rect(game):
     return _pause_geometry(game).effects
+
+
+def pause_style_rect(game):
+    return _pause_geometry(game).style
 
 
 def pause_scoreboard_rect(game):
@@ -228,7 +235,7 @@ def draw_pause(game, *, shade, paid, scale_bounds, status=None, room_code=None,
         return
 
     if status is None:
-        status = '战斗进行中 · 按 Tab 关闭' if peek else getattr(game, 'pause_status', '')
+        status = '战斗进行中 · 松开 Tab 关闭' if peek else getattr(game, 'pause_status', '')
     if room_code is None:
         room_code = getattr(game, 'pause_room_code', '')
     layout = _pause_geometry(game)
@@ -264,7 +271,7 @@ def draw_pause(game, *, shade, paid, scale_bounds, status=None, room_code=None,
         _text(game, '游戏未暂停 · 实时刷新伤害占比与击败数',
               pygame.Rect(layout.stats.left, first.y, layout.stats.w - first.w - 8, first.h),
               font=game.font_tiny, color=SUBTEXT)
-        _button(game, first, '关闭统计', primary=True, hint='Tab', font=game.font_tiny)
+        _button(game, first, '松开关闭', primary=True, hint='Tab', font=game.font_tiny)
     else:
         _button(game, first, '继续游戏', primary=True, hint='Enter', font=game.font_tiny)
         _hold_button(game, second, '退出本局', font=game.font_tiny)
@@ -294,9 +301,17 @@ def _draw_pause_settings(game, layout, scale_bounds):
               font=game.font_tiny)
         if not game.web:
             for value, rect in zip((2, 4), native_quality_buttons(quality)):
-                _button(game, rect, f'{value}K', active=value == game.desktop_quality, font=game.font_tiny)
+                selected = value == game.desktop_quality
+                _button(game, rect, f'{value}K', primary=selected,
+                        style=None if selected else 'ghost', font=game.font_tiny)
         if layout.effects is not None:
-            _button(game, layout.effects, '简化特效', active=config.reduced_effects, font=game.font_tiny)
+            _button(game, layout.effects, '简化特效', primary=config.reduced_effects,
+                    style=None if config.reduced_effects else 'ghost', font=game.font_tiny)
+        if layout.style is not None:
+            active_style = config.visual_style != 'default'
+            label = config.VISUAL_STYLE_LABELS.get(config.visual_style, '画风:默认')
+            _button(game, layout.style, label, primary=active_style,
+                    style=None if active_style else 'ghost', font=game.font_tiny)
         if quality_cell.y == zoom.y:
             bitmap_ui.dialog_rule(config.SCR, RULE, quality_cell.topright, quality_cell.bottomright)
         else:

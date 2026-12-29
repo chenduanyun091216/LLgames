@@ -7,6 +7,7 @@ import math
 import pygame
 
 from .stage import CHAPTERS, DECK_PROPS, RESCUE_BERTHS, STAGES, UPPER_DECKS
+from .terrain_features import build_stage_features
 
 
 # Winch loads, tidal floats, ice ferries and counterweight lifts are deterministic
@@ -22,12 +23,15 @@ MOVERS = (
     ((930, 368, 48, 62, 120, 70), (10480, 334, 150, 44, 101, 96), (19740, 351, 0, 75, 126, 81)),
     ((665, 370, 120, 20, 111, 93), (9350, 357, 0, 83, 112, 79), (18960, 345, 132, 30, 114, 87)),
     ((897, 350, 0, 90, 115, 79), (10460, 356, 165, 18, 125, 84), (20530, 342, 0, 95, 104, 76)),
+    ((920, 355, 115, 32, 116, 82), (11200, 340, 145, 36, 112, 86), (20800, 348, 0, 86, 118, 78)),
+    ((950, 348, 130, 28, 120, 76), (11800, 336, 165, 24, 114, 80), (21800, 340, 60, 92, 116, 74)),
 )
 
 
+@lru_cache(maxsize=16)
 def moving_decks(stage, tick):
-    return [pygame.Rect(x + round(ax * math.sin(tick / rate)), y + round(ay * math.sin(tick / rate)), w, 18)
-            for x, y, ax, ay, w, rate in MOVERS[stage]]
+    return tuple(pygame.Rect(x + round(ax * math.sin(tick / rate)), y + round(ay * math.sin(tick / rate)), w, 18)
+                 for x, y, ax, ay, w, rate in MOVERS[stage])
 
 
 # Pairs in thousandths of a sector give each location its own horizontal scale.
@@ -60,6 +64,22 @@ PROFILES = {
                 (683, 413), (784, 484), (870, 484), (952, 438), (1000, 452)),
     'caisson': ((0, 452), (92, 467), (192, 467), (282, 418), (426, 418), (494, 459),
                 (584, 492), (679, 492), (802, 405), (905, 405), (1000, 452)),
+    'canopy': ((0, 452), (70, 405), (195, 405), (265, 488), (390, 488), (455, 376),
+               (595, 376), (675, 466), (785, 466), (855, 412), (940, 412), (1000, 452)),
+    'mycelia': ((0, 452), (95, 495), (210, 495), (315, 424), (415, 424), (520, 504),
+                (645, 504), (745, 416), (835, 416), (925, 474), (1000, 452)),
+    'skybridge': ((0, 452), (80, 392), (185, 392), (245, 370), (355, 370), (445, 496),
+                  (575, 496), (655, 382), (770, 382), (845, 434), (935, 434), (1000, 452)),
+    'citadel': ((0, 452), (90, 472), (180, 472), (260, 426), (380, 426), (460, 374),
+                (610, 374), (690, 438), (795, 438), (875, 390), (945, 390), (1000, 452)),
+    'jungle_canopy': ((0, 452), (90, 412), (200, 412), (290, 486), (415, 486), (505, 396),
+                      (625, 396), (720, 472), (835, 472), (915, 418), (1000, 452)),
+    'jungle_swamp': ((0, 452), (105, 486), (235, 486), (345, 426), (460, 426), (560, 498),
+                     (695, 498), (795, 422), (890, 422), (1000, 452)),
+    'desert_dune': ((0, 452), (115, 408), (225, 408), (340, 478), (475, 478), (585, 398),
+                    (705, 398), (815, 484), (910, 484), (1000, 452)),
+    'desert_ruin': ((0, 452), (95, 476), (210, 476), (310, 414), (445, 414), (545, 490),
+                    (670, 490), (775, 408), (885, 408), (1000, 452)),
 }
 
 # A span can be a ship roof, pierced arch, rock shelf, gallery, or railway car.
@@ -88,6 +108,14 @@ SPANS = {
     'vent': ((55, 178, 337), (258, 441, 367), (467, 613, 320), (728, 899, 360)),
     'sanctum': ((104, 232, 342), (296, 460, 371), (509, 658, 306), (690, 797, 277), (833, 948, 325)),
     'caisson': ((76, 223, 373), (252, 423, 318), (465, 613, 359), (675, 798, 298), (839, 947, 331)),
+    'canopy': ((60, 195, 326), (255, 410, 376), (465, 610, 294), (665, 810, 358), (845, 955, 318)),
+    'mycelia': ((85, 235, 382), (295, 445, 334), (505, 665, 392), (725, 875, 322)),
+    'skybridge': ((70, 210, 308), (245, 380, 286), (435, 595, 368), (645, 795, 298), (835, 955, 342)),
+    'citadel': ((75, 215, 374), (255, 405, 336), (455, 625, 288), (685, 825, 346), (860, 960, 304)),
+    'jungle_canopy': ((65, 210, 326), (265, 430, 372), (485, 635, 310), (695, 845, 364), (870, 965, 324)),
+    'jungle_swamp': ((80, 240, 376), (305, 465, 334), (525, 695, 384), (755, 905, 326)),
+    'desert_dune': ((70, 225, 322), (285, 455, 368), (520, 680, 312), (745, 905, 366)),
+    'desert_ruin': ((75, 225, 370), (280, 445, 322), (510, 675, 378), (735, 895, 318)),
 }
 
 
@@ -101,26 +129,95 @@ class Span:
 
 PASSAGE_X = ((6470, 13640), (7270, 14450), (6250, 14640), (3310, 12850), (2880, 12860),
              (3370, 15220), (3290, 13560, 21980), (3850, 14500, 30200),
-             (4230, 15100, 31600), (4650, 16000, 33000))
-PASSAGE_WIDTHS = (146, 125, 160, 178, 155, 196, 147, 172, 158, 184)
+             (4230, 15100, 31600), (4650, 16000, 33000),
+             (4900, 16500, 34200), (5200, 17200, 35800))
+PASSAGE_WIDTHS = (146, 125, 160, 178, 155, 196, 147, 172, 158, 184, 166, 176)
 
 
 class Terrain:
-    def __init__(self, ground, spans, props, sections, transfer_ramps, barriers=()):
+    def __init__(self, ground, spans, props, sections, transfer_ramps, barriers=(), *,
+                 water_pools=(), pits=(), quicksands=(), crumbles=(), mushrooms=(), thorns=()):
         self.ground = tuple(ground)
         self.stations = tuple(x for x, _ in ground)
+        self.min_floor_y = min(y for _, y in ground) if ground else 0
         self.spans = tuple(spans)
         self.props = tuple(props)
         self.sections = tuple(sections)
         self.barriers = tuple(barriers)
+        self.water_pools = tuple(water_pools)
+        self.pits = tuple(pits)
+        self.quicksands = tuple(quicksands)
+        self.crumbles = tuple(crumbles)
+        self.mushrooms = tuple(mushrooms)
+        self.thorns = tuple(thorns)
         self.ramps = list(transfer_ramps)
         self.decks = [pygame.Rect(s.x, s.y, s.width, 14) for s in spans]
+        cutouts = sorted([(p.x0, p.x1) for p in self.pits]
+                         + [(w.x0, w.x1) for w in self.water_pools]
+                         + [(q.x0, q.x1) for q in self.quicksands])
         for (x, y), (end, top) in zip(ground, ground[1:]):
             if y == top:
-                self.decks.append(pygame.Rect(x, y, end - x, 540 - y))
+                segs = [(x, end)]
+                for cx0, cx1 in cutouts:
+                    next_segs = []
+                    for sx0, sx1 in segs:
+                        if cx1 <= sx0 or cx0 >= sx1:
+                            next_segs.append((sx0, sx1))
+                        else:
+                            if sx0 < cx0:
+                                next_segs.append((sx0, cx0))
+                            if cx1 < sx1:
+                                next_segs.append((cx1, sx1))
+                    segs = next_segs
+                for sx0, sx1 in segs:
+                    if sx1 > sx0:
+                        self.decks.append(pygame.Rect(sx0, y, sx1 - sx0, 540 - y))
         for kind, x, y, w, h in props:
             if kind == 'crate':
                 self.decks.append(pygame.Rect(x, y - h, w, 9))
+
+    def pit_at(self, x):
+        for p in self.pits:
+            if p.x0 <= x <= p.x1:
+                return p
+        return None
+
+    def water_at(self, x):
+        for idx, w in enumerate(self.water_pools):
+            if w.x0 <= x <= w.x1:
+                return idx, w
+        return None, None
+
+    def quicksand_at(self, x):
+        for q in self.quicksands:
+            if q.x0 <= x <= q.x1:
+                return q
+        return None
+
+    def visual_floor_y(self, x):
+        """Floor height used for ground baking & player footing (carves out pits and natural curved water basins)."""
+        if self.pit_at(x) is not None:
+            return 575
+        _, pool = self.water_at(x)
+        if pool is not None:
+            # Smooth natural concave lagoon basin (smoothstep bank + gentle organic bed undulation)
+            bank = 44.0
+            d_edge = min(x - pool.x0, pool.x1 - x)
+            u = max(0.0, min(1.0, d_edge / bank))
+            t = u * u * (3.0 - 2.0 * u)
+            base = self.floor_y(x)
+            bed = pool.bottom_y - round(3.0 * math.sin(x * 0.045) * t)
+            return round(base + (bed - base) * t)
+        qs = self.quicksand_at(x)
+        if qs is not None:
+            bank = 36.0
+            d_edge = min(x - qs.x0, qs.x1 - x)
+            u = max(0.0, min(1.0, d_edge / bank))
+            t = u * u * (3.0 - 2.0 * u)
+            base = self.floor_y(x)
+            bed = min(534, qs.surface_y + qs.max_sink)
+            return round(base + (bed - base) * t)
+        return self.floor_y(x)
 
     def segment(self, x):
         i = max(0, min(len(self.ground) - 2, bisect_right(self.stations, x) - 1))
@@ -136,6 +233,8 @@ class Terrain:
 
     def ground_contact(self, start, end):
         x, y = start
+        if end[1] < self.min_floor_y and y < self.min_floor_y:
+            return None
         dx, dy = end[0] - x, end[1] - y
         if y > self.floor_y(x) + 1 or end[1] < self.floor_y(end[0]):
             return None
@@ -188,7 +287,7 @@ def build_terrain(stage):
     terrain = Terrain(ground, [], [], sections, [])
     for s in spans:
         ladder_x = s.x + min(62, s.width // 3)
-        bottom = terrain.floor_y(ladder_x)
+        bottom = terrain.floor_y(ladder_x + 15)
         props.append(('ladder', ladder_x, bottom, 30, bottom - s.y))
 
     if stage < 3:
@@ -214,7 +313,7 @@ def build_terrain(stage):
         spans = [s for s in spans if s.x + s.width <= x - 76 or s.x > x + 76 or abs(y - s.y) >= 52]
         style = next(style for start, end, style in sections if start <= x < end)
         spans.append(Span(x - 85, y, 180, style))
-        bottom = terrain.floor_y(x - 57)
+        bottom = terrain.floor_y(x - 57 + 14)
         props.append(('ladder', x - 57, bottom, 28, bottom - y))
     barriers = []
     for x in PASSAGE_X[stage]:
@@ -231,6 +330,15 @@ def build_terrain(stage):
             base = terrain.floor_y(ladder_x + 12)
             props.append(('ladder', ladder_x, base, 27, base - top))
     spans.append(Span(length - 1130, 400, 1140, sections[-1][2]))
+    # Two symmetric drop-through elevated platforms above the Boss arena for vertical combat.
+    exit_x = length - 110
+    boss_style = sections[-1][2]
+    spans.append(Span(exit_x - 620, 316, 140, boss_style))
+    spans.append(Span(exit_x - 350, 316, 140, boss_style))
     ramps.append((length - 1375, 474, length - 1090, 400))
     props.extend((('ladder', length - 1065, 474, 38, 74), ('lift', length - 160, 400, 120, 155)))
-    return Terrain(ground, spans, props, sections, ramps, barriers)
+    base_terrain = Terrain(ground, spans, props, sections, ramps, barriers)
+    water_pools, pits, quicksands, crumbles, mushrooms, thorns = build_stage_features(stage, base_terrain, length)
+    return Terrain(ground, spans, props, sections, ramps, barriers,
+                   water_pools=water_pools, pits=pits, quicksands=quicksands,
+                   crumbles=crumbles, mushrooms=mushrooms, thorns=thorns)
