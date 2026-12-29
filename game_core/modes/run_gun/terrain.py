@@ -7,6 +7,7 @@ import math
 import pygame
 
 from .stage import CHAPTERS, DECK_PROPS, RESCUE_BERTHS, STAGES, UPPER_DECKS
+from .terrain_features import build_stage_features
 
 
 # Winch loads, tidal floats, ice ferries and counterweight lifts are deterministic
@@ -71,6 +72,14 @@ PROFILES = {
                   (575, 496), (655, 382), (770, 382), (845, 434), (935, 434), (1000, 452)),
     'citadel': ((0, 452), (90, 472), (180, 472), (260, 426), (380, 426), (460, 374),
                 (610, 374), (690, 438), (795, 438), (875, 390), (945, 390), (1000, 452)),
+    'jungle_canopy': ((0, 452), (90, 412), (200, 412), (290, 486), (415, 486), (505, 396),
+                      (625, 396), (720, 472), (835, 472), (915, 418), (1000, 452)),
+    'jungle_swamp': ((0, 452), (105, 486), (235, 486), (345, 426), (460, 426), (560, 498),
+                     (695, 498), (795, 422), (890, 422), (1000, 452)),
+    'desert_dune': ((0, 452), (115, 408), (225, 408), (340, 478), (475, 478), (585, 398),
+                    (705, 398), (815, 484), (910, 484), (1000, 452)),
+    'desert_ruin': ((0, 452), (95, 476), (210, 476), (310, 414), (445, 414), (545, 490),
+                    (670, 490), (775, 408), (885, 408), (1000, 452)),
 }
 
 # A span can be a ship roof, pierced arch, rock shelf, gallery, or railway car.
@@ -103,6 +112,10 @@ SPANS = {
     'mycelia': ((85, 235, 382), (295, 445, 334), (505, 665, 392), (725, 875, 322)),
     'skybridge': ((70, 210, 308), (245, 380, 286), (435, 595, 368), (645, 795, 298), (835, 955, 342)),
     'citadel': ((75, 215, 374), (255, 405, 336), (455, 625, 288), (685, 825, 346), (860, 960, 304)),
+    'jungle_canopy': ((65, 210, 326), (265, 430, 372), (485, 635, 310), (695, 845, 364), (870, 965, 324)),
+    'jungle_swamp': ((80, 240, 376), (305, 465, 334), (525, 695, 384), (755, 905, 326)),
+    'desert_dune': ((70, 225, 322), (285, 455, 368), (520, 680, 312), (745, 905, 366)),
+    'desert_ruin': ((75, 225, 370), (280, 445, 322), (510, 675, 378), (735, 895, 318)),
 }
 
 
@@ -122,7 +135,8 @@ PASSAGE_WIDTHS = (146, 125, 160, 178, 155, 196, 147, 172, 158, 184, 166, 176)
 
 
 class Terrain:
-    def __init__(self, ground, spans, props, sections, transfer_ramps, barriers=()):
+    def __init__(self, ground, spans, props, sections, transfer_ramps, barriers=(), *,
+                 water_pools=(), pits=(), quicksands=(), crumbles=(), mushrooms=(), thorns=()):
         self.ground = tuple(ground)
         self.stations = tuple(x for x, _ in ground)
         self.min_floor_y = min(y for _, y in ground) if ground else 0
@@ -130,14 +144,80 @@ class Terrain:
         self.props = tuple(props)
         self.sections = tuple(sections)
         self.barriers = tuple(barriers)
+        self.water_pools = tuple(water_pools)
+        self.pits = tuple(pits)
+        self.quicksands = tuple(quicksands)
+        self.crumbles = tuple(crumbles)
+        self.mushrooms = tuple(mushrooms)
+        self.thorns = tuple(thorns)
         self.ramps = list(transfer_ramps)
         self.decks = [pygame.Rect(s.x, s.y, s.width, 14) for s in spans]
+        cutouts = sorted([(p.x0, p.x1) for p in self.pits]
+                         + [(w.x0, w.x1) for w in self.water_pools]
+                         + [(q.x0, q.x1) for q in self.quicksands])
         for (x, y), (end, top) in zip(ground, ground[1:]):
             if y == top:
-                self.decks.append(pygame.Rect(x, y, end - x, 540 - y))
+                segs = [(x, end)]
+                for cx0, cx1 in cutouts:
+                    next_segs = []
+                    for sx0, sx1 in segs:
+                        if cx1 <= sx0 or cx0 >= sx1:
+                            next_segs.append((sx0, sx1))
+                        else:
+                            if sx0 < cx0:
+                                next_segs.append((sx0, cx0))
+                            if cx1 < sx1:
+                                next_segs.append((cx1, sx1))
+                    segs = next_segs
+                for sx0, sx1 in segs:
+                    if sx1 > sx0:
+                        self.decks.append(pygame.Rect(sx0, y, sx1 - sx0, 540 - y))
         for kind, x, y, w, h in props:
             if kind == 'crate':
                 self.decks.append(pygame.Rect(x, y - h, w, 9))
+
+    def pit_at(self, x):
+        for p in self.pits:
+            if p.x0 <= x <= p.x1:
+                return p
+        return None
+
+    def water_at(self, x):
+        for idx, w in enumerate(self.water_pools):
+            if w.x0 <= x <= w.x1:
+                return idx, w
+        return None, None
+
+    def quicksand_at(self, x):
+        for q in self.quicksands:
+            if q.x0 <= x <= q.x1:
+                return q
+        return None
+
+    def visual_floor_y(self, x):
+        """Floor height used for ground baking & player footing (carves out pits and natural curved water basins)."""
+        if self.pit_at(x) is not None:
+            return 575
+        _, pool = self.water_at(x)
+        if pool is not None:
+            # Smooth natural concave lagoon basin (smoothstep bank + gentle organic bed undulation)
+            bank = 44.0
+            d_edge = min(x - pool.x0, pool.x1 - x)
+            u = max(0.0, min(1.0, d_edge / bank))
+            t = u * u * (3.0 - 2.0 * u)
+            base = self.floor_y(x)
+            bed = pool.bottom_y - round(3.0 * math.sin(x * 0.045) * t)
+            return round(base + (bed - base) * t)
+        qs = self.quicksand_at(x)
+        if qs is not None:
+            bank = 36.0
+            d_edge = min(x - qs.x0, qs.x1 - x)
+            u = max(0.0, min(1.0, d_edge / bank))
+            t = u * u * (3.0 - 2.0 * u)
+            base = self.floor_y(x)
+            bed = min(534, qs.surface_y + qs.max_sink)
+            return round(base + (bed - base) * t)
+        return self.floor_y(x)
 
     def segment(self, x):
         i = max(0, min(len(self.ground) - 2, bisect_right(self.stations, x) - 1))
@@ -257,4 +337,8 @@ def build_terrain(stage):
     spans.append(Span(exit_x - 350, 316, 140, boss_style))
     ramps.append((length - 1375, 474, length - 1090, 400))
     props.extend((('ladder', length - 1065, 474, 38, 74), ('lift', length - 160, 400, 120, 155)))
-    return Terrain(ground, spans, props, sections, ramps, barriers)
+    base_terrain = Terrain(ground, spans, props, sections, ramps, barriers)
+    water_pools, pits, quicksands, crumbles, mushrooms, thorns = build_stage_features(stage, base_terrain, length)
+    return Terrain(ground, spans, props, sections, ramps, barriers,
+                   water_pools=water_pools, pits=pits, quicksands=quicksands,
+                   crumbles=crumbles, mushrooms=mushrooms, thorns=thorns)

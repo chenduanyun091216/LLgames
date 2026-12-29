@@ -136,6 +136,8 @@ class SideView:
         a.mission.crew_released = world.get('crew_released', ())
         a.mission.crew_recruits = world.get('crew_recruits', (None,) * len(a.mission.crew_released))
         a.mission.weapon_collected = world.get('weapon_collected', ())
+        if 'weapon_upgrades' in me:
+            a.player.weapon_upgrades = dict(me['weapon_upgrades'])
         a.support_ammo = me.get('support_ammo', 0)
         a.heavy_weapon = me.get('heavy_weapon')
         a.heavy_ammo = me.get('heavy_ammo', 0)

@@ -36,26 +36,35 @@ class DifficultySpec:
     keep_weapons_on_death: bool
     checkpoint_heal: bool
     score_mult: float
+    stage_fire_ramp: float = 0.008
+    boss_med_interval: tuple[int, int] = (540, 840)
 
 
+# Smooth industrial-grade difficulty curve across Stages 1-12 (no sudden spikes):
+# - Easy:   +2.8% HP/stage & -0.5% fire interval/stage -> ~+38% total pressure by Stage 12 (~3.0%/stage)
+# - Medium: +3.5% HP/stage & -0.8% fire interval/stage -> ~+52% total pressure by Stage 12 (~3.9%/stage)
+# - Hard:   +4.0% HP/stage & -1.0% fire interval/stage -> ~+62% total pressure by Stage 12 (~4.5%/stage)
 RUN_GUN_DIFFICULTY = {
     'easy': DifficultySpec(
         'easy', '简单', max_hp=6, retries=3, hurt_iframes=84,
-        mob_hp_mult=0.80, boss_hp_mult=0.80, stage_hp_ramp=0.0,
-        fire_cycle_mult=1.20, keep_weapons_on_death=True,
+        mob_hp_mult=0.82, boss_hp_mult=0.80, stage_hp_ramp=0.028,
+        fire_cycle_mult=1.18, keep_weapons_on_death=True,
         checkpoint_heal=True, score_mult=0.85,
+        stage_fire_ramp=0.005, boss_med_interval=(420, 660),
     ),
     'medium': DifficultySpec(
         'medium', '标准', max_hp=5, retries=2, hurt_iframes=72,
-        mob_hp_mult=1.00, boss_hp_mult=1.00, stage_hp_ramp=0.0,
+        mob_hp_mult=1.00, boss_hp_mult=1.00, stage_hp_ramp=0.035,
         fire_cycle_mult=1.00, keep_weapons_on_death=False,
         checkpoint_heal=True, score_mult=1.00,
+        stage_fire_ramp=0.008, boss_med_interval=(540, 840),
     ),
     'hard': DifficultySpec(
-        'hard', '困难', max_hp=4, retries=1, hurt_iframes=54,
-        mob_hp_mult=1.20, boss_hp_mult=1.20, stage_hp_ramp=0.02,
+        'hard', '困难', max_hp=4, retries=1, hurt_iframes=58,
+        mob_hp_mult=1.18, boss_hp_mult=1.20, stage_hp_ramp=0.040,
         fire_cycle_mult=0.88, keep_weapons_on_death=False,
         checkpoint_heal=False, score_mult=1.35,
+        stage_fire_ramp=0.010, boss_med_interval=(660, 960),
     ),
 }
 DIFFICULTY_ORDER = ('easy', 'medium', 'hard')
@@ -73,11 +82,11 @@ STAGE_MECHANICS = (
     StageMechanic('极寒滑行战', '冰面惯性 · 雪地战车', '雪地战车', (15200, 18500), friction_scale=0.38),
     StageMechanic('列车顶棚战', '高速风压 · 装甲机车', '装甲机车', (16800, 20400), wind_vx=28.0),
     StageMechanic('雷暴灯塔战', '落雷预警 · 引雷轰敌', None, None, event_kind='lightning'),
-    StageMechanic('地热熔岩战', '高温火伤+25% · 岩浆', None, None, fire_damage_mult=1.25),
-    StageMechanic('神殿低重战', '低重力浮空 · 立体战', None, None, gravity_scale=0.82),
-    StageMechanic('深渊落石战', '射碎落石 · 破甲机甲', '破甲机甲', (21200, 24600), event_kind='rockfall'),
-    StageMechanic('菌林弹跳战', '弹跳菌伞 · 孢子连爆', None, None, event_kind='bounce_pad'),
-    StageMechanic('云端气流战', '上升气流 · 浮空强袭', '浮空强袭艇', (23400, 27000), gravity_scale=0.86, event_kind='updraft'),
+    StageMechanic('地热熔岩战', '火山爆发 · 地震裂缝 · 岩浆坑', None, None, fire_damage_mult=1.25),
+    StageMechanic('神殿沙遗战', '流沙脆桥 · 滚石裂缝 · 深水潭', None, None, gravity_scale=0.82),
+    StageMechanic('深渊落石战', '落石预警 · 滚石地震 · 破甲机甲', '破甲机甲', (21200, 24600), event_kind='rockfall'),
+    StageMechanic('菌林丛林战', '弹跳菌伞 · 深潭泥沼 · 荆棘藤梯', None, None, event_kind='bounce_pad'),
+    StageMechanic('云端沙岩战', '断崖脆桥 · 上升气流 · 浮空强袭', '浮空强袭艇', (23400, 27000), gravity_scale=0.86, event_kind='updraft'),
 )
 
 

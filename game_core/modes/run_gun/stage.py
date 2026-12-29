@@ -29,8 +29,8 @@ BRIEFINGS = (
     ('沿玄武岩栈道前进，在蒸汽喷发间隙过桥。', '击败熔甲龙虾，关闭两只地热阀。'),
     ('穿过珊瑚拱廊，寻找沉在回廊内的潮纹。', '击败潮印大蛇，打碎高低两枚潮印。'),
     ('沿竖井检修廊深入，夺回撤离舱发射台。', '击败深渊盾鱼，呼叫撤离舱完成总撤离。'),
-    ('踏过荧光巨伞与菌丝悬桥，穿越深层孢雾。', '击败沧龙潜王，关闭两只排风阀。'),
-    ('跃上晴空浮岛与风帆拱桥，直抵云巅停机坪。', '击败天穹粽皇，呼叫空运艇完成终极撤离。'),
+    ('踏过荧光巨伞与丛林藤桥，游过深潭、焚毁荆棘突围。', '击败沧龙潜王，关闭两只排风阀。'),
+    ('跃上晴空浮岛与风蚀砂岩断桥，直抵云巅停机坪。', '击败天穹粽皇，呼叫空运艇完成终极撤离。'),
 )
 
 CARGO_X, CARGO_FLOOR = 3290, 474
@@ -66,18 +66,18 @@ CREW_RECRUITS = (
 )
 
 WEAPON_PICKUPS = (
-    (('rifle', 915), ('shotgun', 2850), ('sniper', 6400), ('rifle', 12400), ('rifle', 18600), ('rifle', 26450)),
-    (('rifle', 640), ('shotgun', 935), ('sniper', 6200), ('rifle', 12800), ('rifle', 19200), ('rifle', 27850)),
-    (('rifle', 720), ('sniper', 1450), ('shotgun', 5800), ('rifle', 13200), ('rifle', 19800), ('rifle', 29250)),
-    (('rifle', 760), ('shotgun', 2400), ('sniper', 6100), ('rifle', 13600), ('rifle', 20600), ('rifle', 30450)),
-    (('rifle', 740), ('shotgun', 1950), ('sniper', 6300), ('rifle', 14000), ('rifle', 21400), ('rifle', 32050)),
-    (('rifle', 680), ('sniper', 1240), ('shotgun', 5900), ('rifle', 14400), ('rifle', 22200), ('rifle', 33850)),
-    (('rifle', 820), ('shotgun', 2260), ('sniper', 6830), ('rifle', 14800), ('rifle', 23400), ('rifle', 36050)),
-    (('rifle', 690), ('shotgun', 1750), ('sniper', 6180), ('rifle', 15200), ('rifle', 24800), ('rifle', 37850)),
-    (('rifle', 680), ('shotgun', 2430), ('sniper', 6800), ('rifle', 15600), ('rifle', 25200), ('rifle', 39650)),
-    (('rifle', 730), ('shotgun', 1890), ('sniper', 4950), ('rifle', 16000), ('rifle', 26000), ('rifle', 41850)),
-    (('rifle', 780), ('shotgun', 2150), ('sniper', 5400), ('rifle', 16400), ('rifle', 27200), ('rifle', 43650)),
-    (('rifle', 800), ('shotgun', 2350), ('sniper', 5800), ('rifle', 16800), ('rifle', 28400), ('rifle', 45450)),
+    (('rifle', 915), ('shotgun', 2850), ('sniper', 6400), ('rifle', 12400), ('shotgun', 18600), ('rifle', 26450)),
+    (('rifle', 640), ('shotgun', 935), ('sniper', 6200), ('rifle', 12800), ('sniper', 19200), ('rifle', 27850)),
+    (('rifle', 720), ('sniper', 1450), ('shotgun', 5800), ('rifle', 13200), ('shotgun', 19800), ('rifle', 29250)),
+    (('rifle', 760), ('shotgun', 2400), ('sniper', 6100), ('rifle', 13600), ('sniper', 20600), ('rifle', 30450)),
+    (('rifle', 740), ('shotgun', 1950), ('sniper', 6300), ('rifle', 14000), ('shotgun', 21400), ('rifle', 32050)),
+    (('rifle', 680), ('sniper', 1240), ('shotgun', 5900), ('rifle', 14400), ('sniper', 22200), ('rifle', 33850)),
+    (('rifle', 820), ('shotgun', 2260), ('sniper', 6830), ('rifle', 14800), ('shotgun', 23400), ('rifle', 36050)),
+    (('rifle', 690), ('shotgun', 1750), ('sniper', 6180), ('rifle', 15200), ('sniper', 24800), ('rifle', 37850)),
+    (('rifle', 680), ('shotgun', 2430), ('sniper', 6800), ('rifle', 15600), ('shotgun', 25200), ('rifle', 39650)),
+    (('rifle', 730), ('shotgun', 1890), ('sniper', 4950), ('rifle', 16000), ('sniper', 26000), ('rifle', 41850)),
+    (('rifle', 780), ('shotgun', 2150), ('sniper', 5400), ('rifle', 16400), ('shotgun', 27200), ('rifle', 43650)),
+    (('rifle', 800), ('shotgun', 2350), ('sniper', 5800), ('rifle', 16800), ('sniper', 28400), ('rifle', 45450)),
 )
 
 # Upper routes and low decks are laid out separately. Heights and gaps leave
@@ -163,17 +163,17 @@ CHAPTERS = (
     ((0, '玄武岩栈道', 'vent'), (3500, '热泉管桥', 'gantry'), (7600, '蒸汽断层', 'vent'),
      (12120, '沉降泵井', 'cascade'), (16900, '地热回流巷', 'vent'), (21400, '冷凝水槽', 'culvert'),
      (26500, '蓄压炉室', 'boiler'), (32600, '裂谷总闸', 'vent')),
-    ((0, '珊瑚外庭', 'reef'), (3950, '覆潮拱廊', 'sanctum'), (8450, '双层供龛', 'spiral'),
-     (13400, '潮痕石阶', 'sanctum'), (18000, '回声柱厅', 'sanctum'), (22600, '沉砂回廊', 'bastion'),
+    ((0, '珊瑚外庭', 'reef'), (3950, '覆潮拱廊', 'sanctum'), (8450, '沉沙古道', 'desert_ruin'),
+     (13400, '风蚀石阶', 'desert_dune'), (18000, '回声柱厅', 'sanctum'), (22600, '流沙回廊', 'desert_ruin'),
      (28500, '护殿水道', 'culvert'), (34400, '潮印祭台', 'sanctum')),
     ((0, '深潜驳接桥', 'truss'), (4000, '压力隔舱', 'caisson'), (8700, '悬吊货轨', 'cantilever'),
      (14000, '配重横井', 'caisson'), (18600, '回收机库', 'gantry'), (23900, '深压观测廊', 'caisson'),
      (29700, '备用通风井', 'cascade'), (35700, '撤离舱发射台', 'caisson')),
-    ((0, '菌林入口', 'canopy'), (4200, '荧光菌廊', 'mycelia'), (9100, '孢冠阶地', 'canopy'),
-     (14400, '菌丝悬桥', 'mycelia'), (19400, '幽光菌穴', 'grotto'), (24700, '巨伞高台', 'canopy'),
-     (30600, '孢雾低谷', 'mycelia'), (36800, '排风总口', 'canopy')),
-    ((0, '云港栈桥', 'skybridge'), (4400, '风车浮台', 'citadel'), (9500, '悬空拱桥', 'cantilever'),
-     (14900, '晴空阶地', 'skybridge'), (20100, '风帆回廊', 'citadel'), (25800, '云瀑悬桥', 'skybridge'),
+    ((0, '菌林入口', 'canopy'), (4200, '藤蔓湿地', 'jungle_swamp'), (9100, '古树菌廊', 'jungle_canopy'),
+     (14400, '菌丝悬桥', 'mycelia'), (19400, '深潭荆棘', 'jungle_swamp'), (24700, '巨伞高台', 'canopy'),
+     (30600, '苔藓遗迹', 'jungle_canopy'), (36800, '排风总口', 'canopy')),
+    ((0, '云港栈桥', 'skybridge'), (4400, '风蚀浮台', 'desert_dune'), (9500, '悬空拱桥', 'cantilever'),
+     (14900, '晴空阶地', 'skybridge'), (20100, '沙岩遗廊', 'desert_ruin'), (25800, '云瀑悬桥', 'skybridge'),
      (31900, '天穹塔群', 'beacon'), (38400, '云巅停机坪', 'citadel')),
 )
 SECTORS = tuple(tuple((x, label) for x, label, _ in route) for route in CHAPTERS)
@@ -207,6 +207,10 @@ FORMATIONS = {
     'mycelia': ('splitter', 'burrower', 'sapper', 'hanger', 'roller', 'heavy'),
     'skybridge': ('hanger', 'sniper', 'turret', 'splitter', 'bulwark', 'heavy'),
     'citadel': ('prism', 'hanger', 'bulwark', 'sniper', 'roller', 'heavy'),
+    'jungle_canopy': ('burrower', 'hanger', 'spitter', 'splitter', 'sniper', 'heavy'),
+    'jungle_swamp': ('burrower', 'jelly', 'sapper', 'rusher', 'roller', 'heavy'),
+    'desert_dune': ('roller', 'burrower', 'sniper', 'skimmer', 'sapper', 'heavy'),
+    'desert_ruin': ('prism', 'bulwark', 'burrower', 'roller', 'sniper', 'heavy'),
 }
 
 # Fill the gaps between the existing formations. The first three stages have

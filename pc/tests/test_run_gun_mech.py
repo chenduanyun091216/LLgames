@@ -11,7 +11,8 @@ from game_core import config
 from game_core.asset_loader import image_asset
 from game_core.modes.run_gun.art import draw_scene
 from game_core.modes.run_gun.game import RunGun
-from game_core.modes.run_gun.mech import BOARD_TICKS, DRIVE_TICKS, MAX_ARMOR, MAX_CRATER_DEPTH
+from game_core.modes.run_gun.mech import (BOARD_TICKS, DRIVE_TICKS, MAX_ARMOR, MAX_CRATER_DEPTH,
+                                          MECH_MISSILE_INTERVAL)
 from game_core.modes.run_gun.room import RunGunRoom
 
 
@@ -31,6 +32,8 @@ class RunGunMechTests(unittest.TestCase):
         self.assertEqual(DRIVE_TICKS, 45 * 60)
         self.assertEqual(MAX_ARMOR, 5)
         self.assertEqual(BOARD_TICKS, 60)
+        self.assertEqual(MECH_MISSILE_INTERVAL, 120)
+        self.assertIsNotNone(image_asset('effects/skills/torpedo.png'))
         self.assertIsNotNone(image_asset('modes/run_gun/titan_mech.png'))
         self.assertIsNotNone(image_asset('modes/run_gun/titan_mech_body.png'))
         self.assertIsNotNone(image_asset('modes/run_gun/titan_mech_gun.png'))
@@ -364,6 +367,42 @@ class RunGunMechTests(unittest.TestCase):
         self.assertEqual(len(game.encounter.mechs), initial_count + 2)
         self.assertEqual(game.encounter.mechs[-1].state, 'dropping')
         self.assertNotEqual(game.encounter.mechs[-1].id, game.encounter.mechs[-2].id)
+
+    def test_mech_passive_fires_homing_torpedo_every_two_seconds(self):
+        game = RunGun(0, auto_fire=False)
+        game.encounter.units.clear()
+        game.crabs.clear()
+        mech = self._standby_mech(game)
+        mech.board(game, game.encounter)
+
+        # Even with no enemies nearby, passive fires 1 homing missile every 2s (120 ticks)
+        for _ in range(MECH_MISSILE_INTERVAL - 1):
+            game.step()
+        self.assertEqual(len(game.encounter.mech_missiles), 0)
+        game.step()
+        self.assertEqual(len(game.encounter.mech_missiles), 1)
+        first_missile = game.encounter.mech_missiles[0]
+
+        # Smoke-test rendering the torpedo-sprite missile + passive HUD row
+        target = pygame.Surface((960, 540))
+        game.update_camera(snap=True)
+        draw_scene(game, target)
+
+        # After another 2s (120 ticks), a second homing missile launches and homes onto a spawned enemy
+        game.encounter.mech_missiles.clear()
+        target_unit = game.encounter.spawn('sentry', mech.x + 260)
+        start_hp = target_unit['hp']
+        for _ in range(MECH_MISSILE_INTERVAL):
+            game.step()
+        self.assertGreaterEqual(len(game.encounter.mech_missiles), 1)
+        self.assertIsNot(game.encounter.mech_missiles[-1], first_missile)
+
+        # Advance until the homing missile curves into and damages the enemy
+        for _ in range(80):
+            game.step()
+            if target_unit['hp'] < start_hp:
+                break
+        self.assertLess(target_unit['hp'], start_hp)
 
 
 if __name__ == '__main__':

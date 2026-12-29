@@ -17,6 +17,7 @@ from .controls import INTERACT, SKILLS, sortie_actions, web_stick_area
 from .encounter import BOSSES
 from .mission import (CORE_DAMAGE, REVIVE_REACH, SIGNAL_REACH, SIGNAL_STAGES, SIGNAL_TICKS, SUPPLY_REACH,
                       VALVE_REACH, VALVE_STAGES, VALVE_TICKS, WINCH_REACH, WINCH_TICKS)
+from .mech import MECH_MISSILE_INTERVAL
 from .skills import grenade_status, skills_for
 from .stage import CARGO_FLOOR, CARGO_X, SECTORS
 from .stage_mechanics import AIR_BUFFS, HEAVY_WEAPONS, stage_mechanic
@@ -578,6 +579,9 @@ def draw_hud(actor, surface, control_surface, *, portrait, interaction=None):
         if not _draw_slot_art(surface, _weapon_icon(key), rect, 4, dimmed=not owned):
             text(surface, wdef.nick[:2], rect.centerx, rect.y + 11, 11,
                  wdef.color if owned else MUTED, selected, center=True)
+        upgrade_lv = actor.player.weapon_upgrades.get(key, 0)
+        if owned and upgrade_lv > 0:
+            text(surface, f'+{upgrade_lv}', rect.right - 9, rect.y + 2, 10, AMBER, True, center=True)
         if key == 'sniper' and selected:
             shots = actor.player.sniper_shots % config.SNIPER_MISSILE_INTERVAL
             ready = shots == config.SNIPER_MISSILE_INTERVAL - 1
@@ -613,9 +617,11 @@ def draw_hud(actor, surface, control_surface, *, portrait, interaction=None):
         _draw_keycap_badge(surface, cap_label, rect.left - 5 - cap_w / 2, rect.centery, size=10)
 
     # PC / Web-desktop Right Skill CD Panel (directly below character avatars, Campaign style).
-    skills = _mech_skills() if getattr(actor, 'mech', None) is not None else skills_for(character)
+    mech = getattr(actor, 'mech', None)
+    skills = _mech_skills() if mech is not None else skills_for(character)
     skill_top = _HERO_COL_Y + len(_HERO_ROSTER) * _SLOT_STEP + 6
-    skill_h = 10 + _SKILL_ROW_H * len(skills)
+    skill_rows = len(skills) + (1 if mech is not None else 0)
+    skill_h = 10 + _SKILL_ROW_H * skill_rows
     panel(surface, (_SKILL_PANEL_X, skill_top, _SKILL_PANEL_W, skill_h))
     for i, skill in enumerate(skills):
         action = f'skill{i + 1}'
@@ -638,6 +644,16 @@ def draw_hud(actor, surface, control_surface, *, portrait, interaction=None):
             status_txt, status_col = '就绪', MINT
         _fit_hud_text(surface, status_txt, (_SKILL_PANEL_X + 114, row_y + 1, 40, 18), 12,
                       status_col, bold=True)
+    if mech is not None:
+        row_y = skill_top + 5 + len(skills) * _SKILL_ROW_H
+        rem_ticks = max(0, getattr(mech, 'next_missile_tick', 0) - actor.tick)
+        progress = max(0.0, min(1.0, 1.0 - rem_ticks / max(1, MECH_MISSILE_INTERVAL)))
+        bar(surface, (_SKILL_PANEL_X + 6, row_y + _SKILL_ROW_H - 4, _SKILL_PANEL_W - 12, 2), progress, MINT)
+        _fit_hud_text(surface, '跟踪导弹', (_SKILL_PANEL_X + 8, row_y + 1, 68, 18), 12, TEXT, bold=True)
+        _draw_keycap_badge(surface, '被动', _SKILL_PANEL_X + 96, row_y + 10, size=10)
+        rem_sec = math.ceil(rem_ticks / 60)
+        status_txt = f'{rem_sec}s' if rem_sec > 0 else '发射'
+        _fit_hud_text(surface, status_txt, (_SKILL_PANEL_X + 114, row_y + 1, 40, 18), 12, MINT, bold=True)
 
     # Active Buffs Strip directly below the skill CD panel (right-aligned, measured text width so no clipping).
     if buffs:

@@ -1,6 +1,7 @@
 """Hostile actors, projectiles and telegraphed hazards, shared by solo and rooms."""
 from collections import deque
 import math
+import random
 
 import pygame
 
@@ -19,6 +20,7 @@ from .stage import CANISTERS, ENEMIES, HAZARDS, PATROLS
 from .stage_mechanics import (AIR_BUFFS, AIR_BUFF_ORDER, HEAVY_WEAPONS, LOOT_ORDER,
                               difficulty_spec, stage_mechanic)
 from .terrain import moving_decks
+from .terrain_features import TerrainRuntime
 
 
 HEALTH = {'turret': 4, 'jelly': 2, 'sentry': 3, 'bulwark': 3, 'mortar': 3,
@@ -77,6 +79,8 @@ class Encounter:
         self.sky_pods = []
         self.next_sky_pod = 540
         self.sky_pod_count = 0
+        self.next_boss_med = 0
+        self.pending_hitstop = 0
         self.cover = []
         for idx, (kind, x, y, w, h) in enumerate(game.props):
             if kind == 'crate':
@@ -97,8 +101,14 @@ class Encounter:
         self.canisters = [[x, self.terrain.floor_y(x) if floor is None else floor, 2]
                           for x, floor in CANISTERS[self.stage]]
         for kind, x in ENEMIES[self.stage]:
+            if kind not in ('jelly', 'skimmer', 'hanger', 'splitter', 'stinger') and (
+                    self.terrain.pit_at(x) is not None or self.terrain.water_at(x)[1] is not None):
+                continue
             self.spawn(kind, x, reinforcement=False)
         for kind, x in PATROLS[self.stage]:
+            if kind in ('rusher', 'spitter', 'roller', 'sniper', 'heavy') and (
+                    self.terrain.pit_at(x) is not None or self.terrain.water_at(x)[1] is not None):
+                continue
             floor = self.terrain.floor_y(x) if kind in ('rusher', 'spitter', 'roller', 'sniper', 'heavy') else None
             unit = self.spawn(kind, x, floor=floor, reinforcement=False)
             # A solid passage wall can occupy a slot in the formation.
@@ -118,6 +128,7 @@ class Encounter:
         boss_hp = BOSSES[self.stage][2] * self.diff_spec.boss_hp_mult * (1.0 + self.stage * self.diff_spec.stage_hp_ramp)
         self.boss = self.add('boss', boss_x, boss_y, boss_hp)
         self.boss['engaged'] = False
+        self.terrain_runtime = TerrainRuntime(self.stage, self.terrain)
 
     def floor(self, x, y=None):
         candidates = [deck for deck in self.platforms if deck.left <= x < deck.right]
@@ -245,10 +256,12 @@ class Encounter:
         for mech in self.mechs:
             mech.advance_world(self, alive)
         for missile in self.mech_missiles[:]:
-            missile.step(self, alive[0])
+            owner = next((a for a in alive if a.slot == getattr(missile, 'owner_slot', None)), alive[0])
+            missile.step(self, owner)
             if not missile.alive:
                 self.mech_missiles.remove(missile)
         self._advance_sky_pods(alive)
+        self._advance_boss_medpacks(alive)
         for unit in self.units:
             if unit['hp'] <= 0 or self.clock < unit['arrives']:
                 continue
@@ -259,6 +272,8 @@ class Encounter:
                 unit['intro_at'] = self.clock
                 unit['next'] = max(unit['next'], self.clock + 48)
                 self.next_sky_pod = min(self.next_sky_pod, self.clock + 420)
+                med_lo, med_hi = self.diff_spec.boss_med_interval
+                self.next_boss_med = self.clock + random.randint(max(240, med_lo - 120), max(360, med_hi - 180))
                 boss_center = self.box(unit).center
                 self.effect('evac_alarm', boss_center, (255, 92, 76), heavy=True)
                 self.effect('evac_boss_phase', boss_center, (255, 174, 88), heavy=True)
@@ -296,6 +311,7 @@ class Encounter:
             lead = max(alive, key=lambda a: a.x)
             drop_x = max(200, min(self.exit - 120, lead.x + 180))
             self.shots.append([drop_x, 12.0, -0.4, 3.6, self.clock + 150, Round.CAPSULE])
+        self.terrain_runtime.advance(self, alive)
         apply_boss_forces(self, alive)
         summon_boss_escorts(self, self.boss)
         self.advance_airstrikes(alive[0])
@@ -375,12 +391,16 @@ class Encounter:
             unit['landing'] = (target.x, self.landing_floor(target.x, target.y))
         if 'command_shield' in unit and not unit['command_shield']:
             recovery = warning + round((recovery - warning) * .68)
-        if self.diff_spec.fire_cycle_mult != 1.0:
-            recovery = warning + max(14, round((recovery - warning) * self.diff_spec.fire_cycle_mult))
+        stage_fire_mult = max(0.78, 1.0 - self.stage * self.diff_spec.stage_fire_ramp)
+        total_fire_mult = self.diff_spec.fire_cycle_mult * stage_fire_mult
+        if total_fire_mult != 1.0:
+            recovery = warning + max(18, round((recovery - warning) * total_fire_mult))
         unit['fire'], unit['next'] = clock + warning, clock + recovery
 
     def move_ground(self, unit, stride):
         x = max(unit['left'], min(unit['right'], unit['x'] + stride))
+        if self.terrain.pit_at(x) is not None or self.terrain.water_at(x)[1] is not None:
+            return
         if self.box(unit).move(round(x - unit['x']), 0).collidelist(self.cover) < 0:
             unit['x'] = x
 
@@ -468,8 +488,9 @@ class Encounter:
         if boss['hp'] <= 0 or not boss.get('engaged'):
             return
         if kind == Round.ORB:
-            # S09 Orochi Tidal Orb shattered -> 12 backlash dmg + interrupt current charge!
+            # S09 Orochi Tidal Orb shattered -> 12 backlash dmg + interrupt current charge + clear nearby shots!
             self.effect('evac_blast', point, SHOT_TINT[kind], heavy=True)
+            self.shots[:] = [s for s in self.shots if s[5] == Round.ORB or math.dist(point, s[:2]) > 170]
             if boss['fire'] > self.clock:
                 self.rays[:] = [ray for ray in self.rays if ray[6] != boss['id']]
                 boss.update(fire=0, next=self.clock + 46)
@@ -543,12 +564,18 @@ class Encounter:
             elif self.stage == 1 and self.clock < unit.get('overheat_until', 0):
                 # S02 Mecha Lizard overheated core vulnerability (1.5x weak-point burst)
                 amount *= 1.50
+            elif self.stage == 5 and self.clock < unit.get('vulnerable_until', 0):
+                # S06 Niu staggered after charge interrupt (1.35x burst window)
+                amount *= 1.35
             elif self.stage == 8 and credit is not None and any(s[5] == Round.ORB for s in self.shots):
                 # S09 Orochi shielded by active Tidal Orb
                 amount *= 0.75
-            elif self.stage == 9 and self.clock >= unit.get('shield_broken_until', 0):
-                # S10 Shieldfish front bone shield (breaks after 3 shielded hits; bypassed from above/behind)
-                if (point[0] - unit['x']) * unit['facing'] > 12 and point[1] > unit['y'] - 34:
+            elif self.stage == 9:
+                if self.clock < unit.get('shield_broken_until', 0):
+                    # Reward breaking S10 Shieldfish's front bone shield (1.30x vulnerability)
+                    amount *= 1.30
+                elif (point[0] - unit['x']) * unit['facing'] > 12 and point[1] > unit['y'] - 34:
+                    # S10 Shieldfish front bone shield (breaks after 3 shielded hits; bypassed from above/behind)
                     amount *= 0.55
                     unit['shield_hits'] = unit.get('shield_hits', 0) + 1
                     self.effect('evac_shield_block', point, (160, 218, 255))
@@ -567,14 +594,14 @@ class Encounter:
                     amount = room + (amount - room) * 0.45
                 unit['burst_dmg'] += amount
                 unit['burst_hits'] += 1
-            # 4. S06 Niu interruptible heavy axe charge (>= 6.5 dmg while winding up cancels attack)
+            # 4. S06 Niu interruptible heavy axe charge (>= 6.5 dmg while winding up cancels attack + stagger)
             if (self.stage == 5 and unit['fire'] > self.clock
                     and unit.get('move') in INTERRUPTIBLE_MOVES):
                 unit['charge_dmg'] = unit.get('charge_dmg', 0.0) + amount
                 if unit['charge_dmg'] >= 6.5:
                     unit['charge_dmg'] = 0.0
                     self.rays[:] = [ray for ray in self.rays if ray[6] != unit['id']]
-                    unit.update(fire=0, next=self.clock + 54)
+                    unit.update(fire=0, next=self.clock + 60, vulnerable_until=self.clock + 90)
                     self.effect('evac_shield_break', self.box(unit).center, (255, 198, 96), heavy=True)
         before = unit['hp']
         unit['hp'] = max(0, before - amount)
@@ -608,14 +635,17 @@ class Encounter:
                 self.pickups.append([float(unit['x']), float(unit['y']), loot, self.clock])
             frozen = unit['frozen_until'] > self.clock
             self.effect('kill', self.box(unit).center, heavy=heavy, element='ice' if frozen else element)
+            if heavy:
+                self.pending_hitstop = max(self.pending_hitstop, 2)
         elif heavy and unit['phase'] == 1 and unit['hp'] <= unit['max_hp'] * 0.55:
             self.rays[:] = [ray for ray in self.rays if ray[6] != unit['id']]
             self.shots[:] = [s for s in self.shots if math.dist(center, s[:2]) > 220]
             unit.pop('dash_at', None)
             unit.pop('dash_sweeps', None)
             unit.pop('dash_move', None)
-            unit.update(phase=2, fire=0, attack=0, next=self.clock + 54,
+            unit.update(phase=2, fire=0, attack=0, next=self.clock + 46,
                         phase_armor_until=self.clock + 36)
+            self.pending_hitstop = max(self.pending_hitstop, 1)
             self.effect('evac_boss_phase', self.box(unit).center, (250, 131, 85), heavy=True)
 
     def damage_destructible(self, crate, amount, point):
@@ -631,6 +661,28 @@ class Encounter:
             self.pickups.append([float(rect.centerx), float(rect.bottom - 14), loot, self.clock])
             return True
         return False
+
+    def _advance_boss_medpacks(self, alive):
+        """Randomly parachute a health pack into the boss arena during boss fights (capped at 1 active)."""
+        boss = self.boss
+        if boss['hp'] <= 0 or not boss.get('engaged') or not alive:
+            return
+        if self.next_boss_med <= 0:
+            med_lo, med_hi = self.diff_spec.boss_med_interval
+            self.next_boss_med = self.clock + random.randint(max(240, med_lo - 120), max(360, med_hi - 180))
+            return
+        if self.clock < self.next_boss_med:
+            return
+        arena_left, arena_right = boss_arena_bounds(self.stage, self.length, self.exit, 960)
+        has_med = any(p[2] == 'MED' and arena_left - 20 <= p[0] <= arena_right + 20 for p in self.pickups)
+        if not has_med:
+            safe_left = arena_left + 72.0
+            safe_right = max(safe_left + 40.0, arena_right - 96.0)
+            drop_x = random.uniform(safe_left, safe_right)
+            self.pickups.append([float(drop_x), 76.0, 'MED', self.clock])
+            self.effect('evac_objective', (drop_x, 94.0), (124, 236, 195))
+        med_lo, med_hi = self.diff_spec.boss_med_interval
+        self.next_boss_med = self.clock + random.randint(med_lo, med_hi)
 
     def _advance_sky_pods(self, alive):
         """Contra-style periodic aerial supply capsules sweeping across the sky (including during boss fights)."""
@@ -673,10 +725,10 @@ class Encounter:
         now = self.clock * 1000 // 60
         for item in self.pickups[:]:
             px, py, kind, _ = item
-            if isinstance(kind, str) and kind.startswith('AIR:'):
-                floor_y = self.landing_floor(px, py) - 16.0
+            if kind == 'MED' or (isinstance(kind, str) and kind.startswith('AIR:')):
+                floor_y = self.landing_floor(px, py) - (14.0 if kind == 'MED' else 16.0)
                 if py < floor_y:
-                    py = min(floor_y, py + 3.6)
+                    py = min(floor_y, py + (3.2 if kind == 'MED' else 3.6))
                     item[1] = py
             for actor in actors:
                 if actor.state != 'playing':

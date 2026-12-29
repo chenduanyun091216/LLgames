@@ -280,7 +280,7 @@ def draw_mech_projectiles_and_fx(surface, encounter, camera, tick):
     dt = getattr(encounter, 'destructible_terrain', None)
     width = surface.get_size()[0]
 
-    # 1. Homing Micro-Missiles (PNG bolt + dust/muzzle trail)
+    # 1. Passive Homing Missiles (campaign/endless torpedo.png sprite + cyan wake trail)
     for missile in getattr(encounter, 'mech_missiles', ()):
         if isinstance(missile, (tuple, list)):
             mx, my, angle, color, trail = missile
@@ -293,8 +293,12 @@ def draw_mech_projectiles_and_fx(surface, encounter, camera, tick):
         for idx, (px, py) in enumerate(trail):
             frac = (idx + 1) / max(1, tlen)
             effect_sprite(surface, 'dust', px - camera, py, round(6 + frac * 10), round(6 + frac * 10),
-                          opacity=round(135 * frac), tint=color)
-        effect_sprite(surface, 'cyan_bolt', sx, my, 20, 14, opacity=245, tint=color)
+                          opacity=round(145 * frac), tint=(72, 232, 255))
+        tail_x = sx - math.cos(angle) * 14
+        tail_y = my - math.sin(angle) * 14
+        effect_sprite(surface, 'muzzle', tail_x, tail_y, 18, 18, opacity=210, tint=(86, 244, 255))
+        deg = (-90.0 - math.degrees(angle)) % 360.0
+        effect_sprite(surface, 'effects/skills/torpedo.png', sx, my, 22, 34, angle=deg, opacity=255)
 
     if dt is None:
         return

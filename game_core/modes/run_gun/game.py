@@ -147,7 +147,8 @@ class RunGun:
             self.held_keys['jump'] += (self.web_shortcuts['jump'],)
         self.bullets = []
         self.support_ammo = 0
-        self.crabs = [[x, 2] for x in CRABS[stage]]
+        self.crabs = [[x, 2] for x in CRABS[stage]
+                      if self.terrain.pit_at(x) is None and self.terrain.water_at(x)[1] is None]
         self.state = 'playing'
         self.pause_controls_open = False
         self.checkpoint = (85., 400.)
@@ -163,6 +164,9 @@ class RunGun:
         self.dodge_cd = 0
         self.dodge_dir = 1
         self.last_hurt_tick = -999
+        self.in_water = False
+        self.in_quicksand = False
+        self.last_safe_pos = (self.x, self.y)
         self.melee_ticks = 0
         self.swap_ready = 0
         self.global_skill_ready = 0
@@ -812,6 +816,9 @@ class RunGun:
         if not cooperative:
             self.encounter.advance((self,))
             self.encounter.collect_pickups((self,))
+            if self.encounter.pending_hitstop > 0:
+                self.hitstop = max(self.hitstop, self.encounter.pending_hitstop)
+                self.encounter.pending_hitstop = 0
         self.tick = self.encounter.clock
         now = self.tick * 1000 // 60
         mech = stage_mechanic(self.stage)
@@ -856,6 +863,10 @@ class RunGun:
             speed = MECH_SPEED if self.mech is not None else (245 * WATER_MOVE_MULTIPLIER if boosted else 245)
             if active_air_buff(self, now) == 'OVERDRIVE':
                 speed *= 1.12
+            if getattr(self, 'in_water', False):
+                speed *= 1.32 if self.player.character == 'water' else 0.78
+            elif getattr(self, 'in_quicksand', False):
+                speed *= 0.85 if self.player.character == 'water' else 0.54
             target = self.walking_axis(dx) * (0 if locked else speed)
             # Brake and reverse more firmly than starting, with less grip in the air or on ice.
             acceleration, braking = ((64, 96) if self.grounded else (52, 68))
@@ -872,6 +883,17 @@ class RunGun:
             if self.y<=wall.top or self.y-height>=wall.bottom:continue
             if old_x+half_w<=wall.left<self.x+half_w:self.x,self.vx=wall.left-half_w,0
             elif old_x-half_w>=wall.right>self.x-half_w:self.x,self.vx=wall.right+half_w,0
+        tr = getattr(self.encounter, 'terrain_runtime', None)
+        if tr is not None:
+            for _, trect in tr.active_thorn_rects():
+                if self.y <= trect.top or self.y - height >= trect.bottom:
+                    continue
+                if old_x + half_w <= trect.left < self.x + half_w:
+                    self.x, self.vx = trect.left - half_w, 0
+                    self.take_hit((self.x, self.y - 26), now, fallen=False, cooperative=cooperative)
+                elif old_x - half_w >= trect.right > self.x - half_w:
+                    self.x, self.vx = trect.right + half_w, 0
+                    self.take_hit((self.x, self.y - 26), now, fallen=False, cooperative=cooperative)
         if boss_arena_locked(self.encounter):
             arena_left, arena_right = boss_arena_bounds(self.stage, self.length, self.EXIT, self.WIDTH)
             if self.x < arena_left:
@@ -906,10 +928,43 @@ class RunGun:
             self.jump_buffer = self.coyote = 0
             self.grounded = False
         old_y = self.y
-        if not self.pressed('jump'):
-            min_cut = -480 if self.mech is not None else -375 * jump_multiplier
-            self.vy = max(min_cut, self.vy)
-        self.vy += (1550 * mech.gravity_scale) / 60
+        was_in_water = getattr(self, 'in_water', False)
+        water_idx, pool = self.terrain.water_at(self.x)
+        pool_frozen = (tr is not None and water_idx is not None and self.tick < tr.pool_frozen_until[water_idx])
+        self.in_water = (pool is not None and not pool_frozen and self.y > pool.surface_y + 2)
+        if self.in_water != was_in_water and pool is not None:
+            self.encounter.effect('evac_wave', (self.x, pool.surface_y), (146, 244, 248))
+        elif self.in_water and abs(self.vx) > 40 and self.tick % 18 == 0 and pool is not None:
+            self.encounter.effect('evac_wave', (self.x, min(self.y - 6, pool.surface_y + 6)), (128, 236, 242))
+        qsand = self.terrain.quicksand_at(self.x)
+        self.in_quicksand = (qsand is not None and self.y >= qsand.surface_y - 4)
+        if self.in_water:
+            if self.jump_buffer and self.y <= pool.surface_y + 34:
+                self.vy = (-640.0 if self.mech is not None else -560.0) * jump_multiplier
+                self.jump_buffer = 0
+                self.in_water = False
+                self.encounter.effect('evac_wave', (self.x, pool.surface_y), (124, 238, 255))
+            elif self.pressed('jump') or up:
+                self.vy = max(-250.0, self.vy - 28.0)
+                self.jump_buffer = 0
+            elif down:
+                self.vy = min(210.0, self.vy + 22.0)
+            else:
+                self.vy += (1550 * 0.22) / 60
+                self.vy = max(-220.0, min(145.0, self.vy * 0.94))
+        elif self.in_quicksand:
+            if self.jump_buffer:
+                self.vy = -495.0 * jump_multiplier
+                self.jump_buffer = 0
+                self.grounded = False
+            else:
+                self.vy += (1550 * 0.35) / 60
+                self.vy = min(56.0, self.vy)
+        else:
+            if not self.pressed('jump'):
+                min_cut = -480 if self.mech is not None else -375 * jump_multiplier
+                self.vy = max(min_cut, self.vy)
+            self.vy += (1550 * mech.gravity_scale) / 60
         if self.mech is not None:
             if not self.grounded and self.vy > 0 and self.pressed('jump') and not self.mech.stomping:
                 self.vy = min(self.vy, MECH_HOVER_VY)
@@ -969,11 +1024,57 @@ class RunGun:
                         if old_y <= l_top <= self.y:
                             self.y, self.vy, self.grounded = float(l_top), 0., True
                             break
-        ground = self.floor_y(self.x)
-        previous_ground = self.floor_y(old_x)
+        ground = self.terrain.visual_floor_y(self.x) if self.terrain.pit_at(self.x) or self.terrain.water_at(self.x)[1] else self.floor_y(self.x)
+        previous_ground = self.terrain.visual_floor_y(old_x) if self.terrain.pit_at(old_x) or self.terrain.water_at(old_x)[1] else self.floor_y(old_x)
+        if qsand is not None and not self.in_water:
+            ground = max(ground, qsand.surface_y + qsand.max_sink)
+        if not self.climbing and tr is not None:
+            # Stand on intact crumbling platforms (triggers collapse timer on contact)
+            if not self.grounded and self.vy >= 0:
+                for c_idx, crect in tr.active_crumble_rects(self.tick):
+                    if old_y <= crect.top + 4 <= self.y + 4 and self.x + 14 > crect.left and self.x - 14 < crect.right:
+                        self.y, self.vy, self.grounded = float(crect.top), 0., True
+                        tr.touch_crumble(c_idx, self.tick)
+                        break
+            # Stand on Ice-hero frozen water bridges
+            if not self.grounded and self.vy >= 0:
+                for brect in tr.active_ice_bridge_rects(self.tick):
+                    if old_y <= brect.top + 4 <= self.y + 4 and self.x + 14 > brect.left and self.x - 14 < brect.right:
+                        self.y, self.vy, self.grounded = float(brect.top), 0., True
+                        break
+            # Auto-launch bounce mushrooms
+            if self.vy >= 0:
+                for m_idx, m in enumerate(self.terrain.mushrooms):
+                    if m.kind != 'bounce':
+                        continue
+                    cap_top = m.y - m.height + 6
+                    if abs(self.x - m.x) <= m.width * 0.48 and old_y <= cap_top + 14 and self.y >= cap_top - 4:
+                        self.y = float(cap_top)
+                        self.vy = m.power
+                        self.grounded = False
+                        tr.mushroom_bounce_tick[m_idx] = self.tick
+                        self.encounter.effect('evac_wave', (m.x, cap_top), (112, 252, 214))
+                        break
         if not self.climbing and self.vy >= 0 and self.y >= old_y and old_y <= previous_ground + 2 and (
-                self.y >= ground or abs(old_y - previous_ground) <= 2 and not self.grounded):
+                self.y >= ground or (abs(old_y - previous_ground) <= 2 and abs(ground - previous_ground) <= 12
+                                     and not self.grounded)):
             self.y, self.vy, self.grounded = ground, 0., True
+        # Safe ledge tracking & pit fall recovery (fair 1-HP recovery, never instant squad-wipe)
+        if self.grounded and not self.in_water and not self.in_quicksand and self.terrain.pit_at(self.x) is None:
+            on_crumble = tr is not None and any(
+                abs(self.y - r.top) <= 3 and r.left <= self.x <= r.right for _, r in tr.active_crumble_rects(self.tick))
+            if not on_crumble:
+                self.last_safe_pos = (self.x, self.y)
+        pit = self.terrain.pit_at(self.x)
+        if pit is not None and self.y > 534:
+            self.take_hit((self.x, 534.0), now, fallen=False, cooperative=cooperative)
+            self.x, self.y = self.last_safe_pos
+            self.vx, self.vy = 0.0, -240.0
+            self.grounded = False
+            self.encounter.effect('evac_blast' if pit.kind == 'lava' else 'evac_dust', (self.x, self.y), (255, 132, 64))
+        # Ice hero synergy: active ice skills freeze nearby water pools into temporary walkable bridges
+        if tr is not None and self.player.character == 'ice' and any(e[0] == 'ice_ball' for e in self.effects):
+            tr.freeze_pools_near(self.x, 340, self.tick, duration=300)
         if self.mech is not None and self.mech.stomping and self.grounded:
             self.mech.trigger_stomp_impact(self, self.encounter)
         was_on_ramp=self.on_ramp
@@ -1054,11 +1155,16 @@ class RunGun:
                     shot.x, shot.y = muzzle
                     shot.speed *= self.SHOT_SPEED_SCALE
                     shot.damage = config.CAMPAIGN_BULLET_DAMAGE[shot.weapon_name]
+                    if shot.weapon_name == 'shotgun':
+                        shotgun_lv = self.player.weapon_upgrades.get('shotgun', 0)
+                        if shotgun_lv > 0:
+                            shot.damage *= 1.0 + 0.10 * shotgun_lv
                     shot.shatters_ice = shot.weapon_name in ('shotgun', 'sniper')
                     if shot.weapon_name == 'sniper':
                         self.player.sniper_shots = (self.player.sniper_shots + 1) % config.SNIPER_MISSILE_INTERVAL
                         if self.player.sniper_shots == 0:
                             shot.sniper_missile = True
+                            shot.split_count = self.player.weapon_upgrades.get('sniper', 0)
                             shot.speed, shot.radius, shot.color = self.MISSILE_SPEED, 12, self.MISSILE_COLOR
                             shot.damage = config.SNIPER_MISSILE_DAMAGE[0]
                     elif shot.weapon_name == 'rifle' and random.random() < self.RIFLE_FIREBALL_CHANCE:
@@ -1115,6 +1221,7 @@ class RunGun:
         if not hits:
             return False
         self.melee_ticks = 10
+        self.hitstop = max(self.hitstop, 1)
         self.player.last_shot_time = now
         credit = attack_credit(self.player, self.player.character)
         for kind, target, box in hits:
@@ -1124,6 +1231,8 @@ class RunGun:
         return True
 
     def take_hit(self, point, now, *, fallen, cooperative):
+        if not fallen and (self.tick < self.safe_until or self.dodge_ticks > 0):
+            return
         if self.mech is not None:
             if fallen:
                 self.mech.eject(self, self.encounter, explode=True)
@@ -1181,6 +1290,7 @@ class RunGun:
         """Rifle, shotgun, and sniper only last for the current life; death reverts to pistol."""
         self.player.owned_weapons = ['pistol']
         self.player.current_weapon = 'pistol'
+        self.player.weapon_upgrades.clear()
         self.buffered_shot = None
         self.heavy_weapon = None
         self.heavy_ammo = 0
@@ -1280,11 +1390,13 @@ class RunGun:
             crab for crab in self.crabs if crab[1] and min_bx <= crab[0] <= max_bx
         )
         kept = []
+        spawned_children = []
         try:
             for bullet in self.bullets:
                 missile = getattr(bullet, 'sniper_missile', False)
-                if missile:
-                    self.guide_missile(bullet)
+                submissile = getattr(bullet, 'sniper_submissile', False)
+                if missile or (submissile and now >= getattr(bullet, 'guide_at', 0)):
+                    self.guide_missile(bullet, now=now)
                 start = bullet.x, bullet.y
                 bullet.update()
                 end = bullet.x, bullet.y
@@ -1294,22 +1406,74 @@ class RunGun:
                 if impact is not None or now - bullet.spawn_time >= bullet.max_lifetime or outside:
                     if missile:
                         point = impact if impact is not None else start if outside else end
-                        self.encounter.effect('evac_blast', point, self.MISSILE_COLOR, heavy=True, element='sniper_plasma')
+                        self._detonate_sniper_missile(
+                            bullet, point, now, spawned_children,
+                            direct_target=getattr(bullet, '_last_hit_target', None),
+                        )
+                    elif submissile:
+                        point = impact if impact is not None else start if outside else end
+                        self.encounter.effect('evac_rocket', point, self.MISSILE_COLOR, element='sniper_plasma')
                 else:
                     kept.append(bullet)
         finally:
             self._tick_unit_boxes = None
             self._tick_cover = None
             self._tick_crabs = None
-        self.bullets[:] = kept
+        self.bullets[:] = kept + spawned_children
 
-    def guide_missile(self, bullet):
-        targets = (box for _, _, box in self.enemy_targets(bullet.x, 520))
-        target = min(targets, key=lambda box: math.dist(box.center, (bullet.x, bullet.y)), default=None)
-        if target is not None:
-            desired = math.degrees(math.atan2(target.centerx - bullet.x, bullet.y - target.centery))
+    def _detonate_sniper_missile(self, bullet, point, now, spawned_children, *, direct_target=None):
+        """Explode a sniper missile with AoE splash and spawn homing mini-bombs per duplicate upgrade."""
+        self.encounter.effect('evac_blast', point, self.MISSILE_COLOR, heavy=True, element='sniper_plasma')
+        # Do not split NOVA aerial drone bolts; only split genuine upgraded sniper missiles.
+        if getattr(bullet, 'air_art', None) is not None:
+            return
+        credit = getattr(bullet, 'combat_credit', None) or attack_credit(self.player, bullet.character)
+        radius = config.SNIPER_MISSILE_RADIUS
+        for kind, target, box in self.enemy_targets(point[0], radius + 88):
+            if target is direct_target:
+                continue
+            contact = near_point(box, point)
+            if math.dist(point, contact) <= radius:
+                self.apply_shot_hit(kind, target, box, contact, bullet.damage * 0.5,
+                                    self.MISSILE_COLOR, bullet.character, credit=credit)
+        split_count = getattr(bullet, 'split_count', 0)
+        if split_count <= 0:
+            return
+        launch_angle = bullet.angle + (180 if direct_target is not None else 0)
+        sub_dmg = max(0.8, bullet.damage * config.SNIPER_SUBMISSILE_DAMAGE_MULT)
+        for i in range(split_count):
+            angle = launch_angle + (i - (split_count - 1) / 2) * 48
+            child = Bullet(point[0], point[1], config.WEAPON_DEFS['sniper'], 'sniper',
+                           bullet.character, angle=angle)
+            child.x, child.y = point
+            child.sniper_submissile = True
+            child.sniper_original_target = direct_target
+            child.guide_at = now + 90
+            child.return_at = now + 260
+            child.spawn_time = now
+            child.max_lifetime = 1400
+            child.damage = sub_dmg
+            child.radius = 6
+            child.speed = 7.5
+            child.color = self.MISSILE_COLOR
+            child.shatters_ice = True
+            child.combat_credit = credit
+            spawned_children.append(child)
+
+    def guide_missile(self, bullet, *, now=0):
+        original = getattr(bullet, 'sniper_original_target', None)
+        avoid_original = (original is not None and now < getattr(bullet, 'return_at', 0))
+        candidates = [(target, box) for _, target, box in self.enemy_targets(bullet.x, 520)
+                      if not (avoid_original and target is original)]
+        if not candidates and original is not None:
+            candidates = [(target, box) for _, target, box in self.enemy_targets(bullet.x, 520)]
+        chosen = min(candidates, key=lambda pair: math.dist(pair[1].center, (bullet.x, bullet.y)), default=None)
+        if chosen is not None:
+            box = chosen[1]
+            desired = math.degrees(math.atan2(box.centerx - bullet.x, bullet.y - box.centery))
             turn = (desired - bullet.angle + 180) % 360 - 180
-            bullet.angle += max(-7, min(7, turn))
+            max_turn = 14 if getattr(bullet, 'sniper_submissile', False) else 7
+            bullet.angle += max(-max_turn, min(max_turn, turn))
 
     def visible_effects(self):
         previous_ice_ball = None
@@ -1372,6 +1536,13 @@ class RunGun:
                 yield 'crab', crab, self.crab_rect(crab[0]).inflate(10, 12).move(0, -3)
 
     def bullet_hit(self, start, end, bullet):
+        tr = getattr(self.encounter, 'terrain_runtime', None)
+        if tr is not None and tr.hit_point(
+                end[0], end[1], bullet.damage, self.encounter,
+                is_fire=(bullet.character == 'fire'),
+                is_explosive=getattr(bullet, 'rifle_explosive', False),
+                is_radiation=(bullet.character == 'radiation')):
+            return end
         diameter = 2 * round(bullet.radius * .65)
         ground = self.terrain.ground_contact(start, end)
         if ground is not None:
@@ -1390,7 +1561,12 @@ class RunGun:
             if kind in ('unit', 'crab') and getattr(bullet, 'shatters_ice', False):
                 shatter_ice(self, kind, target, point, credit=credit)
             rifle_target_hp = target['hp'] if kind == 'unit' and bullet.weapon_name == 'rifle' else None
-            self.apply_shot_hit(kind, target, box, point, bullet.damage, bullet.color, bullet.character, credit=credit)
+            hit_damage = bullet.damage
+            if (getattr(bullet, 'sniper_submissile', False)
+                    and target is getattr(bullet, 'sniper_original_target', None)):
+                hit_damage *= config.SNIPER_RETURN_DAMAGE_MULT
+            bullet._last_hit_target = target if kind in ('unit', 'crab') else None
+            self.apply_shot_hit(kind, target, box, point, hit_damage, bullet.color, bullet.character, credit=credit)
             if rifle_target_hp is not None and target['hp'] < rifle_target_hp:
                 tactical.suppress(self.encounter, target, point)
             if getattr(bullet, 'rifle_explosive', False):

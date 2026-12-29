@@ -147,9 +147,10 @@ class Operations:
             self.active = True
             self.deploy(world, living)
             if spec.task == 'breach':
+                ramp = 1.0 + world.stage * world.diff_spec.stage_hp_ramp
                 for x in (spec.gate - 375, spec.gate - 110):
                     floor = world.floor(x, 474).top
-                    hp = 8 * world.hp_scale
+                    hp = max(6, round(8 * world.hp_scale * world.diff_spec.mob_hp_mult * ramp))
                     self.relays.append([x, floor, hp, hp])
             elif spec.task == 'recover':
                 x = spec.gate - 550

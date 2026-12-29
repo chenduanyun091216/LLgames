@@ -26,7 +26,7 @@ MECH_RAM_TICKS = 22
 MECH_RAM_COOLDOWN = 90        # 1.5s ram cooldown
 MECH_RAM_SPEED = 600.0
 MECH_FIRE_COOLDOWN_TICKS = 20 # Heavy, rhythmic twin plasma autocannon (~3 shots/sec)
-MECH_MISSILE_INTERVAL = 240   # 4.0s auto-lock shoulder micro-missile
+MECH_MISSILE_INTERVAL = 120   # 2.0s passive homing torpedo missile
 MECH_RAIL_COOLDOWN = 9 * 60   # 9s Skill 1: Siege Railcannon
 MECH_QUAKE_COOLDOWN = 14 * 60 # 14s Skill 2: Seismic Overdrive
 MECH_NAMEPLATE_MS = 2200
@@ -445,20 +445,22 @@ class DestructibleTerrain:
 
 
 class MechMissile:
-    """Auto-homing shoulder micro-missile launched by the Titan Mech."""
+    """Passive homing missile launched every 2s by the Titan Mech (uses campaign torpedo art)."""
 
-    SPEED = 9.0
+    SPEED = 9.5
     DAMAGE = 2.5
-    BLAST_RADIUS = 54.0
-    LIFE_TICKS = 110
+    BLAST_RADIUS = 58.0
+    LIFE_TICKS = 150
+    SEEK_RANGE = 720.0
 
-    def __init__(self, x, y, facing, clock, credit, color):
+    def __init__(self, x, y, facing, clock, credit, color, *, owner_slot=None):
         self.x = float(x)
         self.y = float(y)
         self.angle = -math.pi / 2 + facing * 0.42
         self.born = clock
         self.credit = credit
         self.color = color
+        self.owner_slot = owner_slot
         self.trail = [(round(x), round(y))]
         self.alive = True
 
@@ -466,10 +468,12 @@ class MechMissile:
         if encounter.clock - self.born >= self.LIFE_TICKS:
             self.alive = False
             return
-        # Seek nearest living enemy
+        # Seek nearest living, active enemy within homing range
         best = None
-        best_d = 560.0
-        for kind, target, box in actor.enemy_targets(self.x, 560):
+        best_d = self.SEEK_RANGE
+        for kind, target, box in actor.enemy_targets(self.x, self.SEEK_RANGE):
+            if kind == 'unit' and target.get('arrives', 0) > encounter.clock:
+                continue
             d = math.hypot(box.centerx - self.x, box.centery - self.y)
             if d < best_d:
                 best_d = d
@@ -478,7 +482,8 @@ class MechMissile:
             tx, ty = best[2].center
             desired = math.atan2(ty - self.y, tx - self.x)
             turn = math.remainder(desired - self.angle, math.tau)
-            self.angle += max(-0.18, min(0.18, turn))
+            limit = 0.22 if best_d > 4 * self.SPEED else math.pi
+            self.angle += max(-limit, min(limit, turn))
         else:
             # Gently arc forward
             desired = 0.0 if math.cos(self.angle) >= 0 else math.pi
@@ -597,7 +602,7 @@ class TitanMech:
         self.pilot_character = actor.player.character
         self.boarding_slot = None
         self.energy_until = encounter.clock + max(1, self.energy_remaining)
-        self.next_missile_tick = encounter.clock + 60
+        self.next_missile_tick = encounter.clock + MECH_MISSILE_INTERVAL
         self.rail_ready = encounter.clock + 15
         self.quake_ready = encounter.clock + 15
         self.transform_tick = encounter.clock
@@ -723,19 +728,18 @@ class TitanMech:
             encounter.destructible_terrain.damage_area(
                 encounter, plow.center, 44.0, 4.0, carve_ground=False, clock=clock)
 
-        # Auto-lock shoulder micro-missile (Submarine-style periodic homing support)
+        # Passive skill: launch 1 homing torpedo missile every 2.0s while piloted
         if clock >= self.next_missile_tick:
-            has_enemy = any(True for _ in actor.enemy_targets(self.x, 520))
-            if has_enemy:
-                self.next_missile_tick = clock + MECH_MISSILE_INTERVAL
-                credit = attack_credit(actor.player, actor.player.character)
-                _, accent, glow = mech_palette(self.pilot_character)
-                crouching = getattr(actor, 'crouching', False) and actor.grounded and self.ram_ticks <= 0
-                shoulder_y = self.y - (52 if crouching else 74)
-                encounter.mech_missiles.append(
-                    MechMissile(self.x - self.facing * 8, shoulder_y, self.facing, clock, credit, glow)
-                )
-                encounter.effect('evac_rocket', (self.x, shoulder_y), accent)
+            self.next_missile_tick = clock + MECH_MISSILE_INTERVAL
+            credit = attack_credit(actor.player, actor.player.character)
+            _, accent, glow = mech_palette(self.pilot_character)
+            crouching = getattr(actor, 'crouching', False) and actor.grounded and self.ram_ticks <= 0
+            shoulder_y = self.y - (52 if crouching else 74)
+            launch_x = self.x - self.facing * 8
+            encounter.mech_missiles.append(
+                MechMissile(launch_x, shoulder_y, self.facing, clock, credit, glow, owner_slot=actor.slot)
+            )
+            encounter.effect('evac_rocket', (launch_x, shoulder_y), accent)
 
     def start_ram(self, actor, encounter):
         if self.ram_cd > 0 or self.ram_ticks > 0:
@@ -901,6 +905,7 @@ class TitanMech:
             'energy_remaining': self.energy_remaining,
             'energy_until': self.energy_until,
             'last_shot_tick': self.last_shot_tick,
+            'next_missile_tick': self.next_missile_tick,
             'rail_ready': self.rail_ready,
             'quake_ready': self.quake_ready,
             'ram_ticks': self.ram_ticks,
@@ -912,7 +917,7 @@ class TitanMech:
     def load_snapshot(self, data):
         for key in ('x', 'y', 'drop_y', 'state', 'facing', 'pilot_slot', 'pilot_character',
                     'boarding_slot', 'boarding_since', 'armor', 'max_armor', 'energy_remaining',
-                    'energy_until', 'last_shot_tick', 'rail_ready', 'quake_ready', 'ram_ticks',
+                    'energy_until', 'last_shot_tick', 'next_missile_tick', 'rail_ready', 'quake_ready', 'ram_ticks',
                     'stomping', 'hovering', 'transform_tick'):
             if key in data:
                 setattr(self, key, data[key])

@@ -31,6 +31,7 @@ class Evacuation:
         self.crew_recruits = tuple(key if key not in owned_characters else None for key in CREW_RECRUITS[stage])
         self.weapon_pickups = tuple((key, x, terrain.floor_y(x)) for key, x in WEAPON_PICKUPS[stage])
         self.weapon_collected = [None] * len(self.weapon_pickups)
+        self.weapon_upgrade_labels = [None] * len(self.weapon_pickups)
 
     @property
     def winch_x(self):
@@ -83,13 +84,23 @@ class Evacuation:
         for i, (weapon, x, floor) in enumerate(self.weapon_pickups):
             if self.weapon_collected[i] is not None:
                 continue
-            picker = next((actor for actor in grounded
-                           if weapon not in actor.player.owned_weapons and self.operated((actor,), x, floor, 28)), None)
+            picker = next((actor for actor in grounded if self.operated((actor,), x, floor, 28)), None)
             if picker is not None:
-                picker.player.owned_weapons.append(weapon)
                 self.weapon_collected[i] = encounter.clock
-                picker.command('weapon', weapon)
-                encounter.effect('evac_objective', (x, floor - 21), config.WEAPON_DEFS[weapon].color)
+                wdef = config.WEAPON_DEFS[weapon]
+                if weapon not in picker.player.owned_weapons:
+                    picker.player.owned_weapons.append(weapon)
+                    picker.command('weapon', weapon)
+                    self.weapon_upgrade_labels[i] = f'已拾取{wdef.name}'
+                    encounter.effect('evac_objective', (x, floor - 21), wdef.color)
+                else:
+                    level = picker.player.weapon_upgrades.get(weapon, 0) + 1
+                    picker.player.weapon_upgrades[weapon] = level
+                    bonus = {'rifle': '射速+10%', 'shotgun': '攻击+10%',
+                             'sniper': '导弹小炸弹+1'}.get(weapon, f'Lv+{level}')
+                    self.weapon_upgrade_labels[i] = f'{wdef.name}+{level} · {bonus}'
+                    encounter.effect('evac_wave', (x, floor - 21), wdef.color, heavy=True)
+                    encounter.effect('evac_objective', (x, floor - 28), (255, 226, 118))
         if self.stage in SIGNAL_STAGES and encounter.boss['hp'] <= 0 and self.objectives[0] < SIGNAL_TICKS:
             if self.operated(operators, self.exit_x - 130, 400, SIGNAL_REACH):
                 self.objectives[0] += 1

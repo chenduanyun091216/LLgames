@@ -17,7 +17,7 @@ from .effect_art import draw_steam, effect_beam, effect_sprite, effect_trail
 from .encounter import (AIRSTRIKE_AFTERGLOW, AIRSTRIKE_FLIGHT, BOSS_INTRO_TICKS, BOSSES, MORTAR_FLIGHT,
                         WARNINGS, shield_raised, zone_bounds)
 from .feedback import draw_fire_shield, draw_round, draw_skill
-from .hostile_fire import SHOT_TINT, draw_rays, draw_round as draw_hostile_round
+from .hostile_fire import Round, SHOT_TINT, draw_rays, draw_round as draw_hostile_round
 from .hud import AMBER, DANGER, MINT, bar, draw_hud, draw_sortie_hud, draw_touch, label_image, nearby_interaction, panel
 from .mission import CORE_DAMAGE, CORE_STAGES, SIGNAL_STAGES, VALVE_STAGES, VALVE_TICKS
 from .pose import (CLIMB_POSES, GUN_ART, armed_pose, body_tilt_degrees, gun_offset, gun_pivot, hand_position,
@@ -27,7 +27,7 @@ from .mech_art import draw_mech_projectiles_and_fx, draw_titan_mech
 from .rail_cart import draw_rail_cart
 from .rescue_scenes import RescueScene
 from .scenery import fallback_panorama, scenery_sprite, status_lamp
-from .terrain_art import draw_route, draw_weather
+from .terrain_art import draw_route, draw_water_foreground, draw_weather
 from .skills import CAST_POSE_MS
 from .specialists import SPECIALISTS, STAGE_CRAB_SKINS
 from .stage import CARGO_FLOOR, CARGO_X
@@ -325,14 +325,16 @@ def draw_crew(surface, actor, camera):
 
 def draw_weapon_pickups(surface, actor, camera):
     mission = actor.mission
-    for (key, wx, floor), collected in zip(mission.weapon_pickups, mission.weapon_collected):
+    labels = getattr(mission, 'weapon_upgrade_labels', ())
+    for idx, ((key, wx, floor), collected) in enumerate(zip(mission.weapon_pickups, mission.weapon_collected)):
         x = wx - camera
         if not -60 < x < surface.get_size()[0] + 60:
             continue
         weapon = config.WEAPON_DEFS[key]
         if collected is not None:
             if 0 <= actor.tick - collected < 108:
-                world_label(surface, x, floor - 71, f'已拾取{weapon.name}', MINT, 125, urgent=True)
+                msg = labels[idx] if idx < len(labels) and labels[idx] else f'已拾取{weapon.name}'
+                world_label(surface, x, floor - 71, msg, MINT, 165, urgent=True)
             continue
         y = floor - 10 - round(3 * math.sin(actor.tick / 12))
         gun = GUN_ART[key]
@@ -343,7 +345,10 @@ def draw_weapon_pickups(surface, actor, camera):
         art = image_asset(f'weapons/weapon_{gun.asset}.png')
         if art is not None:
             sprite(surface, trim_transparent(art)[0], x, y, pw, ph, gun.flip)
-        world_label(surface, x, y - 53, f'拾取{weapon.name}', weapon.color, 115, urgent=True)
+        owned = key in actor.player.owned_weapons
+        action_text = f'升级{weapon.name}' if owned else f'拾取{weapon.name}'
+        label_color = (255, 224, 118) if owned else weapon.color
+        world_label(surface, x, y - 53, action_text, label_color, 118, urgent=True)
 
 
 def draw_operation(surface, actor, camera):
@@ -505,7 +510,7 @@ def draw_landmarks(surface, actor, camera):
 
 
 def draw_mortar_round(surface, zone, clock, camera):
-    _, wx, floor, start, _, origin_x, origin_y = zone
+    _, wx, floor, start, _, origin_x, origin_y = zone[:7]
     x, ox = wx - camera, origin_x - camera
     if clock >= start:
         age = (clock - start) / 13
@@ -576,6 +581,62 @@ HAZARD_ART = {
     'surge': 'surge',
     'anchor': 'anchor',
 }
+
+
+def draw_falling_warnings(surface, actor, camera):
+    """Draw clear ground-level impact indicators below all falling lava bombs and falling rocks."""
+    terrain = actor.terrain
+    clock = actor.encounter.clock
+    vis_l, vis_r = surface.visible.left, surface.visible.right
+    tr = getattr(actor.encounter, 'terrain_runtime', None)
+
+    # 1. Volcanic eruption falling lava bombs (parabolic gravity vy += 0.13/tick)
+    if tr is not None:
+        for lx, ly, vx, vy, rad, _ in tr.lava_bombs:
+            fy = terrain.floor_y(lx)
+            if ly >= fy - 12:
+                continue
+            # Solve 0.065 * t^2 + vy * t - (fy - ly) = 0 for exact landing X
+            dy = max(1.0, fy - ly)
+            t = (-vy + math.sqrt(vy * vy + 4.0 * 0.065 * dy)) / (2.0 * 0.065)
+            ix_world = lx + vx * t
+            iy = terrain.floor_y(ix_world)
+            ix = ix_world - camera
+            if ix < vis_l - 80 or ix > vis_r + 80:
+                continue
+            closeness = max(0.0, min(1.0, 1.0 - (iy - ly) / 420.0))
+            pulse = 0.85 + 0.15 * math.sin(clock * 0.55)
+            ring_w = (74 - 22 * closeness) * pulse
+            effect_beam(surface, 'beam', (lx - camera, ly + rad * 0.6), (ix, iy - 4),
+                        4, tint=(255, 138, 62))
+            effect_sprite(surface, 'effects/skills/fire-armor-ring.png', ix, iy - 4,
+                          ring_w, max(12, ring_w * 0.28),
+                          opacity=round(165 + 85 * closeness))
+            world_label(surface, ix, iy - 34, '熔岩落点', DANGER if closeness > 0.55 else AMBER, 68, urgent=True)
+
+    # 2. Abyss / Stage 9 falling rocks (Round.CAPSULE falling from above)
+    for shot in actor.encounter.shots:
+        if len(shot) >= 6 and shot[5] == Round.CAPSULE and shot[3] > 1.5:
+            rx, ry, vx, vy = shot[0], shot[1], shot[2], shot[3]
+            fy = terrain.floor_y(rx)
+            if ry >= fy - 24:
+                continue
+            t = max(0.0, (fy - ry) / max(0.5, vy))
+            ix_world = rx + vx * t
+            iy = terrain.floor_y(ix_world)
+            ix = ix_world - camera
+            if ix < vis_l - 80 or ix > vis_r + 80:
+                continue
+            closeness = max(0.0, min(1.0, 1.0 - (iy - ry) / 420.0))
+            pulse = 0.85 + 0.15 * math.sin(clock * 0.55)
+            ring_w = (72 - 20 * closeness) * pulse
+            effect_beam(surface, 'beam', (rx - camera, ry + 12), (ix, iy - 4),
+                        4, tint=(255, 198, 92))
+            effect_sprite(surface, 'effects/skills/emp-burst-ring.png', ix, iy - 4,
+                          ring_w, max(12, ring_w * 0.28),
+                          tint=DANGER if closeness > 0.55 else AMBER,
+                          opacity=round(160 + 85 * closeness))
+            world_label(surface, ix, iy - 34, '落石!', DANGER if closeness > 0.55 else AMBER, 54, urgent=True)
 
 
 def draw_hazards(surface, encounter, camera):
@@ -826,8 +887,8 @@ def draw_hero(surface, x, y, tick, character, facing, low, moving, grounded, wea
     if hit_flash and alive and art is not None:
         art = impact_flash(art)
     is_climb = pose in CLIMB_POSES
-    # Unified 65px standing/climbing height eliminates the abrupt +23% scale pop on ladder grab.
-    height = 43 if low else 65
+    # Climbing frames include outstretched arms above the head and margin padding, so 80px matches the 65px standing body size.
+    height = 43 if low else (80 if is_climb else 65)
     width = height * art.get_width() / art.get_height() if art else 52
     air_tuck = -2 if (not grounded and not climbing and vy < -80) else (1 if (not grounded and not climbing and vy > 120) else 0)
     feet = y + (1 if is_climb else (-(pose == 'run') + air_tuck))
@@ -1290,6 +1351,7 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
         supply_sprite(surface, f'loot_{kind.lower()}', sx, cy, 34, 31)
         world_label(surface, sx, cy - 40, plabel, pcolor, 30)
     draw_hazards(surface, actor.encounter, camera)
+    draw_falling_warnings(surface, actor, camera)
     draw_enemies(surface, actor, camera)
 
     player = actor.player
@@ -1364,6 +1426,7 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
         else:
             label = f"P{mate['slot']} 待救援" if actor.web_controls else ('操作救援' if actor.touch else '按 F 救援')
             draw_rescue(surface, x, y, mate.get('rescue', 0), label)
+    draw_water_foreground(surface, actor, camera, sprite)
 
     world_layer = RenderSurface(pixels, surface.logical_size, surface.view_size,
                                 surface.point((-camera, 0)), desktop_ui=True)

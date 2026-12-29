@@ -16,6 +16,11 @@ ROCK = {'reef', 'rift', 'ridge', 'grotto', 'vent'}
 TRAIN = {'freight', 'hopper', 'boiler'}
 FUNGUS = {'canopy', 'mycelia'}
 SKY = {'skybridge', 'citadel'}
+JUNGLE = {'jungle_canopy', 'jungle_swamp'}
+DESERT = {'desert_dune', 'desert_ruin'}
+NATURAL_STAGES = frozenset((4, 7, 8, 10, 11))
+NATURAL_CRATE_STAGES = frozenset((4, 8, 10, 11))
+VINE_LADDER_STAGES = frozenset((10,))
 LANDMARK = {
     'cantilever': ('crane', 320, 225), 'cascade': ('tunnel', 271, 176),
     'hull': ('route_wreck', 420, 224), 'hold': ('crane', 280, 210),
@@ -31,6 +36,8 @@ LANDMARK = {
     'caisson': ('crane', 280, 262),
     'canopy': ('route_mushroom', 360, 275), 'mycelia': ('route_mushroom', 300, 230),
     'skybridge': ('route_windmill', 330, 270), 'citadel': ('route_windmill', 390, 315),
+    'jungle_canopy': ('route_jungle', 370, 260), 'jungle_swamp': ('route_jungle', 330, 235),
+    'desert_dune': ('route_desert', 370, 260), 'desert_ruin': ('route_desert', 350, 248),
 }
 
 
@@ -144,14 +151,23 @@ def ground_cell(sheet, column, row, height):
 
 
 def _chunk_contour_rows(terrain, chunk_index, full_h, scale):
-    """Derive exact transparent/opaque split rows directly from terrain.ground in O(1),
-    eliminating three expensive full-chunk pixel/mask scans per chunk stream-in."""
+    """Derive exact transparent/opaque split rows directly from terrain.ground + pits/pools."""
     x0 = chunk_index * CHUNK_WIDTH
     x1 = x0 + CHUNK_WIDTH - 1
-    ys = [terrain.floor_y(x0), terrain.floor_y(x1)]
+    ys = [terrain.visual_floor_y(x0), terrain.visual_floor_y(x1)]
     for gx, gy in terrain.ground:
         if x0 < gx < x1:
             ys.append(gy)
+    # Include pit or water cutouts inside this chunk so transparent regions are never skipped
+    for p in getattr(terrain, 'pits', ()):
+        if p.x1 >= x0 and p.x0 <= x1:
+            ys.append(575)
+    for wp in getattr(terrain, 'water_pools', ()):
+        if wp.x1 >= x0 and wp.x0 <= x1:
+            ys.append(wp.bottom_y)
+    for qs in getattr(terrain, 'quicksands', ()):
+        if qs.x1 >= x0 and qs.x0 <= x1:
+            ys.append(min(534, qs.surface_y + qs.max_sink))
     top_y = max(0, min(full_h, (min(ys) - GROUND_TOP) * scale))
     opaque_top = max(top_y, min(full_h, (max(ys) - GROUND_TOP) * scale))
     return top_y, opaque_top
@@ -254,6 +270,10 @@ def ground_face(surface, terrain, stage, camera):
 _CAP_INSET = {
     'fungal_cap': 0.124,
     'sky_deck': 0.156,
+    'jungle_deck': 0.103,
+    'desert_deck': 0.1557,
+    'volcano_deck': 0.0134,
+    'crumble_bridge': 0.1543,
     'glacier_shelf': 0.031,
     'basalt_shelf': 0.012,
     'viaduct': 0.004,
@@ -262,10 +282,14 @@ _CAP_INSET = {
     'deck_step': 0.0,
 }
 
-# Seamless 512x512 painted material textures used for unstretched 1:1-tiled pillars and bulkheads.
+# Seamless painted material textures used for unstretched 1:1-tiled pillars and bulkheads.
 _TERRAIN_TEX = {
     'fungal_cap': 'terrain_fungus',
     'sky_deck': 'terrain_skyrock',
+    'jungle_deck': 'terrain_jungle',
+    'desert_deck': 'terrain_desert',
+    'volcano_deck': 'terrain_volcano',
+    'crumble_bridge': 'terrain_desert',
     'glacier_shelf': 'terrain_ice',
     'basalt_shelf': 'terrain_rock',
     'viaduct': 'terrain_masonry',
@@ -274,7 +298,8 @@ _TERRAIN_TEX = {
     'bulkhead_hatch': 'terrain_steel',
 }
 
-_SOLID_CAP_ARTS = frozenset(('fungal_cap', 'sky_deck', 'glacier_shelf', 'basalt_shelf'))
+_SOLID_CAP_ARTS = frozenset(('fungal_cap', 'sky_deck', 'jungle_deck', 'desert_deck',
+                             'volcano_deck', 'glacier_shelf', 'basalt_shelf'))
 
 
 @lru_cache(maxsize=64)
@@ -368,6 +393,12 @@ def _draw_cap(surface, art, x, y, width, *, max_cap_h=72, min_cap_h=34, crop_all
 
 
 def _span_art(style, stage):
+    if style in JUNGLE:
+        return 'jungle_deck'
+    if style in DESERT:
+        return 'desert_deck'
+    if stage == 7:
+        return 'volcano_deck'
     if style in FUNGUS or stage == 10:
         return 'fungal_cap'
     if style in SKY or stage == 11:
@@ -383,13 +414,23 @@ def _span_art(style, stage):
     return 'walkway'
 
 
+def _stage_natural_cap(stage):
+    return {
+        4: 'glacier_shelf',
+        7: 'volcano_deck',
+        8: 'desert_deck',
+        10: 'jungle_deck',
+        11: 'sky_deck',
+    }.get(stage, 'basalt_shelf')
+
+
 def draw_span(surface, span, terrain, camera, stage):
     x, y, width, style = span.x - camera, span.y, span.width, span.style
     if style == 'parapet' or x > surface.visible.right or x + width < surface.visible.left:
         return
     if style == 'step':
-        if stage in (4, 10, 11) or style in (ROCK | FUNGUS | SKY | STONE):
-            art = _span_art(style, stage)
+        if stage in NATURAL_STAGES or style in (ROCK | FUNGUS | SKY | STONE | JUNGLE | DESERT):
+            art = _stage_natural_cap(stage) if stage in NATURAL_STAGES else _span_art(style, stage)
             _draw_cap(surface, art, x, y, width, max_cap_h=34, min_cap_h=28, crop_allowed=True)
         else:
             src = image_asset('modes/run_gun/scenery/deck_step.png')
@@ -455,10 +496,10 @@ def draw_bulkhead(surface, wall, stage, camera):
     x, y, w, h = wall.x - camera, wall.y, wall.w, wall.h
     if x > surface.visible.right or x + w < surface.visible.left:
         return
-    if stage in (4, 10, 11):
-        art = 'glacier_shelf' if stage == 4 else 'fungal_cap' if stage == 10 else 'sky_deck'
+    if stage in NATURAL_STAGES:
+        art = _stage_natural_cap(stage)
         tex_name = _TERRAIN_TEX[art]
-        # Solid unstretched 1:1 tiled cliff/ice/fungus pillar body crowned with an overhanging natural cap.
+        # Solid unstretched 1:1 tiled cliff/ice/fungus/jungle/desert/volcano pillar crowned with natural cap.
         _draw_tiled_pillar(surface, tex_name, (x, y + 10, w, max(1, h - 10)),
                            side_shade=True, top_ao=True, tile_world=150)
         _draw_cap(surface, art, x - 9, y, w + 18, max_cap_h=56, min_cap_h=44, crop_allowed=True)
@@ -478,7 +519,7 @@ def draw_mover(surface, stage, rect, camera):
     x, y, w = rect.x - camera, rect.y, rect.w
     if x + w < surface.visible.left or x > surface.visible.right:
         return
-    if stage in (0, 1, 6, 7, 9):
+    if stage in (0, 1, 6, 9):
         for end in (x + 7, x + w - 8):
             scenery_link(surface, 'cable', (end, surface.visible.top), (end, y + 3), 3)
         scenery_sprite(surface, 'rail_mover', (x, y - 4, w, 32))
@@ -490,11 +531,258 @@ def draw_mover(surface, stage, rect, camera):
         for end in (x + 9, x + w - 9):
             scenery_link(surface, 'cable', (end, y + 1), (x + w / 2, y - 78), 3)
         scenery_sprite(surface, 'winch_wheel', (x + w / 2 - 6, y - 84, 12, 12))
-        if stage in (4, 10, 11):
-            art = 'glacier_shelf' if stage == 4 else 'fungal_cap' if stage == 10 else 'sky_deck'
+        if stage in NATURAL_STAGES:
+            art = _stage_natural_cap(stage)
             _draw_cap(surface, art, x, y, w, max_cap_h=34, min_cap_h=28, crop_allowed=True)
         else:
             scenery_sprite(surface, 'rail_mover', (x, y - 4, w, 32))
+
+
+_WATER_TINT = {
+    2: (155, 224, 242),
+    3: (162, 226, 232),
+    8: (146, 246, 238),
+    10: (132, 252, 218),
+    12: (158, 244, 212),
+}
+
+
+def _draw_strip_tiled(surface, art_name, x, y, width, height, scroll_x=0.0, tint=None):
+    """Horizontally tile a wide liquid/sand surface strip at natural aspect ratio (zero stretching)."""
+    src = image_asset(f'modes/run_gun/scenery/{art_name}.png')
+    if src is None or width <= 0 or height <= 0:
+        return
+    if tint is not None:
+        src = tinted_sprite(src, tint)
+    sw, sh = src.get_size()
+    tile_world_w = max(48.0, height * sw / sh)
+    px_x, px_y = surface.point((x, y))
+    px_r, px_b = surface.point((x + width, y + height))
+    pw, ph = max(1, px_r - px_x), max(1, px_b - px_y)
+    tw = max(8, surface.length(tile_world_w))
+    tile = scale_surface_cached(src, (tw, ph))
+    offset = round(surface.length(scroll_x)) % tw
+    drawn = 0
+    while drawn < pw:
+        src_x = (offset + drawn) % tw
+        seg_w = min(tw - src_x, pw - drawn)
+        if seg_w <= 0:
+            break
+        surface.blit_pixels(tile, (px_x + drawn, px_y), area=(src_x, 0, seg_w, ph))
+        drawn += seg_w
+
+
+def _draw_rotated_circle_sprite(surface, art_name, cx, cy, diameter, angle_deg):
+    """Draw a 1:1 circular sprite rotated smoothly around its center (zero stretching)."""
+    src = image_asset(f'modes/run_gun/scenery/{art_name}.png')
+    if src is None:
+        return
+    px_d = max(4, surface.length(diameter))
+    base = scale_surface_cached(src, (px_d, px_d))
+    rot = pygame.transform.rotate(base, round(angle_deg / 3) * 3)
+    px, py = surface.point((cx, cy))
+    surface.blit_pixels(rot, rot.get_rect(center=(px, py)))
+
+
+def draw_terrain_basins(surface, actor, camera, sprite):
+    """Draw back water layer, underwater kelp, rising bubbles, and pit lava behind the carved ground face."""
+    terrain = actor.terrain
+    clock = actor.encounter.clock
+    vis_l, vis_r = surface.visible.left, surface.visible.right
+    for p in getattr(terrain, 'pits', ()):
+        sx = p.x0 - camera
+        pw = p.x1 - p.x0
+        if sx > vis_r or sx + pw < vis_l:
+            continue
+        if p.kind == 'lava':
+            effect_sprite(surface, 'effects/skills/fire-impact.png', sx + pw / 2, 536, pw * 1.15, 48,
+                          opacity=215 + round(35 * math.sin(clock * 0.14)))
+    tint = _WATER_TINT.get(actor.stage)
+    kelp_img = image_asset('modes/run_gun/scenery/water_kelp.png')
+    bubble_img = image_asset('modes/run_gun/scenery/bubble.png')
+    for idx, wp in enumerate(getattr(terrain, 'water_pools', ())):
+        sx = wp.x0 - camera
+        pw = wp.x1 - wp.x0
+        if sx > vis_r + 40 or sx + pw < vis_l - 40:
+            continue
+        depth = max(36, wp.bottom_y - wp.surface_y + 26)
+        wave_y = wp.surface_y - 4 + math.sin(clock * 0.06 + idx) * 1.6
+        # Back-layer translucent water body (framed by the carved wet-earth banks in ground_face)
+        _draw_strip_tiled(surface, 'water_surface', sx - 16, wave_y, pw + 32, depth,
+                          scroll_x=clock * 0.34, tint=tint)
+        # Gently swaying underwater kelp & pebbles rooted along the pool bed
+        if kelp_img is not None:
+            for k, frac in enumerate((0.28, 0.56, 0.76)):
+                kx = sx + pw * frac + math.sin(clock * 0.045 + k * 1.7 + idx) * 2.5
+                kh = min(depth * 0.72, 46.0 + (k % 2) * 10.0)
+                kw = kh * kelp_img.get_width() / kelp_img.get_height()
+                sprite(surface, kelp_img, kx, wp.bottom_y + 4, kw, kh, bool((k + idx) % 2))
+        # Animated rising underwater bubbles
+        if bubble_img is not None:
+            span_h = max(16.0, wp.bottom_y - wp.surface_y - 8)
+            for b in range(5):
+                prog = ((clock * (0.35 + (b % 3) * 0.14) + b * 23 + idx * 17) % span_h) / span_h
+                bx = sx + 38 + (pw - 76) * ((b + 0.5) / 5.0) + math.sin(clock * 0.09 + b * 1.9) * 5.0
+                by = wp.bottom_y - 6 - prog * span_h
+                bs = 4.0 + (b % 3) * 1.8
+                sprite(surface, bubble_img, bx, by, bs, bs)
+    # Swirling desert/swamp quicksand basins (drawn behind carved ground banks so banks frame them naturally!)
+    qs_tint = (122, 106, 82) if actor.stage == 10 else None
+    for idx, qs in enumerate(getattr(terrain, 'quicksands', ())):
+        sx = qs.x0 - camera
+        qw = qs.x1 - qs.x0
+        if sx > vis_r + 30 or sx + qw < vis_l - 30:
+            continue
+        _draw_strip_tiled(surface, 'quicksand_surface', sx - 12, qs.surface_y - 4, qw + 24, qs.max_sink + 24,
+                          scroll_x=clock * 0.32 * (1 if idx % 2 == 0 else -1), tint=qs_tint)
+
+
+def draw_water_foreground(surface, actor, camera, sprite):
+    """Draw foreground shimmering water crest over swimming players plus natural mossy shoreline reeds."""
+    terrain = actor.terrain
+    tr = getattr(actor.encounter, 'terrain_runtime', None)
+    clock = actor.encounter.clock
+    vis_l, vis_r = surface.visible.left, surface.visible.right
+    tint = _WATER_TINT.get(actor.stage)
+    reeds_img = image_asset('modes/run_gun/scenery/shore_reeds.png')
+    for idx, wp in enumerate(getattr(terrain, 'water_pools', ())):
+        sx = wp.x0 - camera
+        pw = wp.x1 - wp.x0
+        if sx > vis_r + 60 or sx + pw < vis_l - 60:
+            continue
+        # Inner span strictly inside the carved banks so foreground water never overlaps dry land
+        inset = min(22.0, pw * 0.12)
+        inner_x = sx + inset
+        inner_w = max(16.0, pw - inset * 2)
+        depth = max(32, wp.bottom_y - wp.surface_y + 6)
+        wave_y = wp.surface_y - 5 + math.sin(clock * 0.075 + idx + 1.3) * 1.8
+        _draw_strip_tiled(surface, 'water_crest', inner_x, wave_y, inner_w, depth,
+                          scroll_x=-clock * 0.24, tint=tint)
+        # Ice-hero frozen surface bridge
+        if tr is not None and clock < tr.pool_frozen_until[idx]:
+            _draw_cap(surface, 'glacier_shelf', sx + 4, wp.surface_y - 2, pw - 8,
+                      max_cap_h=28, min_cap_h=20, crop_allowed=True)
+        # Mossy riverbank stones, ferns & cattail reeds naturally anchoring BOTH shorelines
+        if reeds_img is not None and actor.stage in (3, 8, 10):
+            rh = 42.0 if actor.stage == 10 else 34.0
+            rw = rh * reeds_img.get_width() / reeds_img.get_height()
+            left_fy = terrain.floor_y(wp.x0 - 8)
+            right_fy = terrain.floor_y(wp.x1 + 8)
+            sprite(surface, reeds_img, sx - 2, left_fy + 6, rw, rh, False)
+            sprite(surface, reeds_img, sx + pw + 2, right_fy + 6, rw, rh, True)
+    # Foreground quicksand/swamp mud lip so sinking players' legs are genuinely submerged in silt
+    qs_tint = (122, 106, 82) if actor.stage == 10 else None
+    for idx, qs in enumerate(getattr(terrain, 'quicksands', ())):
+        sx = qs.x0 - camera
+        qw = qs.x1 - qs.x0
+        if sx > vis_r + 30 or sx + qw < vis_l - 30:
+            continue
+        inset = min(30.0, qw * 0.15)
+        _draw_strip_tiled(surface, 'quicksand_surface', sx + inset, qs.surface_y + 4, max(16.0, qw - inset * 2),
+                          qs.max_sink + 6, scroll_x=-clock * 0.22 * (1 if idx % 2 == 0 else -1), tint=qs_tint)
+
+
+def draw_terrain_features(surface, actor, camera, sprite):
+    """Draw crumbling bridges, mushrooms, thorn walls, quicksand, boulders, fissures & lava bombs."""
+    terrain = actor.terrain
+    tr = getattr(actor.encounter, 'terrain_runtime', None)
+    clock = actor.encounter.clock
+    vis_l, vis_r = surface.visible.left, surface.visible.right
+
+    # 1. Crumbling sandstone/timber bridges (natural aspect ratio via _draw_cap!)
+    for idx, c in enumerate(getattr(terrain, 'crumbles', ())):
+        sx = c.x - camera
+        if sx > vis_r or sx + c.width < vis_l:
+            continue
+        if tr is not None and not tr.is_crumble_solid(idx, clock):
+            continue
+        shake_x = 0.0
+        if tr is not None and tr.crumble_state[idx][0] > 0:
+            shake_x = math.sin(clock * 1.8) * 3.5
+        _draw_cap(surface, 'crumble_bridge', sx + shake_x, c.y, c.width, max_cap_h=44, min_cap_h=30, crop_allowed=True)
+
+    # 3. Bounce & Toxic Mushrooms (preserve exact natural aspect ratio!)
+    for idx, m in enumerate(getattr(terrain, 'mushrooms', ())):
+        sx = m.x - camera
+        if sx + m.width < vis_l or sx - m.width > vis_r:
+            continue
+        if m.kind == 'toxic' and tr is not None:
+            cloud_until, regrow_at = tr.mushroom_toxic_state[idx]
+            if clock < cloud_until:
+                pulse = 1.0 + 0.12 * math.sin(clock * 0.25)
+                effect_sprite(surface, 'water_aura', sx, m.y - 34, 155 * pulse, 92 * pulse,
+                              opacity=175, tint=(218, 96, 255))
+            if clock < regrow_at:
+                continue
+        img = image_asset(f'modes/run_gun/scenery/{"bounce_mushroom" if m.kind == "bounce" else "toxic_mushroom"}.png')
+        if img is None:
+            continue
+        squash_x = squash_y = 1.0
+        if m.kind == 'bounce' and tr is not None:
+            age = clock - tr.mushroom_bounce_tick[idx]
+            if 0 <= age < 18:
+                s = math.sin(age / 18.0 * math.pi * 2.0) * math.exp(-age * 0.14)
+                squash_x = 1.0 + 0.18 * s
+                squash_y = 1.0 - 0.16 * s
+        nat_w = m.height * img.get_width() / img.get_height()
+        sprite(surface, img, sx, m.y + 4, nat_w * squash_x, m.height * squash_y)
+
+    # 4. Destructible jungle thorn barriers (preserve natural aspect ratio)
+    if tr is not None:
+        t_img = image_asset('modes/run_gun/scenery/thorn_barrier.png')
+        for idx, t in enumerate(getattr(terrain, 'thorns', ())):
+            if tr.thorn_hp[idx] <= 0:
+                continue
+            sx = t.x - camera
+            if sx > vis_r or sx + t.width < vis_l:
+                continue
+            if t_img is not None:
+                nat_w = t.height * t_img.get_width() / t_img.get_height()
+                sprite(surface, t_img, sx + t.width / 2, t.y + 4, max(t.width, nat_w), t.height)
+
+    if tr is None:
+        return
+
+    # 7. Seismic Fissures (pulsing ground crack telegraph -> smooth erupting AI-painted magma fissure)
+    fis_img = image_asset('modes/run_gun/scenery/seismic_fissure.png')
+    for fx, fy, onset, end in tr.fissures:
+        sx = fx - camera
+        if sx < vis_l - 120 or sx > vis_r + 120:
+            continue
+        if clock < onset:
+            prog = max(0.0, min(1.0, 1.0 - (onset - clock) / 70.0))
+            pulse = 135 + round(105 * math.sin(clock * 0.48))
+            effect_sprite(surface, 'water_aura', sx, fy - 3, 72 + 34 * prog, 16, opacity=pulse, tint=(255, 102, 42))
+            if fis_img is not None:
+                # Subtle emerging glowing crack base during final 25 ticks of telegraph
+                if onset - clock < 25:
+                    h_pre = 22.0 * (1.0 - (onset - clock) / 25.0)
+                    w_pre = 86.0
+                    sprite(surface, fis_img, sx, fy + 4, w_pre, max(6.0, h_pre))
+        elif fis_img is not None:
+            age = clock - onset
+            rem = end - clock
+            grow = min(1.0, (age + 2) / 10.0)
+            fade = min(1.0, rem / 14.0)
+            scale_h = grow * (0.45 + 0.55 * fade)
+            h_draw = 104.0 * scale_h
+            w_draw = 104.0 * fis_img.get_width() / fis_img.get_height()
+            sprite(surface, fis_img, sx, fy + 8, w_draw, max(8.0, h_draw))
+
+    # 8. Rolling Boulders (1:1 rotated circular rock with grounded contact shadow, zero stretching!)
+    for bx, by, _, radius, angle, *_ in tr.boulders:
+        sx = bx - camera
+        if sx < vis_l - 80 or sx > vis_r + 80:
+            continue
+        scenery_sprite(surface, 'contact_shadow', (sx - radius * 0.9, by + radius - 5, radius * 1.8, 10))
+        _draw_rotated_circle_sprite(surface, 'rolling_boulder', sx, by, radius * 2.1, angle)
+
+    # 9. Volcanic Eruption Lava Bombs
+    for lx, ly, _, _, radius, born in tr.lava_bombs:
+        sx = lx - camera
+        if sx < vis_l - 60 or sx > vis_r + 60:
+            continue
+        _draw_rotated_circle_sprite(surface, 'lava_bomb', sx, ly, radius * 2.2, (clock - born) * 6.0)
 
 
 def draw_route(surface, actor, camera, sprite):
@@ -533,7 +821,12 @@ def draw_route(surface, actor, camera, sprite):
             entry = destructible_boxes.get((wx, y, w, h))
             if entry is not None and entry[1] <= 0:
                 continue
-        sprite(surface, image_asset(f'modes/run_gun/{kind}.png'), wx - camera + w / 2, y, w, h)
+        if kind == 'crate' and actor.stage in NATURAL_CRATE_STAGES:
+            crate_img = image_asset('modes/run_gun/scenery/natural_crate.png') or image_asset('modes/run_gun/crate.png')
+            side = min(w, h) if crate_img is not None else w
+            sprite(surface, crate_img, wx - camera + w / 2, y, side, side)
+        else:
+            sprite(surface, image_asset(f'modes/run_gun/{kind}.png'), wx - camera + w / 2, y, w, h)
     for idx, deck in enumerate(terrain.spans):
         if deck.x > cam_right or deck.x + deck.width < cam_left or deck.style == 'parapet':
             continue
@@ -543,15 +836,30 @@ def draw_route(surface, actor, camera, sprite):
     for wall in terrain.barriers:
         if wall.x <= cam_right and wall.right >= cam_left:
             draw_bulkhead(surface, wall, actor.stage, camera)
+    draw_terrain_basins(surface, actor, camera, sprite)
     ground_face(surface, terrain, actor.stage, camera)
+    draw_terrain_features(surface, actor, camera, sprite)
     draw_destructible_terrain_overlays(surface, actor.encounter, terrain, camera)
     for left, low, right, high in actor.ramps:
         if left <= camera + width and right >= camera:
             a, b = left - camera, right - camera
             scenery_link(surface, 'deck_lip', (a, low+5), (b, high+5), 11)
+    vine_img = image_asset('modes/run_gun/scenery/vine_ladder.png')
+    metal_img = image_asset('modes/run_gun/ladder.png')
     for kind, wx, y, w, h in actor.props:
         if kind == 'ladder' and camera - w < wx < camera + width and h > 0:
-            sprite(surface, image_asset('modes/run_gun/ladder.png'), wx + w / 2 - camera, y, w, h)
+            sec_style = next((st for s0, s1, st in terrain.sections if s0 <= wx < s1), '')
+            if actor.stage in VINE_LADDER_STAGES and sec_style in JUNGLE and vine_img is not None:
+                # Tile vine ladder segments vertically at natural aspect ratio (zero stretching!)
+                seg_h = max(32.0, w * vine_img.get_height() / vine_img.get_width())
+                top_y = y - h
+                cur = y
+                while cur > top_y + 1:
+                    draw_h = min(seg_h, cur - top_y)
+                    sprite(surface, vine_img, wx + w / 2 - camera, cur, w, draw_h)
+                    cur -= draw_h
+            else:
+                sprite(surface, metal_img, wx + w / 2 - camera, y, w, h)
     for rect in actor.moving_decks(actor.tick):
         draw_mover(surface, actor.stage, rect, camera)
 

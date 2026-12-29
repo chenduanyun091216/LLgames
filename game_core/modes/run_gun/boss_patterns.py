@@ -4,20 +4,20 @@ import math
 from .hostile_fire import Round, aim_ray, mine, spread
 
 
-# Equal-tier fast-paced boss HP pool (~20-30s solo fights), tuned around mobility/armor rather than stage index.
+# Smooth base boss HP (~98-104) tuned around mobility/armor; stage_hp_ramp drives gradual 1-12 scaling.
 BOSSES = (
-    ('铁钳船长', 'boss_crab', 106),
-    ('熔炉守卫', 'boss_mecha_lizard', 108),
-    ('深渊巨鲸', 'boss_ancient_whale', 110),
-    ('潮锚章王', 'boss_octopus', 98),
-    ('霜脊猎鲨', 'boss_shark', 95),
-    ('铸轨牛王', 'boss_niu', 106),
-    ('风眼雷龙', 'boss_dragon', 98),
-    ('熔甲龙虾', 'boss_lobster', 102),
-    ('潮印大蛇', 'boss_orochi', 102),
+    ('铁钳船长', 'boss_crab', 100),
+    ('熔炉守卫', 'boss_mecha_lizard', 102),
+    ('深渊巨鲸', 'boss_ancient_whale', 103),
+    ('潮锚章王', 'boss_octopus', 99),
+    ('霜脊猎鲨', 'boss_shark', 98),
+    ('铸轨牛王', 'boss_niu', 103),
+    ('风眼雷龙', 'boss_dragon', 99),
+    ('熔甲龙虾', 'boss_lobster', 101),
+    ('潮印大蛇', 'boss_orochi', 101),
     ('深渊盾鱼', 'boss_shieldfish', 102),
-    ('沧龙潜王', 'boss', 98),
-    ('天穹粽皇', 'zongzong', 105),
+    ('沧龙潜王', 'boss', 100),
+    ('天穹粽皇', 'zongzong', 104),
 )
 
 # 5 distinct Contra-inspired boss arena topologies:
@@ -191,7 +191,8 @@ def prepare_boss(world, boss, target):
 
     # S02 Mecha Lizard overheat cycle: every 2nd attack exposes glowing core after recovery (1.5x dmg!)
     if stage == 1 and boss['attack'] % 2 == 0:
-        boss['overheat_until'] = release + 74
+        boss['overheat_until'] = release + 78
+        world.effect('evac_wave', (x, y - 16), (255, 206, 92))
 
     # S01 Crab / S06 Niu / S08 Lobster wave attacks
     if move in ('横扫钳浪', '双钳夹击', '双钳浪', '刮轨重斩'):
@@ -239,8 +240,10 @@ def prepare_boss(world, boss, target):
             aim_ray(world, boss, (x, beam_y), (px, beam_y), release, 32, color, 740)
     elif move == '赤钳合击':
         # Twin converging lobster claw beams pinching player's X from left and right -> jump up!
-        aim_ray(world, boss, (px - 240, 370), (px + 20, 370), release, 26, (255, 108, 78), 260)
-        aim_ray(world, boss, (px + 240, 370), (px - 20, 370), release, 26, (255, 108, 78), 260)
+        pinch_x = max(arena_left + 120, min(arena_right - 120, px))
+        aim_ray(world, boss, (pinch_x - 220, 370), (pinch_x + 20, 370), release, 26, (255, 108, 78), 240)
+        aim_ray(world, boss, (pinch_x + 220, 370), (pinch_x - 20, 370), release, 26, (255, 108, 78), 240)
+        pillar(world, 'drill', pinch_x, floor, release + 24, 24)
     elif move == '祭坛光束':
         # S09 Center-background Orochi sweeps twin outward shrine beams to left & right of player!
         for i, end_x in enumerate((px - 105, px + 105)):
@@ -265,19 +268,27 @@ def prepare_boss(world, boss, target):
             end_x = max(arena_left + 90, min(arena_right - 90, px + 150 if px > center else px - 150))
             boss['dash_path'] = (start_x, 454.0, end_x, 224.0)
             world.effect('evac_warning', (start_x, 396.0), (116, 236, 255), heavy=True)
+            world.rays.append([start_x, 404.0, end_x, 250.0, release, release, boss['id'], (116, 236, 255)])
         elif move in ('雷龙俯冲', '天穹俯冲'):
             # Ceiling bosses swoop down across the elevated platforms and climb back up to the sky!
             end_x = arena_left + 85 if x > center else arena_right - 85
             boss['dash_path'] = (x, y, end_x, 294.0)
+            tint = (199, 163, 255) if move == '雷龙俯冲' else (255, 214, 102)
+            world.rays.append([x, y + 18, end_x, 294.0, release, release, boss['id'], tint])
         elif move in ('沧浪突袭', '双沧突袭'):
             # S11 Mosasaur lunges diagonally upward from the lower spore mist through the player's zone!
             end_x = arena_left + 85 if x > center else arena_right - 85
             boss['dash_path'] = (x, 438.0, end_x, 268.0)
+            world.rays.append([x, 412.0, end_x, 268.0, release, release, boss['id'], (132, 248, 206)])
         else:
             # Cross-arena dash path: low sweep, and for 折返双猎 a high-deck reverse sweep!
             end_x = arena_left + 72 if x > center else arena_right - 72
             dash_y = 356.0 if move in ('破浪冲钳', '铁牛暴走', '断层重撞', '双重冲撞') else min(358.0, max(275.0, floor - 42))
             boss['dash_path'] = (x, y, end_x, dash_y)
+            # Non-damaging telegraph sightline (duration=0) shows the exact sweep lane before dash starts.
+            world.rays.append([x, dash_y, end_x, dash_y, release, release, boss['id'], (255, 162, 92)])
+            if move == '折返双猎':
+                world.rays.append([end_x, 282.0, x, 282.0, release, release, boss['id'], (142, 217, 255)])
 
     recovery = windup + (58 if charged else 72)
     if DASH_SWEEPS.get(move) == 2 or move in ('锚链追击', '回流水柱', '深海鲸吸', '蚀夜潮汐', '破水跃击'):
@@ -304,8 +315,8 @@ def fire_boss(world, boss):
     arena_left, arena_right = boss_arena_bounds(stage, world.exit + 110, world.exit)
 
     if move == '钉弹':
-        spread(world.shots, origin, bearing, (-18, -6, 6, 18) if charged else (-14, 0, 14),
-               4.5, clock + 185, Round.HEAVY)
+        spread(world.shots, origin, bearing, (-22, -11, 0, 11, 22) if charged else (-14, 0, 14),
+               4.6, clock + 185, Round.HEAVY)
     elif move in ('横扫钳浪', '双钳夹击'):
         # Follow up shockwave with elevated deck pressure shots
         elev_bearing = math.atan2(292 - origin[1], px - origin[0])
@@ -344,9 +355,11 @@ def fire_boss(world, boss):
             boss['x'], boss['y'] = dest
             boss['facing'] = 1 if px > boss['x'] else -1
             world.effect('evac_boss_phase', dest, (192, 118, 255), heavy=True)
-            # Drop dual outward shockwaves directly under the ceiling blink landing!
+            # Drop dual outward shockwaves and a readable downward ink fan from the new ceiling anchor.
             _spawn_shockwave(world, boss['x'], 400, clock + 14, 115, -1, speed=5.2)
             _spawn_shockwave(world, boss['x'], 400, clock + 14, 115, 1, speed=5.2)
+            down = math.atan2(380 - (boss['y'] + 28), px - boss['x'])
+            spread(world.shots, (boss['x'], boss['y'] + 28), down, (-20, 0, 20), 3.7, clock + 150, Round.SHARD)
     elif move == '冰棱雨':
         count = 6 if charged else 5
         for i in range(count):
@@ -360,7 +373,8 @@ def fire_boss(world, boss):
             world.shots.append([sx, 142.0, -0.5, 2.6, clock + 135, Round.FROST])
     elif move in ('雷环缺口', '双雷环', '暴风双环', '潮汐环', '溯潮光环', '深压环', '错位双环'):
         double = move in ('双雷环', '暴风双环', '错位双环')
-        rings = ((2.9, -10), (2.0, 14)) if double else ((2.7, 0),)
+        flip = 1 if boss['attack'] % 2 == 0 else -1
+        rings = ((2.9, -10 * flip), (2.0, 14 * flip)) if double else ((2.7, 0),)
         for speed, offset in rings:
             spread(world.shots, origin, bearing + math.radians(offset), range(36, 336, 26),
                    speed, clock + 235, Round.HALO)
@@ -368,6 +382,11 @@ def fire_boss(world, boss):
             boss['wind_until'] = clock + 84
             boss['wind_dir'] = -1 if px > boss['x'] else 1
             spread(world.shots, origin, bearing, (-18, 18), 3.3, clock + 52, Round.CAPSULE)
+    elif move == '深渊吐息':
+        # Pair the breath beam with 2 breakable flank spores for active counterplay.
+        for ox in (-135, 135):
+            sx = max(arena_left + 64, min(arena_right - 64, boss['x'] + ox))
+            world.shots.append([sx, 312.0, -0.25 if ox > 0 else 0.25, 0.0, clock + 185, Round.SPORE])
     elif move == '潮印灵珠':
         # Summon breakable tidal orb that shields Orochi (-25% dmg) and backlashes for 12 dmg when shot!
         active_orbs = sum(1 for s in world.shots if s[5] == Round.ORB)
@@ -431,16 +450,27 @@ def move_boss(world, boss):
                     t = (phase - 0.5) * 2.0
                     boss['x'] = end_x + (x - end_x) * t
                     boss['y'] = 282.0
+                if age == duration // 2:
+                    for ox in (-60, 60):
+                        fx = max(arena_left + 32, min(arena_right - 32, boss['x'] + ox))
+                        world.shots.append([fx, 150.0, 0.0, 2.7, clock + 135, Round.FROST])
             elif dash_move == '破水跃击':
                 # Parabolic breach arc out of bottom water high into the air and back down!
                 boss['x'] = x + (end_x - x) * phase
                 boss['y'] = 454.0 - (454.0 - end_y) * math.sin(math.pi * phase)
                 if age == duration // 2:
                     world.effect('evac_wave', (boss['x'], 396.0), (116, 236, 255), heavy=True)
+                    spread(world.shots, (boss['x'], boss['y']), math.pi / 2, (-45, -15, 15, 45),
+                           3.6, clock + 140, Round.SHARD)
             elif dash_move in ('雷龙俯冲', '天穹俯冲'):
                 # U-shaped swoop from ceiling down across elevated decks and back to sky!
                 boss['x'] = x + (end_x - x) * phase
                 boss['y'] = y + (end_y - y) * math.sin(math.pi * phase)
+                if dash_move == '雷龙俯冲' and age in (duration // 3, duration // 2, (2 * duration) // 3):
+                    world.shots.append([boss['x'], boss['y'] + 22, 0.0, 2.8, clock + 140, Round.HALO])
+                elif dash_move == '天穹俯冲' and age == duration // 2:
+                    spread(world.shots, (boss['x'], boss['y']), math.pi / 2, (-60, -25, 25, 60),
+                           3.2, clock + 185, Round.HALO)
             elif dash_move in ('沧浪突袭', '双沧突袭'):
                 # Diagonal upward breach from lower mist through the mid-deck!
                 t = math.sin(sweeps * math.pi * phase) ** 2

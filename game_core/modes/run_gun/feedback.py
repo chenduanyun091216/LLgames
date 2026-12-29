@@ -13,19 +13,20 @@ from .tactical import ARC
 FEEDBACK_TICKS = 26
 RIFLE_FIREBALL_COLOR = (255, 55, 45)
 # Keep the first impacts at full detail. A dense blast still marks each subsequent contact.
-TOUCH_FULL_EXPLOSIONS = 4
-DESKTOP_MAX_EXPLOSIONS = 16
-DESKTOP_MAX_PARTICLES = 18
-DESKTOP_MAX_FRAGMENTS = 12
+TOUCH_FULL_EXPLOSIONS = 5
+DESKTOP_MAX_EXPLOSIONS = 20
+DESKTOP_MAX_PARTICLES = 22
+DESKTOP_MAX_FRAGMENTS = 16
 MAX_CASINGS = 28
-RING_EVENTS = {'evac_blast': (85, 27), 'evac_grenade_blast': (85, 29), 'evac_fire_block': (72, 18),
-               'evac_mortar_impact': (54, 16), 'evac_cover_break': (42, 16),
-               'evac_rocket': (46, 17), 'evac_rifle_blast': (RIFLE_BLAST_RADIUS, 24),
-               'evac_boss_phase': (95, 32), 'evac_cargo': (46, 26), 'evac_wave': (48, 24),
-               'evac_objective': (58, 28), 'evac_alarm': (44, 27), 'evac_boss_down': (137, 48)}
-CAMERA_IMPULSES = {'kill': 2.5, 'evac_shield_break': 3.5, 'evac_rocket': 3.5, 'evac_mortar_impact': 4.5,
-                   'evac_blast': 5.5, 'evac_airstrike_impact': 6.5, 'evac_boss_down': 8.5,
-                   'evac_cover_break': 2.5, 'evac_player_hit': 5.0}
+RING_EVENTS = {'evac_blast': (88, 27), 'evac_grenade_blast': (90, 29), 'evac_fire_block': (72, 18),
+               'evac_mortar_impact': (58, 17), 'evac_cover_break': (44, 16),
+               'evac_rocket': (48, 17), 'evac_rifle_blast': (RIFLE_BLAST_RADIUS, 24),
+               'evac_boss_phase': (100, 32), 'evac_cargo': (46, 26), 'evac_wave': (48, 24),
+               'evac_objective': (58, 28), 'evac_alarm': (44, 27), 'evac_boss_down': (145, 48)}
+CAMERA_IMPULSES = {'boss_hit': 1.4, 'kill': 2.8, 'evac_shield_break': 3.6, 'evac_rocket': 3.6,
+                   'evac_rifle_blast': 3.2, 'evac_grenade_blast': 5.2, 'evac_mortar_impact': 4.8,
+                   'evac_blast': 5.6, 'evac_boss_phase': 5.8, 'evac_airstrike_impact': 6.8,
+                   'evac_boss_down': 8.5, 'evac_cover_break': 2.6, 'evac_player_hit': 5.0}
 KICK_TICKS = 11
 AIRSTRIKE_IMPACT_TICKS = 39
 
@@ -148,7 +149,8 @@ class CombatFeedback:
                 add_hit_effect(explosions, particles, x, y - 9, (255, 213, 133), True, element='fire')
             elif color is not None:
                 add_hit_effect(explosions, particles, x, y, color, heavy, element=element)
-            if kind in ('evac_blast', 'evac_shield_break', 'evac_cover_break', 'kill'):
+            if kind in ('evac_blast', 'evac_grenade_blast', 'evac_rifle_blast',
+                        'evac_shield_break', 'evac_cover_break', 'kill'):
                 self.fragments.append((at, x, y, number, element == 'ice'))
                 if len(self.fragments) > DESKTOP_MAX_FRAGMENTS:
                     del self.fragments[:-DESKTOP_MAX_FRAGMENTS]
@@ -166,9 +168,9 @@ class CombatFeedback:
                 if getattr(effect, 'sparks', None):
                     effect.sparks.clear()
             for group in particles:
-                # CombatFeedback.draw only renders every 4th particle — keep only rendered particles!
+                # Keep every 3rd spark for crisp impact feedback without heavy per-frame overhead.
                 if len(group.particles) > 1:
-                    group.particles = group.particles[::4]
+                    group.particles = group.particles[::3]
             self.age(explosions, age)
             self.age(particles, age)
             self.explosions.extend(explosions)
@@ -189,15 +191,27 @@ class CombatFeedback:
         for effect in self.explosions:
             t = effect.age / effect.life
             if effect.element == 'sniper_plasma':
-                diameter = 33 + 92 * (1 - (1 - t) ** 6)
+                diameter = 35 + 96 * (1 - (1 - t) ** 6)
                 effect_sprite(target, 'effects/skills/sniper-plasma.png', effect.x, effect.y,
                               diameter, diameter, opacity=255 * min(1, (1 - t) * 1.55) ** 2)
+                if t < 0.28:
+                    core = 28 * (1 + t * 1.6)
+                    effect_sprite(target, 'muzzle', effect.x, effect.y, core, core,
+                                  opacity=220 * (1 - t / 0.28), tint=(210, 245, 255))
                 continue
-            size = (33 if effect.heavy else 15) * (1 + 1.5 * t)
+            size = (36 if effect.heavy else 18) * (1 + (1.55 if effect.heavy else 1.35) * t)
             art = {'ice': 'ice_blades', 'water': 'water_aura', 'radiation': 'cyan_bolt',
                    'fire': 'blast'}.get(effect.element, 'blast' if effect.heavy else 'muzzle')
-            effect_sprite(target, art, effect.x, effect.y, size, size, opacity=230 * (1 - t),
+            if effect.heavy and 0.22 < t < 0.85:
+                smoke = size * 0.92
+                effect_sprite(target, 'steam', effect.x, effect.y - t * 12, smoke, smoke * 0.86,
+                              opacity=82 * (1 - t), tint=(178, 184, 192))
+            effect_sprite(target, art, effect.x, effect.y, size, size, opacity=240 * (1 - t),
                           tint=None if effect.heavy else effect.color)
+            if effect.heavy and t < 0.30:
+                core = size * 0.60
+                effect_sprite(target, 'muzzle', effect.x, effect.y, core, core,
+                              opacity=230 * (1 - t / 0.30), tint=(255, 244, 198))
         for group in self.particles:
             for spark in group.particles:
                 fade = spark['life'] / spark['max_life']
@@ -209,7 +223,7 @@ class CombatFeedback:
         for start, x, y, color, radius, duration in self.rings:
             life = (self.clock - start) / duration
             size = radius * (.48 + life)
-            effect_sprite(target, 'water_aura', x, y, size * 1.4, size, opacity=170 * (1 - life),
+            effect_sprite(target, 'water_aura', x, y, size * 1.4, size, opacity=185 * (1 - life) ** 1.15,
                           tint=color)
         for start, x, y, seed, frozen in self.fragments:
             draw_fragments(target, x, y, self.clock - start, seed, frozen)

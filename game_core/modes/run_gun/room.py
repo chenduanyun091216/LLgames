@@ -260,7 +260,9 @@ class RunGunRoom:
     def snapshot(self):
         players=[dict(slot=slot,x=a.x,y=a.y,hp=a.hp,alive=a.state=='playing',
                       character=a.player.character,weapon=a.player.current_weapon,
-                      owned_weapons=a.player.owned_weapons.copy(),moving=abs(a.vx)>5,
+                      owned_weapons=a.player.owned_weapons.copy(),
+                      weapon_upgrades=a.player.weapon_upgrades.copy(),
+                      moving=abs(a.vx)>5,
                       cooldowns=a.cast_ready,aim=getattr(a,"aim",None),skill=a.player.animation_skill,cast=a.player.animation_skill_at,shot=a.player.last_shot_time,
                       facing=a.facing,crouching=getattr(a,'crouching',False),grounded=a.grounded,climbing=a.climbing,
                       boost=a.player.water_boost_until, guard=a.safe_until, rescue=self.rescue[slot], marker=a.marker_index,
