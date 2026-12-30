@@ -1,16 +1,22 @@
 """Comprehensive 12-stage QA suite for Run-Gun biomes, interactive terrain, physics, and 2K rendering."""
 import os
+import json
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
 os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 
 import pygame
 
+from game_core import config
 from game_core.modes.run_gun import BACKDROPS
 from game_core.modes.run_gun.art import draw_scene
 from game_core.modes.run_gun.game import RunGun
+from game_core.modes.run_gun.room import RunGunRoom
 from game_core.modes.run_gun.stage import RESCUE_BERTHS, STAGES, WEAPON_PICKUPS
+from game_core.modes.run_gun.view import SideView
 
 
 EXPECTED_STAGE_NAMES = (
@@ -155,6 +161,72 @@ class RunGunTerrainBiomesTests(unittest.TestCase):
         hp0 = jtr.thorn_hp[0]
         self.assertTrue(jtr.hit_point(thorn.x + 10, thorn.y - 30, 2.0, jungle.encounter, is_fire=True))
         self.assertLess(jtr.thorn_hp[0], hp0 - 4.0)
+
+    def test_fantasy_mushroom_launches_high_and_far_without_holding_jump(self):
+        for facing in (-1, 1):
+            with self.subTest(facing=facing):
+                game = RunGun(stage=10)
+                world = game.encounter
+                game.mission.operations.index = len(game.mission.operations.route)
+                mushroom = next(m for m in game.terrain.mushrooms if m.art == 'fantasy_shroom_cluster')
+                index = game.terrain.mushrooms.index(mushroom)
+                game.x, game.y = float(mushroom.x), float(mushroom.y - mushroom.height + 2)
+                game.vy, game.vx, game.facing, game.grounded = 150., 0., facing, False
+                game.safe_until = 9999
+                world.units.clear()
+                start_x, start_y = game.x, game.y
+                game.step()
+                self.assertLess(game.vy, -850)
+                self.assertEqual(world.terrain_runtime.mushroom_bounce_tick[index], game.tick)
+                for _ in range(30):
+                    game.step()
+                self.assertGreater((game.x - start_x) * facing, 200)
+                self.assertLess(game.y, start_y - 200)
+                game.keys.add(game.bindings['left' if facing > 0 else 'right'])
+                for _ in range(12):
+                    game.step()
+                self.assertLess(game.vx * facing, 0, '玩家应能在空中反向控制')
+
+    def test_mushroom_squash_is_shared_with_room_clients(self):
+        room = RunGunRoom(player_slots=(1, 2))
+        room.start_stage(10)
+        first, second = room.actors
+        world = first.encounter
+        mushroom = next(m for m in first.terrain.mushrooms if m.art == 'fantasy_shroom_cluster')
+        index = first.terrain.mushrooms.index(mushroom)
+        first.mission.operations.index = len(first.mission.operations.route)
+        first.x, first.y = float(mushroom.x), float(mushroom.y - mushroom.height + 2)
+        first.vy, first.grounded = 150., False
+        second.x = first.x - 120
+        second.y = float(second.terrain.floor_y(second.x))
+        room.step()
+        stamp = world.terrain_runtime.mushroom_bounce_tick[index]
+        self.assertGreaterEqual(stamp, 0)
+        state = json.loads(json.dumps(dict(room.snapshot(), match_id='mushroom', paused=False)))
+        self.assertEqual(state['world']['encounter']['mushroom_bounce_tick'][index], stamp)
+        window = pygame.Surface((960, 540))
+        view = SideView()
+        lan = SimpleNamespace(transport=SimpleNamespace(slot=1))
+        app = SimpleNamespace(mobile_web=False, controls={}, exit_prompt=None, actor_scale_percent=100)
+        with (patch.object(config, 'SCR', window), patch.object(config, 'VIEW_SIZE', window.get_size()),
+              patch.object(config, 'VIEW_OFFSET', (0, 0)), patch('game_core.modes.run_gun.view.draw_scene')):
+            view.frame(lan, app, state, [], True, window)
+        self.assertEqual(view.actor.encounter.terrain_runtime.mushroom_bounce_tick[index], stamp)
+
+    def test_fantasy_mushroom_does_not_launch_from_below(self):
+        game = RunGun(stage=10)
+        world = game.encounter
+        game.mission.operations.index = len(game.mission.operations.route)
+        mushroom = next(m for m in game.terrain.mushrooms if m.art == 'fantasy_shroom_cluster')
+        index = game.terrain.mushrooms.index(mushroom)
+        cap_top = mushroom.y - mushroom.height + 6
+        game.x, game.y = float(mushroom.x), float(cap_top + 8)
+        game.vy, game.grounded = -300., False
+        world.units.clear()
+        game.step()
+        self.assertLess(game.vy, 0)
+        self.assertEqual(world.terrain_runtime.mushroom_bounce_tick[index], -999)
+        self.assertEqual(game.mushroom_boost_until, 0)
 
     def test_rolling_boulder_seismic_fissure_and_volcanic_eruption(self):
         volcano = RunGun(stage=7)  # 地热裂谷

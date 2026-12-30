@@ -8,7 +8,7 @@ from .controls import AIM_LOCK, INTERACT, JUMP, LOCK, SHOOT, USE
 from .game import RunGun
 from .pose import aim_vector
 from .mission import REVIVE_REACH
-from .stage_mechanics import difficulty_spec
+from .stage_mechanics import EXTRA_LIFE_SCORE, difficulty_spec
 
 
 STARTER_ROLES = (None, 'water', 'ice', 'fire', 'radiation')
@@ -26,6 +26,9 @@ class RunGunRoom:
         self.actors = []
         self._actors_by_slot = {}
         self.score = 0
+        self.next_extra_life_score = EXTRA_LIFE_SCORE
+        self.extra_life_until = 0
+        self.retries = difficulty_spec(self.difficulty).retries
         self.combat_stats = CombatStats()
         self.cargo_secured = False
         initial_stage = max(0, min(len(RunGun.STAGES) - 1, int(start_level) - 1))
@@ -61,7 +64,7 @@ class RunGunRoom:
             for index, actor in enumerate(self.party):
                 actor.x += index * 48
                 actor.checkpoint = (actor.x, actor.y)
-        self.retries = difficulty_spec(self.difficulty).retries
+        self.retries = max(self.retries, difficulty_spec(self.difficulty).retries)
         self.rescue = dict.fromkeys(self.player_slots, 0)
         self.camera = 0
         self.epoch += 1
@@ -258,13 +261,32 @@ class RunGunRoom:
                 actor.x = min(actor.x, rear + 720)
             self.camera = max(0, min(leader.length - 960, (rear + max(a.x for a in alive)) / 2 - 480))
         mission.advance(world, alive)
+        self._sync_team_score_and_extra_lives(actors)
         if mission.ready(world) and all(a.in_evacuation_zone() for a in alive):
             self.cargo_secured = self.cargo_secured or mission.cargo
             self.score += 1000 + 500 * mission.cargo
+            self._sync_team_score_and_extra_lives(alive)
             if self.stage == len(leader.STAGES) - 1:
                 self.phase='won'
             else:
                 self.start_stage(self.stage+1)
+
+    def _sync_team_score_and_extra_lives(self, actors):
+        for actor in actors:
+            if actor.score:
+                self.score += actor.score
+                actor.score = 0
+        gained = 0
+        while self.score >= self.next_extra_life_score:
+            self.next_extra_life_score += EXTRA_LIFE_SCORE
+            self.retries += 1
+            gained += 1
+        if gained and actors:
+            world = actors[0].encounter
+            self.extra_life_until = max(self.extra_life_until, world.clock + 120)
+            for actor in actors:
+                if actor.state == 'playing':
+                    world.effect('evac_objective', (actor.x, actor.y - 36), (255, 224, 108), heavy=True)
 
     def snapshot(self):
         players=[dict(slot=slot,x=a.x,y=a.y,hp=a.hp,alive=a.state=='playing',
@@ -300,6 +322,7 @@ class RunGunRoom:
             encounter=a.encounter.snapshot(self.camera),crabs=a.crabs,objectives=a.objectives,winch=a.mission.elapsed,
             winch_at=a.mission.winch_at,cargo=a.mission.cargo,cargo_secured=self.cargo_secured,score=self.score,
             retries=self.retries,
+            extra_life_until=self.extra_life_until,
             operations=a.mission.operations.snapshot(),
             sortie=a.mission.sortie.snapshot(),
             crew_released=a.mission.crew_released, crew_recruits=a.mission.crew_recruits,

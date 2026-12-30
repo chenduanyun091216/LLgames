@@ -68,6 +68,7 @@ RUN_GUN_DIFFICULTY = {
     ),
 }
 DIFFICULTY_ORDER = ('easy', 'medium', 'hard')
+EXTRA_LIFE_SCORE = 5000
 
 
 def difficulty_spec(name):
@@ -84,7 +85,7 @@ STAGE_MECHANICS = (
     StageMechanic('雷暴灯塔战', '落雷预警 · 引雷轰敌', None, None, event_kind='lightning'),
     StageMechanic('地热熔岩战', '火山爆发 · 地震裂缝 · 岩浆坑', None, None, fire_damage_mult=1.25),
     StageMechanic('神殿沙遗战', '流沙脆桥 · 滚石裂缝 · 深水潭', None, None, gravity_scale=0.82),
-    StageMechanic('深渊落石战', '落石预警 · 滚石地震 · 破甲机甲', '破甲机甲', (13500, 15650), event_kind='rockfall'),
+    StageMechanic('深渊机关战', '机械盾牌 · 机械钩爪 · 射击开关', '破甲机甲', (13500, 15650), event_kind='rockfall'),
     StageMechanic('菌林丛林战', '弹跳菌伞 · 深潭泥沼 · 荆棘藤梯', None, None, event_kind='bounce_pad'),
     StageMechanic('云端沙岩战', '断崖脆桥 · 上升气流 · 浮空强袭', '浮空强袭艇', (14650, 16950), gravity_scale=0.86, event_kind='updraft'),
 )

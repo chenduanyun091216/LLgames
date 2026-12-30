@@ -624,19 +624,112 @@ def _draw_rotated_circle_sprite(surface, art_name, cx, cy, diameter, angle_deg):
     surface.blit_pixels(rot, rot.get_rect(center=(px, py)))
 
 
+_CHASM_PALETTE = {
+    4: ((6, 16, 30), (132, 218, 255), (86, 178, 232)),     # S05 极光冰峡: 寒冰深渊
+    7: ((24, 6, 4), (255, 136, 56), (255, 96, 38)),        # S08 地热裂谷: 熔岩深坑
+    9: ((5, 8, 18), (118, 176, 224), (72, 136, 198)),      # S10 深渊升降站: 机械深井
+    10: ((4, 16, 18), (94, 238, 192), (56, 196, 158)),     # S11 荧光菌林: 幽暗菌渊
+    11: ((12, 24, 44), (178, 224, 255), (124, 186, 236)),  # S12 云端浮岛: 云海断崖
+}
+
+
+@lru_cache(maxsize=64)
+def _chasm_well_surface(w_px, h_px, left_drop_px, right_drop_px, base_rgb, rim_rgb, is_lava):
+    """Pre-baked abyssal chasm depth gradient that follows sloped left/right bank heights seamlessly."""
+    w, h = max(4, int(w_px)), max(8, int(h_px))
+    surf = pygame.Surface((w, h), pygame.SRCALPHA)
+    br, bg, bb = base_rgb
+    # 1. Vertical abyss gradient: soft 8px top feather then rapid darkening to mask backdrop roads/floors.
+    feather = max(4, min(10, h // 10))
+    for row in range(h):
+        t = row / max(1, h - 1)
+        if row < feather:
+            alpha = round(214 * ((row + 1) / feather) ** 0.7)
+        else:
+            ft = (row - feather) / max(1, h - 1 - feather)
+            alpha = min(252, round(214 + 38 * (ft ** 0.55)))
+        if is_lava and t > 0.56:
+            lt = (t - 0.56) / 0.44
+            col = (
+                min(255, round(br + (235 - br) * lt)),
+                min(255, round(bg + (92 - bg) * lt)),
+                min(255, round(bb + (26 - bb) * lt)),
+                alpha,
+            )
+        else:
+            dark = 1.0 - 0.55 * t
+            col = (round(br * dark), round(bg * dark), round(bb * dark), alpha)
+        pygame.draw.line(surf, col, (0, row), (w - 1, row))
+    # 2. Inner vertical cliff-wall drop shadows on both left & right sides for strong 3D recess depth.
+    wall_w = max(4, min(22, w // 6))
+    for i in range(wall_w):
+        shade = round(145 * (1.0 - i / wall_w) ** 1.4)
+        pygame.draw.line(surf, (0, 0, 0, shade), (i, 0), (i, h - 1))
+        pygame.draw.line(surf, (0, 0, 0, shade), (w - 1 - i, 0), (w - 1 - i, h - 1))
+    # 3. Trim above the sloped line connecting left bank -> right bank so uneven cliffs never show floating dark corners.
+    if left_drop_px > 0 or right_drop_px > 0:
+        mask = pygame.Surface((w, h), pygame.SRCALPHA)
+        mask.fill((255, 255, 255, 255))
+        poly = [(0, 0), (w - 1, 0), (w - 1, min(h - 1, right_drop_px)), (0, min(h - 1, left_drop_px))]
+        pygame.draw.polygon(mask, (0, 0, 0, 0), poly)
+        surf.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
+    return surf
+
+
 def draw_terrain_basins(surface, actor, camera, sprite):
-    """Draw back water layer, underwater kelp, rising bubbles, and pit lava behind the carved ground face."""
+    """Draw back water layer, underwater kelp, rising bubbles, and abyssal pit wells behind the carved ground face."""
     terrain = actor.terrain
     clock = actor.encounter.clock
     vis_l, vis_r = surface.visible.left, surface.visible.right
-    for p in getattr(terrain, 'pits', ()):
+    base_rgb, rim_rgb, mist_rgb = _CHASM_PALETTE.get(actor.stage, ((6, 12, 22), (168, 210, 236), (92, 152, 196)))
+    for idx, p in enumerate(getattr(terrain, 'pits', ())):
         sx = p.x0 - camera
         pw = p.x1 - p.x0
-        if sx > vis_r or sx + pw < vis_l:
+        if sx > vis_r + 24 or sx + pw < vis_l - 24:
             continue
+        left_y = terrain.floor_y(p.x0 - 10)
+        right_y = terrain.floor_y(p.x1 + 10)
+        lip_y = min(left_y, right_y)
+        max_lip = max(left_y, right_y)
+        well_h = max(48, 560 - lip_y)
+        # Bleed 14px horizontally behind the carved ground edges so sloped cutoffs never show thin seams.
+        box = pygame.Rect(surface.rect((sx - 14, lip_y, pw + 28, well_h)))
+        if box.w > 0 and box.h > 0:
+            left_drop = 2 * round(surface.length(max(0.0, left_y - lip_y)) / 2)
+            right_drop = 2 * round(surface.length(max(0.0, right_y - lip_y)) / 2)
+            well = _chasm_well_surface(box.w, box.h, left_drop, right_drop, base_rgb, rim_rgb, p.kind == 'lava')
+            surface.blit_pixels(well, box.topleft)
+        # Glowing cliff-edge vertical markers + top takeoff ledge trims flush with each real bank height.
+        for edge_x, edge_y, trim_dir in ((sx, left_y, -1), (sx + pw, right_y, 1)):
+            eb = pygame.Rect(surface.rect((edge_x - 1.5, edge_y, 3.0, max(24, 550 - edge_y))))
+            if eb.w > 0 and eb.h > 0:
+                pygame.draw.rect(surface.surface, (*rim_rgb, 225), eb)
+            tx = edge_x - 14.0 if trim_dir < 0 else edge_x
+            tb = pygame.Rect(surface.rect((tx, edge_y - 1.0, 14.0, 3.5)))
+            if tb.w > 0 and tb.h > 0:
+                pygame.draw.rect(surface.surface, (*rim_rgb, 230), tb)
+        # Rising abyssal mist / updraft wisps inside the chasm for immediate motion-based hazard readability
+        mist_y = min(528.0, max_lip + 54.0) + math.sin(clock * 0.08 + idx) * 4.0
+        effect_sprite(surface, 'steam', sx + pw * 0.35, mist_y - 10, pw * 0.82, 46,
+                      opacity=120, tint=mist_rgb)
+        effect_sprite(surface, 'steam', sx + pw * 0.68, mist_y - 2, pw * 0.78, 42,
+                      opacity=105, tint=mist_rgb)
         if p.kind == 'lava':
-            effect_sprite(surface, 'effects/skills/fire-impact.png', sx + pw / 2, 536, pw * 1.15, 48,
-                          opacity=215 + round(35 * math.sin(clock * 0.14)))
+            lava_y = min(522.0, max_lip + 46.0)
+            effect_sprite(surface, 'effects/skills/fire-impact.png', sx + pw / 2, lava_y, pw * 1.15, 58,
+                          opacity=225 + round(28 * math.sin(clock * 0.14)))
+            for frac in (0.28, 0.52, 0.74):
+                ey = lava_y - 4 - ((clock * 0.9 + idx * 13 + frac * 40) % 34)
+                effect_sprite(surface, 'muzzle', sx + pw * frac, ey, 14, 14,
+                              opacity=195, tint=(255, 168, 56))
+        else:
+            # Subtle pulsing downward danger chevrons / edge markers near the drop-off lip
+            pulse = 140 + round(65 * (0.5 + 0.5 * math.sin(clock * 0.12 + idx)))
+            for frac in (0.28, 0.5, 0.72):
+                span_top = left_y + (right_y - left_y) * frac
+                ay = span_top + 18 + ((clock * 0.65 + idx * 11 + frac * 30) % 28)
+                effect_sprite(surface, 'cyan_bolt', sx + pw * frac, ay, 14, 5, angle=-90,
+                              opacity=pulse, tint=rim_rgb)
     tint = _WATER_TINT.get(actor.stage)
     kelp_img = image_asset('modes/run_gun/scenery/water_kelp.png')
     bubble_img = image_asset('modes/run_gun/scenery/bubble.png')
@@ -754,7 +847,8 @@ def draw_terrain_features(surface, actor, camera, sprite):
                               opacity=175, tint=(218, 96, 255))
             if clock < regrow_at:
                 continue
-        img = image_asset(f'modes/run_gun/scenery/{"bounce_mushroom" if m.kind == "bounce" else "toxic_mushroom"}.png')
+        art = m.art or ('bounce_mushroom' if m.kind == 'bounce' else 'toxic_mushroom')
+        img = image_asset(f'modes/run_gun/scenery/{art}.png')
         if img is None:
             continue
         squash_x = squash_y = 1.0
@@ -766,6 +860,53 @@ def draw_terrain_features(surface, actor, camera, sprite):
                 squash_y = 1.0 - 0.16 * s
         nat_w = m.height * img.get_width() / img.get_height()
         sprite(surface, img, sx, m.y + 4, nat_w * squash_x, m.height * squash_y)
+
+    # 3b. Fantasy glowing trees & mushroom clusters (Stage 11 荧光菌林)
+    for fp in getattr(terrain, 'fantasy_props', ()):
+        sx = fp.x - camera
+        if sx + fp.height < vis_l or sx - fp.height > vis_r:
+            continue
+        fp_img = image_asset(f'modes/run_gun/scenery/{fp.art}.png')
+        if fp_img is not None:
+            nat_w = fp.height * fp_img.get_width() / fp_img.get_height()
+            sprite(surface, fp_img, sx, fp.y + 6, nat_w, fp.height, fp.flip)
+
+    # 3c. Stage 10 Contra-style rhythmic mechanical shield gates, overhead claws & switches
+    if tr is not None and getattr(terrain, 'mech_traps', ()):
+        sw_active = image_asset('modes/run_gun/scenery/mech_switch_active.png')
+        sw_jammed = image_asset('modes/run_gun/scenery/mech_switch_jammed.png')
+        sh_base = image_asset('modes/run_gun/scenery/mech_shield_base.png')
+        sh_plate = image_asset('modes/run_gun/scenery/mech_shield_plate.png')
+        cl_mount = image_asset('modes/run_gun/scenery/mech_claw_mount.png')
+        cl_arm = image_asset('modes/run_gun/scenery/mech_claw_arm.png')
+        cl_open = image_asset('modes/run_gun/scenery/mech_claw_open.png')
+        cl_closed = image_asset('modes/run_gun/scenery/mech_claw_closed.png')
+        for idx, trap in enumerate(terrain.mech_traps):
+            sx = trap.x - camera
+            if sx + 140 < vis_l or sx - 140 > vis_r:
+                continue
+            ext, active_hazard, jammed, clamped = tr.mech_trap_state(idx, clock)
+            # Draw shootable override switch
+            sw_img = sw_jammed if jammed else sw_active
+            if sw_img is not None:
+                sprite(surface, sw_img, trap.switch_x - camera, trap.switch_y + 18, 36, 36)
+            if trap.kind == 'shield_gate':
+                if ext > 0.04 and sh_plate is not None:
+                    h_draw = max(14.0, 108.0 * ext)
+                    sprite(surface, sh_plate, sx, trap.floor_y - 10, 62, h_draw)
+                if sh_base is not None:
+                    sprite(surface, sh_base, sx, trap.floor_y + 4, 82, 32)
+            else:
+                mount_y = trap.floor_y - 196
+                claw_y = trap.floor_y - 164 + 122.0 * ext
+                arm_h = max(12.0, claw_y - mount_y)
+                if cl_arm is not None:
+                    sprite(surface, cl_arm, sx, claw_y - 10, 22, arm_h)
+                if cl_mount is not None:
+                    sprite(surface, cl_mount, sx, mount_y + 32, 78, 36)
+                claw_img = cl_closed if clamped else cl_open
+                if claw_img is not None:
+                    sprite(surface, claw_img, sx, claw_y + 34, 72, 64)
 
     # 4. Destructible jungle thorn barriers (preserve natural aspect ratio)
     if tr is not None:
@@ -918,3 +1059,4 @@ def clear_caches():
     _scaled_ground_tile.cache_clear()
     _crop_cap_surface.cache_clear()
     _pillar_block.cache_clear()
+    _chasm_well_surface.cache_clear()

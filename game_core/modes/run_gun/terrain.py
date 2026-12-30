@@ -136,7 +136,8 @@ PASSAGE_WIDTHS = (146, 125, 160, 178, 155, 196, 147, 172, 158, 184, 166, 176)
 
 class Terrain:
     def __init__(self, ground, spans, props, sections, transfer_ramps, barriers=(), *,
-                 water_pools=(), pits=(), quicksands=(), crumbles=(), mushrooms=(), thorns=()):
+                 water_pools=(), pits=(), quicksands=(), crumbles=(), mushrooms=(), thorns=(),
+                 mech_traps=(), fantasy_props=()):
         self.ground = tuple(ground)
         self.stations = tuple(x for x, _ in ground)
         self.min_floor_y = min(y for _, y in ground) if ground else 0
@@ -150,6 +151,8 @@ class Terrain:
         self.crumbles = tuple(crumbles)
         self.mushrooms = tuple(mushrooms)
         self.thorns = tuple(thorns)
+        self.mech_traps = tuple(mech_traps)
+        self.fantasy_props = tuple(fantasy_props)
         self.ramps = list(transfer_ramps)
         self.decks = [pygame.Rect(s.x, s.y, s.width, 14) for s in spans]
         cutouts = sorted([(p.x0, p.x1) for p in self.pits]
@@ -341,7 +344,9 @@ def build_terrain(stage):
     ramps.append((length - 1375, 474, length - 1090, 400))
     props.extend((('ladder', length - 1065, 474, 38, 74), ('lift', length - 160, 400, 120, 155)))
     base_terrain = Terrain(ground, spans, props, sections, ramps, barriers)
-    water_pools, pits, quicksands, crumbles, mushrooms, thorns = build_stage_features(stage, base_terrain, length)
+    water_pools, pits, quicksands, crumbles, mushrooms, thorns, mech_traps, fantasy_props = build_stage_features(
+        stage, base_terrain, length)
     return Terrain(ground, spans, props, sections, ramps, barriers,
                    water_pools=water_pools, pits=pits, quicksands=quicksands,
-                   crumbles=crumbles, mushrooms=mushrooms, thorns=thorns)
+                   crumbles=crumbles, mushrooms=mushrooms, thorns=thorns,
+                   mech_traps=mech_traps, fantasy_props=fantasy_props)

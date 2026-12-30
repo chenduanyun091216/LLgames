@@ -17,7 +17,8 @@ from .controls import INTERACT, SKILLS, sortie_actions, web_stick_area
 from .encounter import BOSSES
 from .mission import (CORE_DAMAGE, REVIVE_REACH, SIGNAL_REACH, SIGNAL_STAGES, SIGNAL_TICKS, SUPPLY_REACH,
                       VALVE_REACH, VALVE_STAGES, VALVE_TICKS, WINCH_REACH, WINCH_TICKS)
-from .mech import MECH_MISSILE_INTERVAL
+from .mech import (DUALCORE_FLIGHT_COOLDOWN, DUALCORE_RAIL_COOLDOWN,
+                   MECH_MISSILE_INTERVAL, MECH_QUAKE_COOLDOWN, MECH_RAIL_COOLDOWN)
 from .skills import grenade_status, skills_for
 from .stage import CARGO_FLOOR, CARGO_X, SECTORS
 from .stage_mechanics import AIR_BUFFS, HEAVY_WEAPONS, stage_mechanic
@@ -82,22 +83,30 @@ def bar(surface, rect, fraction, color):
         blit(fill, box.topleft, (0, 0, fill_w, box.h))
 
 
-def _mech_skills():
+def _mech_skills(mech=None):
+    if getattr(mech, 'variant', 'titan') == 'dualcore':
+        return (
+            config.SkillDef('双核贯星炮', DUALCORE_RAIL_COOLDOWN * 1000 // 60, 'U', 'mech_rail'),
+            config.SkillDef('极光飞行', DUALCORE_FLIGHT_COOLDOWN * 1000 // 60, 'I', 'mech_quake'),
+        )
     return (
-        config.SkillDef('裂地重炮', 9000, 'U', 'mech_rail'),
-        config.SkillDef('震地过载', 14000, 'I', 'mech_quake'),
+        config.SkillDef('裂地重炮', MECH_RAIL_COOLDOWN * 1000 // 60, 'U', 'mech_rail'),
+        config.SkillDef('震地过载', MECH_QUAKE_COOLDOWN * 1000 // 60, 'I', 'mech_quake'),
     )
 
 
 def skill_slots(character, mech=None):
-    skills = _mech_skills() if mech is not None else skills_for(character)
+    skills = _mech_skills(mech) if mech is not None else skills_for(character)
     return [(f'skill{i}', skill.name, skill.skill_type) for i, skill in enumerate(skills, 1)]
 
 
 def skill_remaining(actor, kind):
     if kind == 'mech_rail':
         mech = getattr(actor, 'mech', None)
-        return 0 if mech is None else max(0, math.ceil((mech.rail_ready - actor.tick) / 60))
+        if mech is None:
+            return 0
+        ready_count, next_ready = mech.rail_status(actor.tick)
+        return 0 if ready_count > 0 else max(0, math.ceil((next_ready - actor.tick) / 60))
     if kind == 'mech_quake':
         mech = getattr(actor, 'mech', None)
         return 0 if mech is None else max(0, math.ceil((mech.quake_ready - actor.tick) / 60))
@@ -425,7 +434,12 @@ def _draw_slot_art(surface, art, rect, pad, *, dimmed=False):
 def _skill_cd_ratio(actor, kind, cooldown_ms):
     if kind == 'mech_rail':
         mech = getattr(actor, 'mech', None)
-        remaining_ticks = 0 if mech is None else max(0, mech.rail_ready - actor.tick)
+        if mech is None:
+            return 0.0
+        ready_count, next_ready = mech.rail_status(actor.tick)
+        if ready_count > 0:
+            return 0.0
+        remaining_ticks = max(0, next_ready - actor.tick)
     elif kind == 'mech_quake':
         mech = getattr(actor, 'mech', None)
         remaining_ticks = 0 if mech is None else max(0, mech.quake_ready - actor.tick)
@@ -621,7 +635,7 @@ def draw_hud(actor, surface, control_surface, *, portrait, interaction=None):
 
     # PC / Web-desktop Right Skill CD Panel (directly below character avatars, Campaign style).
     mech = getattr(actor, 'mech', None)
-    skills = _mech_skills() if mech is not None else skills_for(character)
+    skills = _mech_skills(mech) if mech is not None else skills_for(character)
     skill_top = _HERO_COL_Y + len(_HERO_ROSTER) * _SLOT_STEP + 6
     skill_rows = len(skills) + (1 if mech is not None else 0)
     skill_h = 10 + _SKILL_ROW_H * skill_rows
@@ -643,6 +657,9 @@ def draw_hud(actor, surface, control_surface, *, portrait, interaction=None):
         elif kind == 'fisher_grenade':
             charges, _ = grenade_status(actor)
             status_txt, status_col = f'×{charges}', MINT if charges >= 2 else AMBER
+        elif kind == 'mech_rail' and mech is not None and mech.variant == 'dualcore':
+            charges, _ = mech.rail_status(actor.tick)
+            status_txt, status_col = f'×{charges}', MINT if charges >= 2 else AMBER
         else:
             status_txt, status_col = '就绪', MINT
         _fit_hud_text(surface, status_txt, (_SKILL_PANEL_X + 114, row_y + 1, 40, 18), 12,
@@ -652,10 +669,11 @@ def draw_hud(actor, surface, control_surface, *, portrait, interaction=None):
         rem_ticks = max(0, getattr(mech, 'next_missile_tick', 0) - actor.tick)
         progress = max(0.0, min(1.0, 1.0 - rem_ticks / max(1, MECH_MISSILE_INTERVAL)))
         bar(surface, (_SKILL_PANEL_X + 6, row_y + _SKILL_ROW_H - 4, _SKILL_PANEL_W - 12, 2), progress, MINT)
-        _fit_hud_text(surface, '跟踪导弹', (_SKILL_PANEL_X + 8, row_y + 1, 68, 18), 12, TEXT, bold=True)
+        _fit_hud_text(surface, '双核共鸣' if mech.variant == 'dualcore' else '跟踪导弹', (_SKILL_PANEL_X + 8, row_y + 1, 68, 18), 12, TEXT, bold=True)
         _draw_keycap_badge(surface, '被动', _SKILL_PANEL_X + 96, row_y + 10, size=10)
         rem_sec = math.ceil(rem_ticks / 60)
-        status_txt = f'{rem_sec}s' if rem_sec > 0 else '发射'
+        status_txt = (f'{rem_sec}s' if rem_sec > 0 else
+                      f'{mech.resonance_hits}/4' if mech.variant == 'dualcore' else '发射')
         _fit_hud_text(surface, status_txt, (_SKILL_PANEL_X + 114, row_y + 1, 40, 18), 12, MINT, bold=True)
 
     # Active Buffs Strip directly below the skill CD panel (right-aligned, measured text width so no clipping).

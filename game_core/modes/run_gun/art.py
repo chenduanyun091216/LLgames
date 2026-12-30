@@ -29,8 +29,8 @@ from .rescue_scenes import RescueScene
 from .scenery import fallback_panorama, scenery_sprite, status_lamp
 from .terrain_art import draw_route, draw_water_foreground, draw_weather
 from .skills import CAST_POSE_MS
-from .specialists import SPECIALISTS, STAGE_CRAB_SKINS
-from .stage import CARGO_FLOOR, CARGO_X
+from .specialists import DASH_SPECIALISTS, FLYING_SPECIALISTS, SIGNATURE_SPECIALISTS, SPECIALISTS, STAGE_CRAB_SKINS
+from .stage import CARGO_FLOOR, CARGO_X, STAGE_SIGNATURE_MOBS
 from .stage_mechanics import AIR_BUFFS, HEAVY_WEAPONS
 from .supplies import CREW_SUPPLIES
 
@@ -54,11 +54,19 @@ HERO_LIMBS = {
 
 def _darken(color, factor=0.68):
     return tuple(max(0, round(c * factor)) for c in color)
+STAGE_ENEMY_ART = frozenset(key for pair in STAGE_SIGNATURE_MOBS for key in pair)
+
+
+def _enemy_asset(art_key, prefix='', suffix=''):
+    folder = 'modes/run_gun/enemies' if art_key in STAGE_ENEMY_ART else ('animations/enemies' if prefix or suffix else 'enemies')
+    return f'{folder}/{prefix}enemy_{art_key}{suffix}.png'
+
+
 ENEMY_ACTION_ART = {'jelly': 'animations/enemies/enemy_jellyfish_action.png',
                     'sentry': 'animations/enemies/enemy_mecha_crab_action.png',
                     'bulwark': 'animations/enemies/enemy_mecha_drill_action.png',
                     'mortar': 'animations/enemies/enemy_mecha_forge_action.png',
-                    **{kind: f'animations/enemies/enemy_{spec.art}_action.png' for kind, spec in SPECIALISTS.items()}}
+                    **{kind: _enemy_asset(spec.art, suffix='_action') for kind, spec in SPECIALISTS.items()}}
 
 
 @lru_cache(maxsize=3)
@@ -372,11 +380,17 @@ def draw_operation(surface, actor, camera):
         return
     tick = actor.tick
     gate = spec.gate - camera
-    if -35 < gate < surface.get_size()[0] + 35:
+    if -42 < gate < surface.get_size()[0] + 42:
         floor = actor.encounter.floor(spec.gate, 474).top
-        scenery_sprite(surface, 'lift_rail', (gate-11,100,22,floor-96))
-        effect_beam(surface, 'beam', (gate, 103), (gate, floor), 25,
-                    tint=(255, 152, 100), opacity=206 + 37 * math.sin(tick * .18))
+        barrier = image_asset('modes/run_gun/scenery/operation_barrier.png')
+        if barrier is not None:
+            height = floor - 96
+            width = height * .16
+            sprite(surface, barrier, gate, floor + 4, width, height)
+        else:
+            scenery_sprite(surface, 'lift_rail', (gate-11,100,22,floor-96))
+            effect_beam(surface, 'beam', (gate, 103), (gate, floor), 25,
+                        tint=(255, 152, 100), opacity=206 + 37 * math.sin(tick * .18))
         world_label(surface, gate, 86, spec.title, DANGER, 115)
     if spec.task in ('assault', 'command'):
         for unit in actor.encounter.units:
@@ -387,6 +401,8 @@ def draw_operation(surface, actor, camera):
                     if unit['command_shield']:
                         box = actor.encounter.box(unit).inflate(24, 22).move(-camera, 0)
                         effect_sprite(surface, 'energy_shield', *box.center, box.w, box.h, opacity=205)
+                        bar(surface, (x - 28, y - 26, 56, 4),
+                            unit['command_shield_hp'] / unit['command_shield_max'], MINT)
                     world_label(surface, x, y - 27, '指挥官 · 有盾' if unit['command_shield'] else '指挥官 · 破盾',
                                 AMBER, 100)
                 else:
@@ -741,13 +757,55 @@ def boss_pose(asset, unit, clock):
     return None
 
 
+@lru_cache(maxsize=64)
+def _stage_enemy_frame_bounds(art_key):
+    sheet = image_asset(_enemy_asset(art_key, prefix='anim_'))
+    size = sheet.get_height()
+    bounds = pygame.Rect(0, 0, 0, 0)
+    for index in range(6):
+        frame = animation.square_frame(sheet, index, size)
+        rect = frame.get_bounding_rect(min_alpha=32)
+        if rect:
+            bounds = bounds.union(rect) if bounds else rect
+    return bounds.inflate(8, 8).clip(pygame.Rect(0, 0, size, size)) if bounds else None
+
+
+@lru_cache(maxsize=192)
+def _stage_enemy_frame(art_key, index):
+    sheet = image_asset(_enemy_asset(art_key, prefix='anim_'))
+    frame = animation.square_frame(sheet, index, sheet.get_height())
+    bounds = _stage_enemy_frame_bounds(art_key)
+    return frame.subsurface(bounds) if bounds else frame
+
+
+def _enemy_anim_frame(art_key, unit, clock, frozen, dashing, recoil):
+    """Return an animated frame from a 6-frame horizontal anim_enemy_<key>.png strip if present."""
+    sheet = image_asset(_enemy_asset(art_key, prefix='anim_'))
+    if sheet is None:
+        return None
+    size = sheet.get_height()
+    if size <= 0 or sheet.get_width() < size * 6:
+        return None
+    if frozen:
+        idx = 0
+    elif dashing or recoil > 0:
+        idx = 5
+    elif unit['fire'] > clock:
+        idx = 4
+    else:
+        idx = (clock // 8 + unit['id']) % 4
+    if art_key in STAGE_ENEMY_ART:
+        return _stage_enemy_frame(art_key, idx)
+    return animation.square_frame(sheet, idx, size)
+
+
 def draw_enemies(surface, actor, camera):
     world = actor.encounter
     _, boss_asset, _ = BOSSES[actor.stage]
     art = {'turret': 'modes/run_gun/turret_light.png' if actor.stage == 0 else 'modes/run_gun/turret.png',
            'jelly': 'enemies/enemy_jellyfish.png', 'sentry': 'enemies/enemy_mecha_crab.png',
            'bulwark': 'enemies/enemy_mecha_drill.png', 'mortar': 'enemies/enemy_mecha_forge.png',
-           **{kind: f'enemies/enemy_{spec.art}.png' for kind, spec in SPECIALISTS.items()},
+           **{kind: _enemy_asset(spec.art) for kind, spec in SPECIALISTS.items()},
            'boss': f'bosses/{boss_asset}.png'}
     crab_skin = STAGE_CRAB_SKINS[actor.stage] if 0 <= actor.stage < len(STAGE_CRAB_SKINS) else 'crab'
     crab_art = f'enemies/enemy_{crab_skin}.png'
@@ -769,21 +827,38 @@ def draw_enemies(surface, actor, camera):
         frozen = world.clock < unit.get('frozen_until', 0)
         recoil = max(0, 6 - (world.clock - unit.get('recoil', -20)))
         hit_age = world.clock - unit.get('hit', -1000)
-        dashing = kind in ('jelly', 'rusher', 'roller') and world.clock < unit.get('dash_until', 0)
+        dashing = (kind == 'jelly' or kind in DASH_SPECIALISTS) and world.clock < unit.get('dash_until', 0)
         skin = unit.get('skin')
         if kind == 'boss':
             image = boss_pose(boss_asset, unit, world.clock)
         elif skin:
-            skin_action = (f'animations/enemies/enemy_{skin}_action.png'
-                           if not frozen and (unit['fire'] or dashing or recoil) and skin != 'zongzong' else None)
-            skin_base = 'bosses/zongzong/zongzong.png' if skin == 'zongzong' else f'enemies/enemy_{skin}.png'
-            image = (image_asset(skin_action) if skin_action else None) or image_asset(skin_base)
+            anim_img = _enemy_anim_frame(skin, unit, world.clock, frozen, dashing, recoil)
+            if anim_img is not None:
+                image = anim_img
+                width, height = hitbox.w * 1.42, hitbox.h * 1.38
+            else:
+                skin_action = (_enemy_asset(skin, suffix='_action')
+                               if not frozen and (unit['fire'] or dashing or recoil) and skin != 'zongzong' else None)
+                skin_base = 'bosses/zongzong/zongzong.png' if skin == 'zongzong' else _enemy_asset(skin)
+                image = (image_asset(skin_action) if skin_action else None) or image_asset(skin_base)
         else:
-            action_art = ENEMY_ACTION_ART.get(kind) if not frozen and (unit['fire'] or dashing or recoil) else None
-            image = image_asset(action_art) if action_art else None
+            spec_art = SPECIALISTS[kind].art if kind in SPECIALISTS else None
+            anim_img = (_enemy_anim_frame(spec_art, unit, world.clock, frozen, dashing, recoil)
+                        if spec_art else None)
+            if anim_img is not None:
+                image = anim_img
+                width, height = hitbox.w * 1.42, hitbox.h * 1.38
+            else:
+                action_art = ENEMY_ACTION_ART.get(kind) if not frozen and (unit['fire'] or dashing or recoil) else None
+                image = image_asset(action_art) if action_art else None
         image = image or image_asset(art[kind])
+        stage_art = skin if skin else SPECIALISTS[kind].art if kind in SPECIALISTS else None
+        if stage_art in STAGE_ENEMY_ART:
+            scale = 2.1 if stage_art == 'polar_bear' else 1.8
+            width, height = width * scale / 1.42, height * scale / 1.38
         if image is not None:
             width, height = fit_size(image, width, height)
+        visual_top = min(hitbox.top, hitbox.bottom - height) if stage_art in STAGE_ENEMY_ART else hitbox.top
         # Hold the contact pose briefly, then settle along the direction of impact.
         flinch = max(0, min(8, 12 - 1.65 * hit_age)) * (.45 if kind == 'boss' else 1)
         push_x, push_y = unit.get('hit_push', (-unit['facing'], 0))
@@ -796,7 +871,7 @@ def draw_enemies(surface, actor, camera):
             _, floor = unit['mark']
             effect_sprite(surface, 'dust', x, min(y, floor) - 7, 44, 18, opacity=218)
         else:
-            if kind not in ('jelly', 'skimmer', 'stinger', 'splitter', 'hanger') and (
+            if kind != 'jelly' and kind not in FLYING_SPECIALISTS and (
                 kind != 'boss' or BOSS_ARENA_MODES[actor.stage] not in ('ceiling', 'bottom_submerge', 'fly_sweep')
             ):
                 sw = min(130, max(30, width * 0.72))
@@ -854,9 +929,13 @@ def draw_enemies(surface, actor, camera):
             effect_sprite(surface, 'dust', x, hitbox.bottom - 5, 55, 20, opacity=155)
             world_label(surface, x, y - 58, '增援', DANGER, 48, urgent=True)
         if frozen:
-            effect_sprite(surface, 'ice_shell', x, y, width * 1.08, height, opacity=171)
+            ice_y = hitbox.bottom - height / 2 if stage_art in STAGE_ENEMY_ART else y
+            effect_sprite(surface, 'ice_shell', x, ice_y, width * 1.08, height, opacity=171)
         if kind != 'boss' and unit['hp'] < unit['max_hp']:
-            bar(surface, (x-18,hitbox.top-8,36,4), unit['hp']/unit['max_hp'], DANGER)
+            if kind in SIGNATURE_SPECIALISTS:
+                bar(surface, (x - 24, visual_top - 9, 48, 5), unit['hp'] / unit['max_hp'], AMBER)
+            else:
+                bar(surface, (x - 18, visual_top - 8, 36, 4), unit['hp'] / unit['max_hp'], DANGER)
         if kind == 'prism' and 0 <= world.clock - unit.get('interrupted', -100) < 24:
             world_label(surface, x, hitbox.top - 30, '蓄能中断', MINT, 77, urgent=True)
         if not unit['fire'] or frozen:
@@ -869,7 +948,7 @@ def draw_enemies(surface, actor, camera):
                 world_label(surface, wx - camera, wy - 62, spec.tell, color, 66, urgent=True)
             else:
                 label_width = 145 if kind == 'prism' else 113 if kind == 'sapper' else 60
-                world_label(surface, x, hitbox.top - 33, spec.tell, color, label_width, urgent=True)
+                world_label(surface, x, visual_top - 33, spec.tell, color, label_width, urgent=True)
         elif kind == 'boss':
             if unit.get('move'):
                 if BOSS_ARENA_MODES[actor.stage] == 'ceiling':
@@ -1059,42 +1138,51 @@ def draw_sky_pods(surface, encounter, camera, tick):
         world_label(surface, sx, py - 39, spec.short, spec.color, 34)
 
 
-def draw_air_buff_aura(surface, x, y, tick, code, shield=0, *, low=False):
+def draw_air_buff_aura(surface, x, y, tick, code, shield=0, *, low=False, in_mech=False):
     if code not in AIR_BUFFS:
         return
-    cy = y - (22 if low else 33)
-    scale = 0.86 if low else 1.0
+    if in_mech:
+        cy = y - (38 if low else 52)
+        scale = 1.24 if low else 1.48
+        drone_scale = 1.32
+    else:
+        cy = y - (22 if low else 33)
+        scale = 0.86 if low else 1.0
+        drone_scale = 1.0
     pulse = .84 + .16 * math.sin(tick * .22)
     if code == 'NOVA':
         phase = tick * .14
         orbit_x = 48 * scale
-        orbit_y = y - (30 if low else 46)
+        orbit_y = y - ((52 if low else 78) if in_mech else (30 if low else 46))
+        dw, dh = round(26 * drone_scale), round(21 * drone_scale)
         for sign in (-1, 1):
             ang = phase + (0 if sign > 0 else math.pi)
             ox = x + math.cos(ang) * orbit_x
-            oy = orbit_y + math.sin(ang * 2) * 12
-            supply_sprite(surface, 'nova_drone', ox, oy, 26, 21,
+            oy = orbit_y + math.sin(ang * 2) * (15 if in_mech else 12)
+            supply_sprite(surface, 'nova_drone', ox, oy, dw, dh,
                           reverse=sign < 0, opacity=int(220 * pulse))
     elif code == 'PRISM':
         size = 120 * scale
         supply_sprite(surface, 'prism_aura', x, cy, size, size,
-                      angle=((tick * 2) // 6 * 6) % 360, opacity=160)
+                      angle=((tick * 2) // 6 * 6) % 360, opacity=165)
     elif code == 'OVERDRIVE':
         size = 122 * scale
         supply_sprite(surface, 'overdrive_aura', x, cy, size, size,
-                      angle=((tick * 3) // 6 * 6) % 360, opacity=160)
+                      angle=((tick * 3) // 6 * 6) % 360, opacity=165)
     elif code == 'AEGIS':
         size = 118 * scale
         supply_sprite(surface, 'aegis_aura', x, cy, size, size,
-                      opacity=int(min(185, 82 + shield * 34) * pulse))
+                      opacity=int(min(195, 88 + shield * 34) * pulse))
         orbit = 50 * scale
+        node_s = round(12 * (1.42 if in_mech else 1.0))
         for n in range(shield):
             a = tick * .09 + n * math.tau / shield
             supply_sprite(surface, 'pickup_aegis', x + math.cos(a) * orbit, cy + math.sin(a) * orbit,
-                          12, 12, opacity=195)
+                          node_s, node_s, opacity=210)
     elif code == 'METEOR':
-        supply_sprite(surface, 'meteor_beacon', x, y - (70 if low else 88) + math.sin(tick * .15) * 3,
-                      43, 34, opacity=int(230 * pulse))
+        beacon_y = y - ((98 if low else 124) if in_mech else (70 if low else 88)) + math.sin(tick * .15) * 3
+        supply_sprite(surface, 'meteor_beacon', x, beacon_y,
+                      round(43 * drone_scale), round(34 * drone_scale), opacity=int(230 * pulse))
 
 
 def draw_rescue(surface, x, y, progress, label):
@@ -1345,7 +1433,7 @@ def draw_self_marker(surface, x, y, facing, tick, *, crouching=False, in_mech=Fa
     bubble = _self_marker_bubble(scale_key, points_right, alpha_bucket)
     bob = math.sin(tick * 0.14) * 1.5
     dx = (-46 if points_right else 46) * (1.28 if in_mech else 1.0) * actor_scale
-    dy = (-72 if in_mech else (-34 if crouching else -52)) * actor_scale + bob
+    dy = ((-82 if crouching else -104) if in_mech else (-34 if crouching else -52)) * actor_scale + bob
     px, py = surface.point((x + dx, y + dy))
     surface.blit_pixels(bubble, bubble.get_rect(center=(px, py)))
 
@@ -1456,16 +1544,21 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
     x, y = hero_x - camera, hero_y
     hero_surface = scaled_surface(surface, (x, y), actor_scale)
     surface.protect_hero(x, y, crouching, actor_scale)
-    if alive and getattr(actor, 'mech', None) is None and now < player.fire_shield_until and player.fire_shield_hits:
+    in_mech = alive and getattr(actor, 'mech', None) is not None
+    if alive and not in_mech and now < player.fire_shield_until and player.fire_shield_hits:
         draw_fire_shield(hero_surface, x, y, tick, crouching, player.fire_shield_hits)
     if alive and getattr(actor, 'air_buff', None) and now < getattr(actor, 'air_buff_until', 0):
-        draw_air_buff_aura(hero_surface, x, y, tick, actor.air_buff, getattr(actor, 'air_shield', 0), low=crouching)
-    if tick >= actor.safe_until or tick % 6 < 3 or not alive:
-        if alive and getattr(actor, 'mech', None) is not None:
+        draw_air_buff_aura(surface if in_mech else hero_surface, x, y, tick, actor.air_buff,
+                           getattr(actor, 'air_shield', 0), low=crouching, in_mech=in_mech)
+    mech_blink_until = getattr(actor.mech, 'hurt_blink_until', 0) if in_mech else 0
+    show_actor = ((tick >= mech_blink_until or tick % 6 < 3) if in_mech
+                  else (tick >= actor.safe_until or tick % 6 < 3 or not alive))
+    if show_actor:
+        if in_mech:
             draw_titan_mech(surface, actor.mech, camera, tick,
                             aim=getattr(actor, 'aim', None) or (actor.facing, 0),
                             moving=abs(actor.vx) > 5, grounded=actor.grounded, crouching=crouching,
-                            pos=(hero_x, hero_y))
+                            pos=(hero_x, hero_y), pilot_character=player.character)
         else:
             shadow_floor = actor.encounter.landing_floor(hero_x, hero_y)
             hit_flash = 0 <= tick - getattr(actor, 'last_hurt_tick', -999) < 5
@@ -1484,6 +1577,11 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
         if teammates or getattr(actor, 'view_party', False):
             draw_self_marker(surface, x, y, actor.facing, tick, crouching=crouching,
                              in_mech=getattr(actor, 'mech', None) is not None, actor_scale=actor_scale)
+        extra_until = getattr(actor, 'extra_life_until', 0)
+        if tick < extra_until:
+            lift = min(22.0, (120 - (extra_until - tick)) * 0.25)
+            anchor_y = y - (124 if in_mech else 82) * actor_scale - lift
+            world_label(surface, x, anchor_y, '1UP · 命 +1', (255, 226, 112), 118, urgent=True)
     if not alive and getattr(actor, 'view_party', False):
         draw_rescue(surface, hero_x - camera, hero_y, getattr(actor, 'rescue_progress', 0), '待救援')
 
@@ -1493,24 +1591,28 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
             continue
         hero_surface = scaled_surface(surface, (x, y), actor_scale)
         surface.protect_hero(x, y, mate['crouching'], actor_scale)
-        if mate['alive']:
-            deadline, hits = mate.get('shield', (0, 0))
-            if mate.get('mech_id') is None and now < deadline and hits:
-                draw_fire_shield(hero_surface, x, y, tick, mate['crouching'], hits)
-            if mate.get('air_buff') and now < mate.get('air_buff_until', 0):
-                draw_air_buff_aura(hero_surface, x, y, tick, mate['air_buff'], mate.get('air_shield', 0),
-                                   low=mate['crouching'])
-        shot = mate.get('shot', -1000)
         mate_mech_id = mate.get('mech_id')
         mate_mech = (next((m for m in getattr(actor.encounter, 'mechs', ()) if m.id == mate_mech_id), None)
                      if mate_mech_id is not None else None)
-        if tick >= mate.get('guard', 0) or tick % 6 < 3 or not mate['alive']:
-            if mate['alive'] and mate_mech is not None:
+        mate_in_mech = mate['alive'] and mate_mech is not None
+        if mate['alive']:
+            deadline, hits = mate.get('shield', (0, 0))
+            if not mate_in_mech and now < deadline and hits:
+                draw_fire_shield(hero_surface, x, y, tick, mate['crouching'], hits)
+            if mate.get('air_buff') and now < mate.get('air_buff_until', 0):
+                draw_air_buff_aura(surface if mate_in_mech else hero_surface, x, y, tick, mate['air_buff'],
+                                   mate.get('air_shield', 0), low=mate['crouching'], in_mech=mate_in_mech)
+        shot = mate.get('shot', -1000)
+        mate_blink_until = getattr(mate_mech, 'hurt_blink_until', 0) if mate_in_mech else 0
+        show_mate = ((tick >= mate_blink_until or tick % 6 < 3) if mate_in_mech
+                     else (tick >= mate.get('guard', 0) or tick % 6 < 3 or not mate['alive']))
+        if show_mate:
+            if mate_in_mech:
                 draw_titan_mech(surface, mate_mech, camera, tick,
                                 aim=mate.get('aim') or (mate['facing'], 0),
                                 moving=mate.get('moving', False), grounded=mate.get('grounded', True),
                                 crouching=mate.get('crouching', False),
-                                pos=(mate['x'], mate['y']))
+                                pos=(mate['x'], mate['y']), pilot_character=mate.get('character'))
             else:
                 draw_hero(hero_surface, x, y, tick, mate.get('character'), mate['facing'], mate['crouching'], mate.get('moving'),
                           mate.get('grounded', True), mate.get('weapon', 'pistol'), mate.get('cast'), shot, mate.get('aim'),

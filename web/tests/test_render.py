@@ -335,3 +335,72 @@ class RenderTests(unittest.TestCase):
         for x in boss.lightning_xs:
             column = pixels.subsurface((x - 40, 300, 80, 360))
             self.assertTrue(column.get_bounding_rect(), f'expected lightning bolt at x={x}')
+
+    def test_piloted_mech_draws_side_pilot_badge_for_all_roles(self):
+        from game_core.modes.run_gun import art as _run_gun_art  # noqa: F401
+        from game_core.modes.run_gun.mech import TitanMech
+        from game_core.modes.run_gun.mech_art import _pilot_role_meta, clear_caches, draw_titan_mech
+
+        pygame.font.init()
+        self.addCleanup(pygame.font.quit)
+        self.addCleanup(clear_caches)
+        mech = TitanMech(0, 360.0, 420.0)
+        mech.state = 'piloted'
+        mech.energy_until = 9999
+        for role, expected_name in ((None, '渔人'), ('fire', '火人'), ('ice', '冰人'),
+                                    ('water', '水人'), ('radiation', '辐射')):
+            _, name, _ = _pilot_role_meta(role)
+            self.assertEqual(name, expected_name)
+            pixels = pygame.Surface((960, 540), pygame.SRCALPHA)
+            rendered = RenderSurface(pixels, (960, 540), (960, 540), (0, 0))
+            mech.facing = 1
+            mech.pilot_character = role
+            draw_titan_mech(rendered, mech, 0.0, 60)
+            left_side = pixels.subsurface((220, 310, 100, 70))
+            self.assertTrue(left_side.get_bounding_rect(), f'expected left-side pilot badge for {role}')
+
+        # Standby (unpiloted) mech must not draw a pilot badge on its side.
+        mech.state = 'standby'
+        mech.pilot_character = None
+        pixels = pygame.Surface((960, 540), pygame.SRCALPHA)
+        rendered = RenderSurface(pixels, (960, 540), (960, 540), (0, 0))
+        draw_titan_mech(rendered, mech, 0.0, 60)
+        left_side = pixels.subsurface((220, 310, 90, 70))
+        self.assertFalse(left_side.get_bounding_rect(), 'standby mech should not draw a pilot badge')
+
+    def test_mech_only_blinks_for_1s_after_taking_damage(self):
+        from game_core.modes.run_gun.art import draw_scene
+        from game_core.modes.run_gun.game import RunGun
+        from game_core.modes.run_gun.mech import MECH_HURT_INVULN_TICKS, summon_mech
+
+        pygame.font.init()
+        self.addCleanup(pygame.font.quit)
+        game = RunGun(stage=0)
+        game.x = 340.0
+        game.y = float(game.encounter.destructible_terrain.floor_y(game.x))
+        mech = summon_mech(game.encounter, game.x, game.facing)
+        mech.state = 'standby'
+        mech.x, mech.y = game.x, game.y
+        mech.board(game, game.encounter)
+        # Boarding and ramming grant safe_until invulnerability, but must NOT trigger damage blinking.
+        mech.start_ram(game, game.encounter)
+        self.assertGreater(game.safe_until, game.encounter.clock)
+        self.assertEqual(mech.hurt_blink_until, 0)
+        game.tick = game.encounter.clock = 4  # tick % 6 == 4 (blink-off phase if blinking)
+        target = pygame.Surface((960, 540))
+        with patch('game_core.modes.run_gun.art.draw_titan_mech') as draw_mech:
+            draw_scene(game, target)
+        self.assertTrue(any(call.args[1] is mech for call in draw_mech.call_args_list))
+
+        # Taking a real hit sets a 1.0s (60-tick) damage blink window.
+        mech.take_hit(game, game.encounter, (mech.x, mech.y - 40))
+        self.assertEqual(mech.hurt_blink_until, game.encounter.clock + MECH_HURT_INVULN_TICKS)
+        with patch('game_core.modes.run_gun.art.draw_titan_mech') as draw_mech:
+            draw_scene(game, target)
+        self.assertFalse(any(call.args[1] is mech for call in draw_mech.call_args_list))
+
+        # After 1.0s elapses, mech stops blinking even on a blink-off tick phase.
+        game.tick = game.encounter.clock = mech.hurt_blink_until + 4
+        with patch('game_core.modes.run_gun.art.draw_titan_mech') as draw_mech:
+            draw_scene(game, target)
+        self.assertTrue(any(call.args[1] is mech for call in draw_mech.call_args_list))

@@ -235,6 +235,23 @@ PATROL_FORMATIONS = (
     ('hanger', 'splitter', 'sniper', 'heavy'),
 )
 
+# Two bespoke animated enemies per stage matching each stage's theme.
+# Stage 10 (index 9, 深渊升降站) intentionally adds no new mobs and instead introduces Contra mechanical traps/switches.
+STAGE_SIGNATURE_MOBS = (
+    ('harbor_welder', 'cargo_drone'),      # S01 港口货轮
+    ('rig_piston', 'flare_wasp'),          # S02 钻井平台
+    ('sub_robodog', 'tunnel_bot'),         # S03 海底隧道
+    ('barnacle_walker', 'dock_sawfly'),    # S04 潮蚀船坞
+    ('polar_bear', 'ice_penguin'),         # S05 极光冰峡
+    ('magma_lizard', 'ember_drake'),       # S06 熔炉列车
+    ('volt_jelly', 'storm_manta'),         # S07 风暴灯塔
+    ('basalt_gecko', 'cinder_wyvern'),     # S08 地热裂谷
+    ('ancient_raptor', 'relic_ptero'),     # S09 珊瑚神殿
+    (),                                    # S10 深渊升降站 (机械盾牌 / 机械钩爪 / 机械开关)
+    ('spore_shroom', 'fairy_cap'),         # S11 荧光菌林
+    ('sky_elf_archer', 'gale_pixie'),      # S12 云端浮岛
+)
+
 
 def patrols(stage, cutoff):
     route = CHAPTERS[stage]
@@ -266,6 +283,12 @@ def populate(stage):
             x = round(start + (stop - start) * position)
             if x > cutoff:
                 enemies.append((kind, x))
+        sigs = STAGE_SIGNATURE_MOBS[stage] if stage < len(STAGE_SIGNATURE_MOBS) else ()
+        if sigs:
+            for sig_idx, pos in enumerate((.31, .64)):
+                sx = round(start + (stop - start) * pos)
+                if sx > 950:
+                    enemies.append((sigs[(i + sig_idx) % len(sigs)], sx))
         x = round(start + (stop - start) * .67)
         if x > cutoff:
             crabs.append(x)

@@ -28,7 +28,7 @@ from .radiation import RadiationSkills
 from .skills import (CAST_POSE_MS, WATER_JUMP_MULTIPLIER, WATER_MOVE_MULTIPLIER, advance_effects,
                      cast_skill, damage_area, near_point, shatter_ice, skills_for)
 from .stage import CRABS, STAGES as STAGE_SPECS
-from .stage_mechanics import (AIR_BUFFS, DIFFICULTY_ORDER, active_air_buff, apply_air_buff_fire,
+from .stage_mechanics import (AIR_BUFFS, DIFFICULTY_ORDER, EXTRA_LIFE_SCORE, active_air_buff, apply_air_buff_fire,
                               apply_heavy_augmentation, difficulty_spec, stage_mechanic,
                               step_stage_environment, weapon_fire_rate_bonus)
 from .terrain import build_terrain, moving_decks
@@ -121,6 +121,7 @@ class RunGun:
         self.grounded = True
         self.support = 0
         self.coyote = self.jump_buffer = 0
+        self.mushroom_boost_until = 0
         self.floor_at = {}
         self.keys = set()
         self.horizontal_key_order = {}
@@ -160,6 +161,8 @@ class RunGun:
         self.marker_index = 0
         self.total_ticks = 0
         self.score = 0
+        self.next_extra_life_score = EXTRA_LIFE_SCORE
+        self.extra_life_until = 0
         self.cargo_secured = False
         self.dodge_ticks = 0
         self.dodge_cd = 0
@@ -770,6 +773,9 @@ class RunGun:
         if self.aim_pitch is not None and self.pressed('lock'):
             return aim_vector(self.facing * math.cos(self.aim_pitch), math.sin(self.aim_pitch))
         x, y = self.movement()
+        if (self.mech is not None and self.mech.variant == 'dualcore'
+                and self.encounter.clock < self.mech.flight_until):
+            return x or self.facing, 0
         if y > 0 and not x and self.grounded:
             return self.facing, 0
         return x or (0 if y else self.facing), y
@@ -875,7 +881,8 @@ class RunGun:
         dx, dy = self.movement()
         locked = self.pressed('lock')
         down, up = dy > 0 and not locked, dy < 0 and not locked
-        duck = down and not dx and not (self.mech is not None and self.mech.ram_ticks > 0)
+        mech_flying = self.mech is not None and self.tick < self.mech.flight_until
+        duck = down and not dx and not mech_flying and not (self.mech is not None and self.mech.ram_ticks > 0)
         if self.dodge_cd > 0:
             self.dodge_cd -= 1
         if self.melee_ticks > 0:
@@ -893,9 +900,12 @@ class RunGun:
                 speed *= 1.12
             if getattr(self, 'in_water', False) and self.mech is None:
                 speed *= 1.32 if self.player.character == 'water' else 0.78
-            elif getattr(self, 'in_quicksand', False):
+            elif getattr(self, 'in_quicksand', False) and not mech_flying:
                 speed *= 0.85 if self.player.character == 'water' else 0.54
             target = self.walking_axis(dx) * (0 if locked else speed)
+            if self.tick < self.mushroom_boost_until and not locked:
+                if not dx or (dx * self.vx > 0 and abs(self.vx) > speed):
+                    target = self.vx
             # Brake and reverse more firmly than starting, with less grip in the air or on ice.
             acceleration, braking = ((64, 96) if self.grounded else (52, 68))
             if self.grounded and mech.friction_scale != 1.0:
@@ -907,21 +917,29 @@ class RunGun:
         self.x = max(14, min(self.length-14, self.x+self.vx/60))
         height = (54 if duck and self.grounded else 84) if self.mech is not None else (26 if duck and self.grounded else 54)
         half_w = 24 if self.mech is not None else 14
-        for wall in self.encounter.cover:
-            if self.y<=wall.top or self.y-height>=wall.bottom:continue
-            if old_x+half_w<=wall.left<self.x+half_w:self.x,self.vx=wall.left-half_w,0
-            elif old_x-half_w>=wall.right>self.x-half_w:self.x,self.vx=wall.right+half_w,0
         tr = getattr(self.encounter, 'terrain_runtime', None)
-        if tr is not None:
-            for _, trect in tr.active_thorn_rects():
-                if self.y <= trect.top or self.y - height >= trect.bottom:
-                    continue
-                if old_x + half_w <= trect.left < self.x + half_w:
-                    self.x, self.vx = trect.left - half_w, 0
-                    self.take_hit((self.x, self.y - 26), now, fallen=False, cooperative=cooperative)
-                elif old_x - half_w >= trect.right > self.x - half_w:
-                    self.x, self.vx = trect.right + half_w, 0
-                    self.take_hit((self.x, self.y - 26), now, fallen=False, cooperative=cooperative)
+        if not mech_flying:
+            for wall in self.encounter.cover:
+                if self.y<=wall.top or self.y-height>=wall.bottom:continue
+                if old_x+half_w<=wall.left<self.x+half_w:self.x,self.vx=wall.left-half_w,0
+                elif old_x-half_w>=wall.right>self.x-half_w:self.x,self.vx=wall.right+half_w,0
+            if tr is not None:
+                for _, trect in tr.active_thorn_rects():
+                    if self.y <= trect.top or self.y - height >= trect.bottom:
+                        continue
+                    if old_x + half_w <= trect.left < self.x + half_w:
+                        self.x, self.vx = trect.left - half_w, 0
+                        self.take_hit((self.x, self.y - 26), now, fallen=False, cooperative=cooperative)
+                    elif old_x - half_w >= trect.right > self.x - half_w:
+                        self.x, self.vx = trect.right + half_w, 0
+                        self.take_hit((self.x, self.y - 26), now, fallen=False, cooperative=cooperative)
+                for _, srect in tr.active_mech_shield_rects(self.encounter.clock):
+                    if self.y <= srect.top or self.y - height >= srect.bottom:
+                        continue
+                    if old_x + half_w <= srect.left < self.x + half_w:
+                        self.x, self.vx = srect.left - half_w, 0
+                    elif old_x - half_w >= srect.right > self.x - half_w:
+                        self.x, self.vx = srect.right + half_w, 0
         if boss_arena_locked(self.encounter):
             arena_left, arena_right = boss_arena_bounds(self.stage, self.length, self.EXIT, self.WIDTH)
             if self.x < arena_left:
@@ -938,8 +956,8 @@ class RunGun:
             self.x, self.vx = sortie.station.x + 36, min(0., self.vx)
         if self.grounded:
             self.coyote = 8
-        started_jump = self.jump_buffer and (self.grounded or self.coyote or self.climbing)
-        if self.mech is not None and not self.grounded and not started_jump and down and (
+        started_jump = not mech_flying and self.jump_buffer and (self.grounded or self.coyote or self.climbing)
+        if self.mech is not None and not mech_flying and not self.grounded and not started_jump and down and (
                 self.jump_buffer or self.pressed('jump')) and not self.mech.stomping:
             self.mech.start_stomp(self, self.encounter)
         if started_jump:
@@ -993,17 +1011,24 @@ class RunGun:
                 self.vy += (1550 * 0.35) / 60
                 self.vy = min(56.0, self.vy)
         else:
-            if not self.pressed('jump'):
+            if not self.pressed('jump') and self.tick >= self.mushroom_boost_until:
                 min_cut = -480 if self.mech is not None else -375 * jump_multiplier
                 self.vy = max(min_cut, self.vy)
             self.vy += (1550 * mech.gravity_scale) / 60
+        if mech_flying:
+            self.vy = (dy * 225.0) if not locked else 0.0
+            self.jump_buffer = 0
         if self.mech is not None:
-            if not self.grounded and self.vy > 0 and self.pressed('jump') and not self.mech.stomping:
+            if mech_flying:
+                self.mech.hovering = True
+            elif not self.grounded and self.vy > 0 and self.pressed('jump') and not self.mech.stomping:
                 self.vy = min(self.vy, MECH_HOVER_VY)
                 self.mech.hovering = True
             else:
                 self.mech.hovering = False
         self.y += self.vy/60
+        if mech_flying:
+            self.y = max(90.0, min(510.0, self.y))
         stay_on_ladder = self.climbing and (not dx or self.pressed('lock'))
         self.climbing = False
         climbed_top = None
@@ -1036,7 +1061,7 @@ class RunGun:
         if cart:
             decks.append(cart.deck)
         decks.extend(movers[1:])
-        if not self.climbing:
+        if not self.climbing and not mech_flying:
             for i, rect in enumerate(decks):
                 if i != self.ignore_platform and old_y <= rect.top <= self.y and self.x+14 > rect.left and self.x-14 < rect.right:
                     self.y, self.vy = float(rect.top), 0.
@@ -1060,7 +1085,7 @@ class RunGun:
         previous_ground = self.terrain.visual_floor_y(old_x) if self.terrain.pit_at(old_x) or self.terrain.water_at(old_x)[1] else self.floor_y(old_x)
         if qsand is not None and not self.in_water:
             ground = max(ground, qsand.surface_y + qsand.max_sink)
-        if not self.climbing and tr is not None:
+        if not self.climbing and not mech_flying and tr is not None:
             # Stand on intact crumbling platforms (triggers collapse timer on contact)
             if not self.grounded and self.vy >= 0:
                 for c_idx, crect in tr.active_crumble_rects(self.tick):
@@ -1083,12 +1108,16 @@ class RunGun:
                     if abs(self.x - m.x) <= m.width * 0.48 and old_y <= cap_top + 14 and self.y >= cap_top - 4:
                         self.y = float(cap_top)
                         self.vy = m.power
+                        if m.launch_speed:
+                            direction = dx or (1 if self.vx > 1 else -1 if self.vx < -1 else self.facing)
+                            self.vx = direction * max(abs(self.vx), m.launch_speed)
+                            self.mushroom_boost_until = self.tick + 48
                         self.grounded = False
                         tr.mushroom_bounce_tick[m_idx] = self.tick
                         self.encounter.effect('evac_wave', (m.x, cap_top), (112, 252, 214))
                         break
         pit = self.terrain.pit_at(self.x)
-        if not self.climbing:
+        if not self.climbing and not mech_flying:
             if pit is None and self.y >= ground and self.vy >= 0:
                 # Solid terrain & water-basin banks never let the player clip under the right edge.
                 self.y, self.vy, self.grounded = float(ground), 0., True
@@ -1100,12 +1129,14 @@ class RunGun:
                 # Smoothly step up out of steep water-pool right banks even while jumping upward.
                 self.y = float(ground)
         # Safe ledge tracking & bottomless pit instant death
+        if self.grounded:
+            self.mushroom_boost_until = 0
         if self.grounded and not self.in_water and not self.in_quicksand and pit is None:
             on_crumble = tr is not None and any(
                 abs(self.y - r.top) <= 3 and r.left <= self.x <= r.right for _, r in tr.active_crumble_rects(self.tick))
             if not on_crumble:
                 self.last_safe_pos = (self.x, self.y)
-        if pit is not None and self.y > 534:
+        if not mech_flying and pit is not None and self.y > 534:
             # Bottomless chasm / open pit kills the player directly (including piloted mech).
             if self.mech is not None:
                 self.mech.eject(self, self.encounter, explode=True)
@@ -1117,7 +1148,7 @@ class RunGun:
             tr.freeze_pools_near(self.x, 340, self.tick, duration=300)
         was_on_ramp=self.on_ramp
         self.on_ramp=False
-        if not self.climbing:
+        if not self.climbing and not mech_flying:
             for left,low,right,high in self.ramps:
                 if self.vy < 0:
                     continue
@@ -1247,6 +1278,7 @@ class RunGun:
                 self._boss_music_active = False
                 start_music(self.stage + 1, boss=False)
         if not cooperative and self.state == 'playing':
+            self.grant_extra_lives()
             self.mission.advance(self.encounter, (self,))
             if self.mission.ready(self.encounter) and self.in_evacuation_zone():
                 self.stage_cleared()
@@ -1373,6 +1405,7 @@ class RunGun:
         self._prev_x, self._prev_y = rx, ry
         self.vx = self.vy = 0.0
         self.coyote = self.jump_buffer = 0
+        self.mushroom_boost_until = 0
         self.buffered_shot = None
         self.support = self.ignore_platform = None
         self.on_ramp = self.climbing = False
@@ -1406,15 +1439,31 @@ class RunGun:
     def in_evacuation_zone(self):
         return self.x >= self.EXIT and self.grounded and abs(self.y - 400) <= 20
 
+    def grant_extra_lives(self):
+        """Award +1 extra life (retry) for every EXTRA_LIFE_SCORE (5,000) score milestone."""
+        gained = 0
+        while self.score >= self.next_extra_life_score:
+            self.next_extra_life_score += EXTRA_LIFE_SCORE
+            self.retries += 1
+            gained += 1
+        if gained:
+            self.extra_life_until = max(self.extra_life_until, self.tick + 120)
+            self.encounter.effect('evac_objective', (self.x, self.y - 36), (255, 224, 108), heavy=True)
+        return gained
+
     def stage_cleared(self):
         self.cargo_secured = self.cargo_secured or self.mission.cargo
         self.score += round((1000 + 500 * self.mission.cargo) * self.diff_spec.score_mult)
+        self.grant_extra_lives()
         if self.practice or self.stage == len(self.STAGES) - 1:
             self.state = 'won'
             return
         total, score, secured = self.total_ticks, self.score, self.cargo_secured
+        next_life, retries = self.next_extra_life_score, self.retries
         self.start_stage(self.stage + 1, carry_loadout=True)
         self.total_ticks, self.score, self.cargo_secured = total, score, secured
+        self.next_extra_life_score = next_life
+        self.retries = max(self.retries, retries)
 
     def clear_attacks(self):
         self.buffered_shot = None
@@ -1461,6 +1510,7 @@ class RunGun:
         self._prev_x, self._prev_y = self.x, self.y
         self.vx = self.vy = 0.
         self.coyote = self.jump_buffer = 0
+        self.mushroom_boost_until = 0
         self.buffered_shot = None
         self.support = self.ignore_platform = None
         self.on_ramp = self.climbing = False
@@ -1673,6 +1723,8 @@ class RunGun:
                 hit_damage *= config.SNIPER_RETURN_DAMAGE_MULT
             bullet._last_hit_target = target if kind in ('unit', 'crab') else None
             self.apply_shot_hit(kind, target, box, point, hit_damage, bullet.color, bullet.character, credit=credit)
+            if kind in ('unit', 'crab') and self.mech is not None and getattr(bullet, 'mech_resonance', None) is self.mech:
+                self.mech.register_resonance_hit(self, self.encounter)
             if rifle_target_hp is not None and target['hp'] < rifle_target_hp:
                 tactical.suppress(self.encounter, target, point)
             if getattr(bullet, 'rifle_explosive', False):

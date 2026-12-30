@@ -236,6 +236,8 @@ def prepare_image(path, target_images, hd_images):
             max_size = (1600, 2400) if source.height > source.width else (2160, 2160)
         elif atlas:
             columns, rows, edge = _atlas_layout(source, path.stem)
+            if path.parent == IMAGE_SOURCE / 'modes/run_gun/enemies':
+                edge = 512
         else:
             limit = 512 if path.name == 'coin.png' else limits.get(category)
             max_size = (limit, limit) if limit else source.size

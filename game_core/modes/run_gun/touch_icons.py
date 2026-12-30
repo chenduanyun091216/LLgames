@@ -144,14 +144,21 @@ def draw_web_buttons(actor, target, buttons, interaction):
     episode = actor.mission.sortie.episode
     cooling = {}
     cd_seconds = {}
-    grenade_charges = None
+    skill1_charges = None
     if episode is None:
         mech = getattr(actor, 'mech', None)
         if mech is not None:
-            for action, ready_at, cd_ms in (('skill1', mech.rail_ready, 9000), ('skill2', mech.quake_ready, 14000)):
-                remaining = max(0, ready_at - actor.tick)
+            if mech.variant == 'dualcore':
+                ready_count, next_ready = mech.rail_status(actor.tick)
+                skill1_charges = ready_count
+                rail_rem = 0 if ready_count > 0 else max(0, next_ready - actor.tick)
+            else:
+                rail_rem = max(0, mech.rail_ready - actor.tick)
+            for action, remaining, cd_ticks in (
+                    ('skill1', rail_rem, mech.rail_cooldown_ticks()),
+                    ('skill2', max(0, mech.quake_ready - actor.tick), mech.quake_cooldown_ticks())):
                 if remaining > 0:
-                    cooling[action] = min(1, remaining / max(1, math.ceil(cd_ms * .06)))
+                    cooling[action] = min(1, remaining / max(1, cd_ticks))
                     cd_seconds[action] = math.ceil(remaining / 60)
             if mech.ram_cd > 0:
                 cooling['dodge'] = min(1, mech.ram_cd / 90)
@@ -160,7 +167,7 @@ def draw_web_buttons(actor, target, buttons, interaction):
             for action, skill in zip(SKILLS, skills_for(actor.player.character)):
                 if skill.skill_type == 'fisher_grenade':
                     ready_count, next_ready = grenade_status(actor)
-                    grenade_charges = ready_count
+                    skill1_charges = ready_count
                     remaining = 0 if ready_count > 0 else max(0, next_ready - actor.tick)
                 else:
                     remaining = max(0, actor.cast_ready.get(skill.skill_type, 0) - actor.tick)
@@ -218,9 +225,9 @@ def draw_web_buttons(actor, target, buttons, interaction):
             label = _cd_badge_text(f'{cd_seconds[action]}s', max(12, target.length(rect.w * .36)), (255, 224, 130))
             center = target.point(rect.center)
             target.blit_pixels(label, label.get_rect(center=center))
-        elif action == 'skill1' and grenade_charges is not None and actor.player.character is None and episode is None:
-            badge = _cd_badge_text(f'×{grenade_charges}', max(10, target.length(rect.w * .26)),
-                                   (124, 231, 195) if grenade_charges >= 2 else (239, 193, 115))
+        elif action == 'skill1' and skill1_charges is not None and episode is None:
+            badge = _cd_badge_text(f'×{skill1_charges}', max(10, target.length(rect.w * .26)),
+                                   (124, 231, 195) if skill1_charges >= 2 else (239, 193, 115))
             cx, cy = target.point(rect.center)
             target.blit_pixels(badge, badge.get_rect(center=(cx, cy + target.length(rect.h * .26))))
         if action == 'shoot' and episode is None and actor.touch_aim and actor.manual_aim:

@@ -55,6 +55,8 @@ class MushroomSpec:
     height: int
     kind: str = 'bounce'  # 'bounce' or 'toxic'
     power: float = -760.0
+    art: str = ''
+    launch_speed: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -64,6 +66,28 @@ class ThornSpec:
     width: int
     height: int
     hp: float = 8.0
+
+
+@dataclass(frozen=True)
+class MechTrapSpec:
+    """Contra-style rhythmic mechanical shield gate or overhead pincer claw with shootable override switch."""
+    kind: str  # 'shield_gate' or 'claw_crane'
+    x: int
+    floor_y: int
+    period: int = 180
+    phase: int = 0
+    switch_x: int = 0
+    switch_y: int = 0
+
+
+@dataclass(frozen=True)
+class FantasyPropSpec:
+    """Grounded fantasy flora/mushroom scenery prop for Stage 11 (荧光菌林)."""
+    x: int
+    y: int
+    art: str
+    height: int
+    flip: bool = False
 
 
 def build_stage_features(stage, terrain, length):
@@ -80,6 +104,8 @@ def build_stage_features(stage, terrain, length):
     crumbles = []
     mushrooms = []
     thorns = []
+    mech_traps = []
+    fantasy_props = []
 
     safe_min = 1350
     safe_max = length - 2100
@@ -138,7 +164,7 @@ def build_stage_features(stage, terrain, length):
         for i in range(count):
             base_cx = safe_min + 1280 + step * i + (i % 2) * 90
             pw = 136 if stage != 11 else 150
-            for offset in (0, 110, -110, 230, -230):
+            for offset in (0, 110, -110, 230, -230, 360, -360, 500, -500, 660, -660):
                 cx = base_cx + offset
                 x0, x1 = cx - pw // 2, cx + pw // 2
                 if x0 < safe_min or x1 > safe_max or not _clear_of_barriers(x0, x1, pad=180):
@@ -146,6 +172,11 @@ def build_stage_features(stage, terrain, length):
                 if any(x1 + 120 >= wp.x0 and x0 - 120 <= wp.x1 for wp in water_pools):
                     continue
                 if any(x1 + 180 >= p.x0 and x0 - 180 <= p.x1 for p in pits):
+                    continue
+                left_y = terrain.floor_y(x0 - 10)
+                right_y = terrain.floor_y(x1 + 10)
+                # Keep chasm openings clearly above the bottom key-hint bar and avoid extreme cliff height jumps.
+                if max(left_y, right_y) > 478 or abs(left_y - right_y) > 36:
                     continue
                 pits.append(Pit(x0, x1, pit_kind))
                 # Place a flush crumbling bridge over every alternate pit for classic platforming flow
@@ -208,7 +239,7 @@ def build_stage_features(stage, terrain, length):
             if i % 3 == 2:
                 mushrooms.append(MushroomSpec(cx, fy, 74, 46, 'toxic', 0.0))
             else:
-                mushrooms.append(MushroomSpec(cx, fy, 84, 52, 'bounce', -770.0))
+                mushrooms.append(MushroomSpec(cx, fy, 84, 52, 'bounce', -900.0, '', 440.0))
 
     # 6. Destructible jungle thorn barriers (Stage 10 Fungal+Jungle)
     if stage == 10:
@@ -225,8 +256,67 @@ def build_stage_features(stage, terrain, length):
             fy = terrain.floor_y(cx)
             thorns.append(ThornSpec(cx - 24, fy, 48, 86, 8.0))
 
+    # 7. Contra-style rhythmic mechanical shield gates & overhead claws (Stage 9 = S10 深渊升降站)
+    if stage == 9:
+        count = 10
+        step = (safe_max - safe_min) // count
+        for i in range(count):
+            base_cx = safe_min + 650 + step * i
+            for offset in (0, 90, -90, 180, -180):
+                cx = base_cx + offset
+                if cx < safe_min or cx > safe_max or not _clear_of_barriers(cx - 70, cx + 70, pad=110):
+                    continue
+                if any(p.x0 - 50 <= cx <= p.x1 + 50 for p in pits):
+                    continue
+                if any(abs(cx - mt.x) < 320 for mt in mech_traps):
+                    continue
+                fy = terrain.floor_y(cx)
+                kind = 'shield_gate' if i % 2 == 0 else 'claw_crane'
+                period = 176 if kind == 'shield_gate' else 164
+                phase = (i * 44) % period
+                sw_x = cx - 78
+                sw_y = fy - (78 if kind == 'shield_gate' else 118)
+                mech_traps.append(MechTrapSpec(kind, cx, fy, period, phase, sw_x, sw_y))
+                break
+
+    # 8. Fantasy glowing trees & mushroom clusters (Stage 10 = S11 荧光菌林)
+    if stage == 10:
+        def suitable_flora(cx):
+            if cx < safe_min or cx > safe_max or not _clear_of_barriers(cx - 25, cx + 25, pad=100):
+                return False
+            if any(p.x0 - 45 <= cx <= p.x1 + 45 for p in pits):
+                return False
+            if any(wp.x0 - 35 <= cx <= wp.x1 + 35 for wp in water_pools):
+                return False
+            if any(qs.x0 - 35 <= cx <= qs.x1 + 35 for qs in quicksands):
+                return False
+            if any(abs(cx - m.x) < 72 for m in mushrooms):
+                return False
+            return True
+
+        count = 24
+        step = (safe_max - safe_min) // count
+        for i in range(count):
+            cx = safe_min + 260 + step * i + (55 if i % 2 else -45)
+            if i % 3 == 1:
+                if suitable_flora(cx):
+                    mushrooms.append(MushroomSpec(cx, terrain.floor_y(cx), 94, 78, 'bounce', -900.0,
+                                                  'fantasy_shroom_cluster', 440.0))
+                continue
+            for offset in (0, -110, 110, -220, 220, -330, 330):
+                positions = (cx + offset - 125, cx + offset, cx + offset + 125)
+                if not all(suitable_flora(x) for x in positions):
+                    continue
+                if any(abs(x - prop.x) < 100 for x in positions for prop in fantasy_props):
+                    continue
+                for j, (x, height) in enumerate(zip(positions, (245, 300, 265))):
+                    art = 'fantasy_lantern_tree' if (i + j) % 2 else 'fantasy_glow_tree'
+                    fantasy_props.append(FantasyPropSpec(x, terrain.floor_y(x), art, height, bool((i + j // 2) % 2)))
+                break
+
     return (tuple(water_pools), tuple(pits), tuple(quicksands),
-            tuple(crumbles), tuple(mushrooms), tuple(thorns))
+            tuple(crumbles), tuple(mushrooms), tuple(thorns),
+            tuple(mech_traps), tuple(fantasy_props))
 
 
 class TerrainRuntime:
@@ -244,6 +334,8 @@ class TerrainRuntime:
         self.mushroom_toxic_state = [[0, 0] for _ in terrain.mushrooms]
         # Destructible thorn barriers: remaining HP
         self.thorn_hp = [t.hp for t in terrain.thorns]
+        # Stage 10 Contra mechanical trap override timers (jammed_until tick)
+        self.mech_jammed_until = [0] * len(getattr(terrain, 'mech_traps', ()))
         # Dynamic hazards:
         # boulders: [x, y, vx, radius, angle, hp, max_hp, born_tick]
         self.boulders = []
@@ -279,6 +371,41 @@ class TerrainRuntime:
         for idx, t in enumerate(self.terrain.thorns):
             if self.thorn_hp[idx] > 0:
                 out.append((idx, pygame.Rect(t.x, t.y - t.height, t.width, t.height)))
+        return out
+
+    def mech_trap_state(self, idx, clock):
+        """Return (extension 0..1, active_hazard, jammed, clamped) for a Contra mechanical trap."""
+        trap = self.terrain.mech_traps[idx]
+        jammed = clock < self.mech_jammed_until[idx]
+        if jammed:
+            return 0.0, False, True, False
+        u = ((clock + trap.phase) % trap.period) / trap.period
+        if trap.kind == 'shield_gate':
+            if u < 0.42:
+                return 0.0, False, False, False
+            if u < 0.54:
+                return (u - 0.42) / 0.12, False, False, False
+            if u < 0.88:
+                return 1.0, True, False, True
+            return max(0.0, 1.0 - (u - 0.88) / 0.12), False, False, False
+        # claw_crane
+        if u < 0.40:
+            return 0.0, False, False, False
+        if u < 0.54:
+            return (u - 0.40) / 0.14, False, False, False
+        if u < 0.82:
+            return 1.0, True, False, True
+        return max(0.0, 1.0 - (u - 0.82) / 0.18), False, False, False
+
+    def active_mech_shield_rects(self, clock):
+        out = []
+        for idx, trap in enumerate(getattr(self.terrain, 'mech_traps', ())):
+            if trap.kind != 'shield_gate':
+                continue
+            ext, _, _, _ = self.mech_trap_state(idx, clock)
+            if ext >= 0.45:
+                h = round(108 * ext)
+                out.append((idx, pygame.Rect(trap.x - 28, trap.floor_y - h, 56, h)))
         return out
 
     def touch_crumble(self, idx, clock):
@@ -334,6 +461,21 @@ class TerrainRuntime:
                 self.mushroom_toxic_state[idx] = [encounter.clock + 95, encounter.clock + 280]
                 encounter.effect('evac_wave', (m.x, m.y - m.height // 2), (218, 96, 255), heavy=True)
                 return True
+        # 4. Stage 10 Contra mechanical override switches & raised shield gates
+        for idx, trap in enumerate(getattr(self.terrain, 'mech_traps', ())):
+            sw_rect = pygame.Rect(trap.switch_x - 22, trap.switch_y - 22, 44, 44)
+            if sw_rect.collidepoint(x, y):
+                self.mech_jammed_until[idx] = max(self.mech_jammed_until[idx], encounter.clock + 240)
+                encounter.effect('evac_hit', (trap.switch_x, trap.switch_y), (86, 255, 178))
+                return True
+            if trap.kind == 'shield_gate':
+                ext, _, _, _ = self.mech_trap_state(idx, encounter.clock)
+                if ext >= 0.45:
+                    h = round(108 * ext)
+                    srect = pygame.Rect(trap.x - 28, trap.floor_y - h, 56, h)
+                    if srect.collidepoint(x, y):
+                        encounter.effect('evac_shield_block', (x, y), (255, 206, 98))
+                        return True
         return False
 
     def advance(self, encounter, alive):
@@ -362,6 +504,23 @@ class TerrainRuntime:
 
         if not alive:
             return
+        # 2b. Stage 10 Contra overhead mechanical claw hazards
+        for idx, trap in enumerate(getattr(self.terrain, 'mech_traps', ())):
+            if trap.kind != 'claw_crane':
+                continue
+            ext, active_hazard, _, _ = self.mech_trap_state(idx, clock)
+            if ext < 0.72:
+                continue
+            claw_y = trap.floor_y - 168 + round(122 * ext)
+            claw_rect = pygame.Rect(trap.x - 32, claw_y - 24, 64, 52)
+            for a in alive:
+                if a.tick < a.safe_until or a.dodge_ticks > 0:
+                    continue
+                body = pygame.Rect(round(a.x) - 13, round(a.y) - 52, 26, 52)
+                if active_hazard and claw_rect.colliderect(body):
+                    a.take_hit((trap.x, claw_y), clock * 1000 // 60, fallen=False, cooperative=len(alive) > 1)
+                    a.vx = -220.0 if a.x <= trap.x else 220.0
+
         lead = max(alive, key=lambda a: a.x)
         in_boss_zone = lead.x >= encounter.exit - 1250
 

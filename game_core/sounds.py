@@ -470,6 +470,12 @@ _SOUND_BUILDERS = {
                                        (_gen_tone(174, 64, .18, 'soft', .36, decay=14), 0, 1)]),
     'evac_blast': lambda: _mix_layers([(_gen_fnoise(.28, .46, lp=.24, decay=12), 0, 1),
                                       (_gen_tone(125, 37, .31, 'soft', .54, decay=11), 0, 1)]),
+    'evac_canister_blast': lambda: _mix_layers([
+        (_gen_fnoise(.09, .58, lp=.62, decay=26), 0.0, 1.0),
+        (_gen_tone(112, 26, .58, 'soft', .72, attack=.002, decay=6.5), 0.0, 1.0),
+        (_gen_fnoise(.52, .64, lp=.28, attack=.004, decay=7.5), 0.015, 1.0),
+        (_gen_fnoise(.64, .34, lp=.14, attack=.05, decay=4.5), 0.07, 1.0),
+    ]),
     'evac_airstrike_arrival': lambda: _mix_layers([
         (_gen_fnoise(.62, .21, lp=.13, attack=.18, decay=3), 0, 1),
         (_gen_tone(168, 84, .58, 'soft', .21, attack=.16, decay=4, tremolo=.22, trem_rate=22), 0, 1),

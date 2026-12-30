@@ -15,7 +15,8 @@ from .hostile_fire import BREAKABLE, SHOT_TINT, Round, advance_special, mine, ra
 from .rail_cart import RailCart
 from .mech import DestructibleTerrain, spawn_stage_mechs
 from .skills import MAX_UPGRADE_LEVEL, near_point
-from .specialists import SPECIALISTS, dig, fire_specialist, move_specialist, prepare_specialist, stage_skin_for
+from .specialists import (DASH_SPECIALISTS, FLYING_SPECIALISTS, GROUND_SPECIALISTS, SIGNATURE_SPECIALISTS,
+                          SPECIALISTS, dig, fire_specialist, move_specialist, prepare_specialist, stage_skin_for)
 from .stage import CANISTERS, ENEMIES, HAZARDS, PATROLS
 from .stage_mechanics import (AIR_BUFFS, AIR_BUFF_ORDER, HEAVY_WEAPONS, LOOT_ORDER,
                               difficulty_spec, stage_mechanic)
@@ -29,11 +30,16 @@ V1_UNIT_KINDS = {'bulwark': 'sentry', 'mortar': 'turret', 'burrower': 'sentry',
                  'skimmer': 'jelly', 'sapper': 'sentry', 'prism': 'turret',
                  'rusher': 'sentry', 'stinger': 'jelly', 'spitter': 'sentry',
                  'hanger': 'jelly', 'roller': 'sentry', 'splitter': 'jelly',
-                 'sniper': 'turret', 'heavy': 'sentry'}
+                 'sniper': 'turret', 'heavy': 'sentry',
+                 **{kind: ('jelly' if kind in FLYING_SPECIALISTS else 'sentry')
+                    for kind in SPECIALISTS if kind not in (
+                        'burrower', 'skimmer', 'sapper', 'prism', 'rusher', 'stinger',
+                        'spitter', 'hanger', 'roller', 'splitter', 'sniper', 'heavy')}}
 MORTAR_FLIGHT = 54
 AIRSTRIKE_FLIGHT, AIRSTRIKE_AFTERGLOW = 54, 16
 AIRSTRIKE_REACH, AIRSTRIKE_RADIUS, AIRSTRIKE_DAMAGE = 520, 82, 4
 BOSS_INTRO_TICKS = 110
+BULWARK_SHIELD_UP, BULWARK_SHIELD_DOWN = 90, 75
 TURRET_LOADS = (Round.HEAVY, Round.CINDER, Round.CAPSULE, Round.MINE,
                 Round.FROST, Round.MINE, Round.CAPSULE, Round.CINDER, Round.CAPSULE, Round.HEAVY,
                 Round.CAPSULE, Round.HEAVY)
@@ -57,7 +63,9 @@ def approach(current, target, speed):
 
 def shield_raised(unit, clock):
     return (unit['armor'] > 0 and not unit['fire'] and
-            clock >= max(unit['open_until'], unit['frozen_until']))
+            clock >= max(unit['open_until'], unit['frozen_until']) and
+            (clock - unit.get('shield_cycle_start', 0)) % (BULWARK_SHIELD_UP + BULWARK_SHIELD_DOWN)
+            < BULWARK_SHIELD_UP)
 
 
 class Encounter:
@@ -101,10 +109,12 @@ class Encounter:
         self.canisters = [[x, self.terrain.floor_y(x) if floor is None else floor, 2]
                           for x, floor in CANISTERS[self.stage]]
         for kind, x in ENEMIES[self.stage]:
-            if kind not in ('jelly', 'skimmer', 'hanger', 'splitter', 'stinger') and (
+            if kind != 'jelly' and kind not in FLYING_SPECIALISTS and (
                     self.terrain.pit_at(x) is not None or self.terrain.water_at(x)[1] is not None):
                 continue
-            self.spawn(kind, x, reinforcement=False)
+            unit = self.spawn(kind, x, reinforcement=False)
+            if kind not in FLYING_SPECIALISTS and kind != 'jelly' and self.box(unit).collidelist(self.cover) >= 0:
+                self.units.pop()
         for kind, x in PATROLS[self.stage]:
             if kind in ('rusher', 'spitter', 'roller', 'sniper', 'heavy') and (
                     self.terrain.pit_at(x) is not None or self.terrain.water_at(x)[1] is not None):
@@ -149,7 +159,7 @@ class Encounter:
         deck = self.floor(x, floor)
         height = SPECIALISTS[kind].size[1] if kind in SPECIALISTS else 52
         elevation = (165 if kind == 'hanger' else
-                     108 if kind in ('jelly', 'skimmer', 'stinger', 'splitter') else height / 2)
+                     116 if kind in ('jelly', *FLYING_SPECIALISTS) else height / 2)
         # Equal-tier difficulty baseline on 'medium' (1.35x); scales via DifficultySpec on easy/hard.
         stage_hp = HEALTH[kind] * 1.35 * self.diff_spec.mob_hp_mult * (1.0 + self.stage * self.diff_spec.stage_hp_ramp)
         unit = self.add(kind, x, deck.top - elevation, stage_hp)
@@ -157,12 +167,12 @@ class Encounter:
         skin = stage_skin_for(self.stage, kind)
         if skin:
             unit['skin'] = skin
-        if kind in ('bulwark', 'sentry', 'burrower', 'sapper', 'rusher', 'roller', 'sniper', 'heavy') and deck.top == self.terrain.floor_y(x):
+        if kind in ('bulwark', 'sentry', *GROUND_SPECIALISTS) and deck.top == self.terrain.floor_y(x):
             unit['follows_ground'] = True
         patrol = 268 if kind == 'burrower' else 145
         unit['left'] = max(x - patrol, deck.left + 13)
         unit['right'] = min(x + patrol, deck.right - 13)
-        if kind in ('rusher', 'roller') and unit.get('follows_ground'):
+        if kind in DASH_SPECIALISTS and unit.get('follows_ground'):
             unit['left'], unit['right'] = x - 185, x + 185
         if reinforcement:
             unit['arrives'] = self.clock + 35
@@ -180,7 +190,7 @@ class Encounter:
                     next=0, fire=0, dx=-1., dy=0., attack=0, facing=-1, dash_until=0,
                     hit=-1000, frozen_until=0, phase=1, recoil=0, arrives=0)
         if kind == 'bulwark':
-            unit.update(armor=3, armor_hit=-1000, open_until=0)
+            unit.update(armor=3, armor_hit=-1000, open_until=0, shield_cycle_start=self.clock)
         self.units.append(unit)
         return unit
 
@@ -209,10 +219,23 @@ class Encounter:
         if canister[2]:
             self.effect('cover', point, (222, 156, 91))
             return
-        self.effect('evac_blast', point, (255, 155, 75), heavy=True, element='fire')
+        self.effect('evac_canister_blast', point, (255, 132, 42), heavy=True, element='fire')
+        self.pending_hitstop = max(self.pending_hitstop, 2)
+        dt = getattr(self, 'destructible_terrain', None)
+        if dt is not None:
+            dt.shockwaves.append([point[0], point[1] + 6, 175.0, (255, 138, 48), self.clock, 26])
+            dt._spawn_debris(point[0], point[1], 14, (220, 68, 44), self.clock, speed_scale=1.35)
         for unit in self.units:
-            if unit['hp'] > 0 and math.dist(point, (unit['x'], unit['y'])) <= 85:
-                self.damage(unit, 4, self.box(unit).center, (255, 176, 80), 'fire', credit=credit)
+            if unit['hp'] > 0 and math.dist(point, (unit['x'], unit['y'])) <= 135:
+                self.damage(unit, 6, self.box(unit).center, (255, 156, 64), 'fire', credit=credit)
+        for crate in getattr(self, 'destructibles', ()):
+            if crate[1] > 0 and math.dist(point, crate[0].center) <= 130:
+                self.damage_destructible(crate, 4, crate[0].center)
+        # Chain-detonate nearby fuel canisters for dramatic multi-barrel explosions!
+        for other in self.canisters:
+            if other is not canister and other[2] > 0:
+                if math.dist(point, self.canister_box(other).center) <= 150:
+                    self.damage_canister(other, other[2], credit=credit)
 
     def call_airstrike(self, operator):
         candidates = (box for kind, enemy, box in operator.enemy_targets(operator.x, AIRSTRIKE_REACH)
@@ -265,7 +288,11 @@ class Encounter:
         self._advance_sky_pods(alive)
         self._advance_boss_medpacks(alive)
         for unit in self.units:
-            if unit['hp'] <= 0 or self.clock < unit['arrives']:
+            if unit['hp'] <= 0:
+                continue
+            if unit.get('command_shield') and self.clock >= unit['command_shield_until']:
+                self.break_command_shield(unit, (unit['x'], unit['y']))
+            if self.clock < unit['arrives']:
                 continue
             target = min(alive, key=lambda actor: abs(actor.x - unit['x']) + abs(actor.y - unit['y']) * .35)
             distance = abs(target.x - unit['x'])
@@ -516,6 +543,12 @@ class Encounter:
         self.event_count += 1
         self.events.append((self.event_count, self.clock, kind, *point, color, heavy, element))
 
+    def break_command_shield(self, unit, point):
+        if unit.get('command_shield'):
+            unit['command_shield'] = False
+            unit['command_shield_hp'] = 0
+            self.effect('evac_shield_break', point, (139, 233, 254), heavy=True)
+
     def freeze(self, unit, duration, *, field=False):
         if not field and (unit['kind'] == 'boss' or unit.get('command_shield')):
             return
@@ -534,10 +567,16 @@ class Encounter:
         if unit['hp'] <= 0:
             return
         if unit.get('command_shield'):
-            if self.clock >= unit.get('block_again', 0):
+            absorbed = min(unit['command_shield_hp'], amount)
+            unit['command_shield_hp'] -= absorbed
+            amount -= absorbed
+            if unit['command_shield_hp'] <= 0:
+                self.break_command_shield(unit, point)
+            elif self.clock >= unit.get('block_again', 0):
                 self.effect('evac_shield_block', point, (136, 222, 249))
                 unit['block_again'] = self.clock + 12
-            return
+            if amount <= 0:
+                return
         if unit['kind'] == 'prism' and unit['fire']:
             self.interrupt_prism(unit)
             self.effect('evac_shield_break', point, (247, 164, 218))
@@ -617,13 +656,16 @@ class Encounter:
         distance = math.hypot(dx, dy)
         unit['hit_push'] = (round(dx / distance, 2), round(dy / distance, 2)) if distance else (-unit['facing'], 0)
         # Tactile knockback & brief hit-stagger for regular enemies (not stationary turrets or bosses).
+        # Stage-signature elites have poise: lighter knockback and never get stunlock-delayed out of attacking.
         if not heavy and unit['kind'] not in ('turret', 'mortar', 'burrower') and unit['hp'] > 0:
-            push_x = unit['hit_push'][0] * min(6.5, 2.2 + amount * 1.4)
+            signature = unit['kind'] in SIGNATURE_SPECIALISTS
+            push_scale = 0.35 if signature else 1.0
+            push_x = unit['hit_push'][0] * min(6.5, 2.2 + amount * 1.4) * push_scale
             new_x = max(unit.get('left', unit['x'] - 60), min(unit.get('right', unit['x'] + 60), unit['x'] + push_x))
             test_box = self.box({**unit, 'x': new_x})
             if test_box.collidelist(self.cover) < 0:
                 unit['x'] = new_x
-            if not unit.get('fire'):
+            if not signature and not unit.get('fire'):
                 unit['next'] = max(unit['next'], self.clock + 8)
         self.effect('boss_hit' if heavy else 'hit', point, color, heavy=heavy, element=element)
         if unit['hp'] == 0:
@@ -829,4 +871,5 @@ class Encounter:
                 'mech_missiles': [m.snapshot() for m in self.mech_missiles],
                 'destructible_terrain': self.destructible_terrain.snapshot(),
                 'frozen_crabs': [[x, *status] for x, status in self.frozen_crabs.items()],
+                'mushroom_bounce_tick': list(self.terrain_runtime.mushroom_bounce_tick),
                 'feedback': [event for event in self.events if left < event[3] < right]}

@@ -66,6 +66,7 @@ class EvacuationEnemyTests(unittest.TestCase):
         world.units = [guard]
         game.crabs.clear()
         box = world.box(guard)
+        initial_hp = guard['hp']
 
         def shoot(side):
             shot = Bullet(box.centerx + side * 58, box.centery, config.WEAPON_DEFS['pistol'], 'pistol')
@@ -73,15 +74,18 @@ class EvacuationEnemyTests(unittest.TestCase):
             self.assertIsNotNone(game.bullet_hit((shot.x, shot.y), box.center, shot))
 
         shoot(-1)
-        self.assertEqual((guard['armor'], guard['hp']), (2, 3))
+        self.assertEqual((guard['armor'], guard['hp']), (2, initial_hp))
         self.assertEqual(world.events[-1][2], 'evac_shield_block')
         shoot(1)
-        self.assertEqual((guard['armor'], guard['hp']), (2, 2))
+        self.assertEqual((guard['armor'], guard['hp']), (2, initial_hp - 1))
         game.x, game.y = guard['x'] - 95, box.bottom
-        world.advance([game])
+        for _ in range(12):
+            world.advance([game])
+            if guard['fire']:
+                break
         self.assertGreater(guard['fire'], world.clock)
         shoot(-1)
-        self.assertEqual((guard['armor'], guard['hp']), (2, 1))
+        self.assertEqual((guard['armor'], guard['hp']), (2, initial_hp - 2))
         while world.clock < guard['fire']:
             world.advance([game])
         lunge_x = guard['x']
@@ -95,11 +99,22 @@ class EvacuationEnemyTests(unittest.TestCase):
         world = game.encounter
         guard = next(unit for unit in world.units if unit['kind'] == 'bulwark')
         front = world.box(guard).midleft
+        initial_hp = guard['hp']
         world.damage(guard, 4, front, (255, 200, 70))
-        self.assertEqual((guard['armor'], guard['hp']), (0, 2))
+        self.assertEqual((guard['armor'], guard['hp']), (0, initial_hp - 1))
         self.assertEqual([row[2] for row in world.events], ['evac_shield_break', 'hit'])
         world.damage(guard, 1, front, (255, 200, 70))
-        self.assertEqual(guard['hp'], 1)
+        self.assertEqual(guard['hp'], initial_hp - 2)
+
+    def test_bulwark_shield_opens_without_waiting_for_a_nearby_player(self):
+        game = RunGun()
+        world = game.encounter
+        guard = next(unit for unit in world.units if unit['kind'] == 'bulwark')
+        self.assertTrue(shield_raised(guard, world.clock))
+        self.assertFalse(shield_raised(guard, world.clock + 90))
+        self.assertTrue(shield_raised(guard, world.clock + 165))
+        world.damage(guard, guard['armor'], world.box(guard).midleft, (255, 200, 70))
+        self.assertFalse(shield_raised(guard, world.clock + 165))
 
     def test_room_mortar_marks_the_lower_deck_and_lands_after_the_shooter_dies(self):
         room = RunGunRoom(player_slots=(1, 2))

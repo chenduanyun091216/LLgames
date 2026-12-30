@@ -2,7 +2,11 @@
 import json
 import unittest
 
+import pygame
+
+from game_core.modes.run_gun.art import FieldSurface
 from game_core.modes.run_gun.controls import SHOOT, USE
+from game_core.modes.run_gun.effect_art import draw_steam
 from game_core.modes.run_gun.finale_sorties import (
     COOLING_EXIT, COOLING_VALVES, COOLING_VENTS, LIFT_DOCK, LIFT_FLOOR, LIFT_LANES,
     TIDE_CODE, TIDE_EXIT, TIDE_SEALS, VALVE_HOLD, CoolingPump, EvacuationLift, TideChamber,
@@ -36,6 +40,23 @@ def pilot(scene):
 
 
 class FinaleSortiesTests(unittest.TestCase):
+    def test_steam_effect_rises_and_distinguishes_warning_from_eruption(self):
+        pygame.display.init()
+        if not pygame.display.get_surface():
+            pygame.display.set_mode((1, 1), pygame.HIDDEN)
+
+        def render(tick, active):
+            pixels = pygame.Surface((960, 540), pygame.SRCALPHA)
+            draw_steam(FieldSurface(pixels), 480, 440, 116, 108, tick, active=active)
+            return pixels
+
+        warning = render(0, False)
+        active = render(0, True)
+        moving = render(9, True)
+        self.assertGreater(warning.get_bounding_rect().height, 0)
+        self.assertGreater(active.get_bounding_rect().height, warning.get_bounding_rect().height * 1.5)
+        self.assertNotEqual(pygame.image.tobytes(active, 'RGBA'), pygame.image.tobytes(moving, 'RGBA'))
+
     def test_reading_an_older_pump_snapshot_keeps_its_scene_and_progress(self):
         old = Sortie(7)
         old.episode = CoolingPump()

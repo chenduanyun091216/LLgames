@@ -12,7 +12,7 @@ from ...controls import key_name
 from ...menu_dialogs import (_caption, _heading, _stats, action_pair, centered_panel, pause_layout,
                              pause_scoreboard_rect, results_panel)
 from ...menu_style import BRASS, DANGER, DANGER_EDGE, EDGE, GOLD, INK, MUTED, PAPER
-from ...menu_ui import _art, _button, _hold_button, _panel, _text
+from ...menu_ui import ENTRANCE_SHORTCUTS, _art, _button, _hold_button, _panel, _text
 from ...render import RenderSurface
 from . import BACKDROPS, FISHER_NAME
 from .controls import INTERACT, sortie_actions
@@ -87,6 +87,14 @@ def entry_layout(count):
     return panel, rows
 
 
+_ENTRY_ICONS = {
+    ENTRANCE_SHORTCUTS['single']: 'single',
+    ENTRANCE_SHORTCUTS['create']: 'create',
+    ENTRANCE_SHORTCUTS['join']: 'join',
+    pygame.K_ESCAPE: 'home',
+}
+
+
 def draw_entry(game, title, options, selected, panel, rows):
     screen = config.SCR
     _scene(BACKDROPS[0], (0, 0, *screen.get_size()), 170)
@@ -114,7 +122,7 @@ def draw_entry(game, title, options, selected, panel, rows):
             hint = 'Enter' if active else ''
         else:
             hint = 'Esc' if key == pygame.K_ESCAPE else pygame.key.name(key)
-        _button(game, rect, label, primary=active, hint=hint)
+        _button(game, rect, label, primary=active, hint=hint, icon=_ENTRY_ICONS.get(key))
 
 
 def picker_layout():

@@ -2,6 +2,9 @@
 from dataclasses import dataclass
 import pygame
 
+COMMAND_SHIELD_HP = 16
+COMMAND_SHIELD_TICKS = 480
+
 
 @dataclass(frozen=True)
 class Operation:
@@ -132,7 +135,11 @@ class Operations:
             unit = world.spawn(kind, spec.gate - offset, floor=actor.y)
             unit['operation'] = self.index
             if spec.task == 'command' and i == 0:
-                unit['command_shield'] = True
+                unit.update(command_shield=True, command_shield_hp=COMMAND_SHIELD_HP,
+                            command_shield_max=COMMAND_SHIELD_HP,
+                            command_shield_until=world.clock + COMMAND_SHIELD_TICKS)
+                if unit['kind'] == 'bulwark':
+                    unit['armor'] = 0
                 unit['hp'] = unit['max_hp'] = max(14 * world.hp_scale, unit['max_hp'] * 3)
             # A sentry may pace up to the shutter; a patrol cannot retreat behind it.
             unit['right'] = min(unit['right'], spec.gate - 50)
@@ -181,9 +188,9 @@ class Operations:
             else:
                 self.remaining = sum(unit['hp'] > 0 for unit in squad if unit is not chief)
                 if self.remaining == 0 and chief['command_shield']:
-                    chief['command_shield'] = False
+                    world.break_command_shield(chief, (chief['x'], chief['y']))
+                if not chief['command_shield']:
                     self.wave = 2
-                    world.effect('evac_shield_break', (chief['x'], chief['y']), (139, 233, 254), heavy=True)
                 if chief['hp'] > 0:
                     return
         elif spec.task == 'assault':
@@ -238,5 +245,5 @@ class Operations:
         if self.current.task == 'recover':
             return f'按 {use} 拾取电芯' if self.carrier is None else f'送回接线座 · 按 {use} 接通'
         if self.current.task == 'command':
-            return f'先击破护卫   余 {self.remaining}' if self.wave == 1 else '护盾已破 · 击败指挥官'
+            return f'击碎护盾或击破护卫   余 {self.remaining}' if self.wave == 1 else '护盾已破 · 击败指挥官'
         return f'靠近护送探机   {min(100, round(self.travel / 535 * 100))}%'

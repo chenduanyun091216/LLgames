@@ -102,7 +102,7 @@ def _panel(game, rect, *, selected=False, fill=SURFACE, radius=8, edge=None, alp
 
 
 def _button(game, rect, label, *, active=False, primary=False, style=None, hint='', font=None,
-            min_keycap_width=18):
+            min_keycap_width=18, icon=None):
     style = style or ('primary' if primary else 'selected' if active else 'normal')
     hovered = rect.collidepoint(game.cursor_pos)
     fill, edge, color = button_colors(style, highlighted=hovered)
@@ -118,7 +118,19 @@ def _button(game, rect, label, *, active=False, primary=False, style=None, hint=
         palette = keycaps.PRIMARY_KEYS if style == 'primary' else keycaps.MENU_KEYS
         keycaps.draw_keycap(config.SCR, hint, cap, palette=palette)
         label_rect.w = cap.left - label_rect.x - 4
-    _text(game, label, label_rect, font=font, color=color, align='center')
+    align = 'center'
+    center_ink_y = False
+    if icon and rect.w >= 72:
+        icon_size = min(24, max(16, rect.h - 22))
+        icon_box = pygame.Rect(rect.x + 18, rect.y + 4, icon_size, rect.h - 8)
+        _draw_entrance_icon(icon, icon_box, tone='dark' if style == 'primary' else 'gold',
+                            max_size=icon_size)
+        right = label_rect.right
+        label_rect.x = icon_box.right + 12
+        label_rect.w = max(0, right - label_rect.x)
+        align = 'left'
+        center_ink_y = True
+    _text(game, label, label_rect, font=font, color=color, align=align, center_ink_y=center_ink_y)
 
 
 def _hold_button(game, rect, label, *, hint='N', font=None, style='danger'):
@@ -437,8 +449,8 @@ def _icon_rounded_polygon(surface, points, radius, color):
             _icon_capsule(surface, points[i], points[(i + 1) % len(points)], radius, color)
 
 
-@lru_cache(maxsize=32)
-def _entrance_icon_surface(key, size):
+@lru_cache(maxsize=64)
+def _entrance_icon_surface(key, size, tone='gold'):
     canvas = max(96, size * 4)
     s = canvas / 100.0
     p = lambda x, y: (x * s, y * s)
@@ -486,27 +498,41 @@ def _entrance_icon_surface(key, size):
         _icon_polyline(mask, (p(41, 56), p(30, 70), p(17, 76)), 4.6 * s, white)
         _icon_capsule(mask, p(12, 32), p(29, 32), 2.8 * s, white)
         _icon_capsule(mask, p(17, 43), p(27, 43), 2.5 * s, white)
+    elif key == 'home':
+        # Pitched roof silhouette with a centered doorway cutout.
+        _icon_polyline(mask, (p(15, 50), p(50, 18), p(85, 50)), 5.2 * s, white)
+        walls = (p(26, 45), p(50, 24), p(74, 45), p(74, 81), p(26, 81))
+        _icon_rounded_polygon(mask, walls, 3.8 * s, white)
+        door = (p(42, 86), p(42, 58), p(58, 58), p(58, 86))
+        _icon_rounded_polygon(mask, door, 3.0 * s, clear)
+
+    if tone == 'dark':
+        top_rgb, bottom_rgb = (18, 46, 50), PAPER
+        shadow_rgba, shadow_offset = (255, 236, 184, 70), (0, round(1.5 * s))
+    else:
+        top_rgb, bottom_rgb = (255, 245, 206), (207, 158, 84)
+        shadow_rgba, shadow_offset = (4, 20, 24, 145), (round(1.5 * s), round(3.5 * s))
 
     gradient = pygame.Surface((1, canvas), pygame.SRCALPHA)
     for y in range(canvas):
-        color = pygame.Color(255, 245, 206).lerp((207, 158, 84), y / max(1, canvas - 1))
+        color = pygame.Color(*top_rgb).lerp(bottom_rgb, y / max(1, canvas - 1))
         gradient.set_at((0, y), color)
     ink = pygame.transform.scale(gradient, (canvas, canvas))
     ink.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
 
     shadow = pygame.Surface((canvas, canvas), pygame.SRCALPHA)
-    shadow.fill((4, 20, 24, 145))
+    shadow.fill(shadow_rgba)
     shadow.blit(mask, (0, 0), special_flags=pygame.BLEND_RGBA_MULT)
 
     composed = pygame.Surface((canvas, canvas), pygame.SRCALPHA)
-    composed.blit(shadow, (round(1.5 * s), round(3.5 * s)))
+    composed.blit(shadow, shadow_offset)
     composed.blit(ink, (0, 0))
     return pygame.transform.smoothscale(composed, (size, size))
 
 
-def _draw_entrance_icon(key, box):
+def _draw_entrance_icon(key, box, *, tone='gold', max_size=26):
     target = config.SCR
-    logical_size = min(26, box.w, box.h)
+    logical_size = min(max_size, box.w, box.h)
     if logical_size <= 0:
         return
     if isinstance(target, RenderSurface):
@@ -514,10 +540,10 @@ def _draw_entrance_icon(key, box):
         size = min(target.length(logical_size), pixels.w, pixels.h)
         if size <= 0:
             return
-        icon = _entrance_icon_surface(key, size)
+        icon = _entrance_icon_surface(key, size, tone=tone)
         target.blit_pixels(icon, icon.get_rect(center=pixels.center).topleft)
     else:
-        icon = _entrance_icon_surface(key, logical_size)
+        icon = _entrance_icon_surface(key, logical_size, tone=tone)
         target.blit(icon, icon.get_rect(center=box.center).topleft)
 
 

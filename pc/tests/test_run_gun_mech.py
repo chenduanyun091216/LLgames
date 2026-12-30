@@ -11,9 +11,10 @@ from game_core import config
 from game_core.asset_loader import image_asset
 from game_core.modes.run_gun.art import draw_scene
 from game_core.modes.run_gun.game import RunGun
+from game_core.modes.run_gun.hud import _mech_skills
 from game_core.modes.run_gun.mech import (BOARD_TICKS, DRIVE_TICKS, MAX_ARMOR, MAX_CRATER_DEPTH,
-                                          MECH_MISSILE_INTERVAL, MECH_RAM_DAMAGE, MECH_RAM_TICKS,
-                                          MECH_STOMP_DAMAGE)
+                                          MECH_MISSILE_INTERVAL, MECH_QUAKE_COOLDOWN, MECH_RAIL_COOLDOWN,
+                                          MECH_RAM_DAMAGE, MECH_RAM_TICKS, MECH_STOMP_DAMAGE)
 from game_core.modes.run_gun.room import RunGunRoom
 
 
@@ -25,6 +26,7 @@ class RunGunMechTests(unittest.TestCase):
 
     def _standby_mech(self, game):
         mech = game.encounter.mechs[0]
+        mech.variant = 'titan'
         mech.state = 'standby'
         mech.y = float(game.floor_y(mech.x))
         return mech
@@ -473,6 +475,23 @@ class RunGunMechTests(unittest.TestCase):
         self.assertEqual(mob['hp'], 0)
         self.assertGreaterEqual(MECH_RAM_DAMAGE, 8.0)
         self.assertEqual(tank['hp'], 25 - MECH_RAM_DAMAGE)
+
+
+    def test_titan_skill_cooldowns(self):
+        game = RunGun(0, auto_fire=False)
+        mech = self._standby_mech(game)
+        mech.board(game, game.encounter)
+        mech.rail_ready = 0
+        mech.quake_ready = 0
+        self.assertEqual(MECH_RAIL_COOLDOWN, 8 * 60)
+        self.assertEqual(MECH_QUAKE_COOLDOWN, 12 * 60)
+        self.assertTrue(mech.cast_railcannon(game, game.encounter))
+        self.assertEqual(mech.rail_ready - game.encounter.clock, 8 * 60)
+        self.assertTrue(mech.cast_seismic_overdrive(game, game.encounter))
+        self.assertEqual(mech.quake_ready - game.encounter.clock, 12 * 60)
+        skills = _mech_skills(mech)
+        self.assertEqual(skills[0].cooldown_ms, 8000)
+        self.assertEqual(skills[1].cooldown_ms, 12000)
 
 
 if __name__ == '__main__':

@@ -18,7 +18,8 @@ DESKTOP_MAX_EXPLOSIONS = 20
 DESKTOP_MAX_PARTICLES = 22
 DESKTOP_MAX_FRAGMENTS = 16
 MAX_CASINGS = 28
-RING_EVENTS = {'evac_blast': (88, 27), 'evac_grenade_blast': (90, 29), 'evac_fire_block': (72, 18),
+RING_EVENTS = {'evac_blast': (88, 27), 'evac_canister_blast': (162, 34),
+               'evac_grenade_blast': (90, 29), 'evac_fire_block': (72, 18),
                'evac_mortar_impact': (58, 17), 'evac_cover_break': (44, 16),
                'evac_rocket': (48, 17), 'evac_rifle_blast': (RIFLE_BLAST_RADIUS, 24),
                'evac_boss_phase': (100, 32), 'evac_cargo': (46, 26), 'evac_wave': (48, 24),
@@ -28,6 +29,7 @@ RING_EVENTS = {'evac_blast': (88, 27), 'evac_grenade_blast': (90, 29), 'evac_fir
 CAMERA_IMPULSES = {}
 KICK_TICKS = 11
 AIRSTRIKE_IMPACT_TICKS = 39
+CANISTER_BLAST_TICKS = 38
 
 
 class CombatFeedback:
@@ -38,6 +40,7 @@ class CombatFeedback:
         self.fragments = []
         self.casings = []
         self.airstrike_impacts = []
+        self.canister_blasts = []
         self.kick_at, self.kick_strength = -KICK_TICKS, 0
         self.kick_y_strength = 0
         self.clock = 0
@@ -97,6 +100,8 @@ class CombatFeedback:
         self.fragments[:] = [fragment for fragment in self.fragments if clock - fragment[0] < FEEDBACK_TICKS]
         self.airstrike_impacts[:] = [impact for impact in self.airstrike_impacts
                                      if clock - impact[0] < AIRSTRIKE_IMPACT_TICKS]
+        self.canister_blasts[:] = [blast for blast in self.canister_blasts
+                                   if clock - blast[0] < CANISTER_BLAST_TICKS]
         sounds = set()
         for number, at, kind, x, y, color, heavy, element in events:
             if number <= self.last_event:
@@ -124,6 +129,10 @@ class CombatFeedback:
                 continue
             if kind == 'evac_airstrike_impact':
                 self.airstrike_impacts.append((at, x, y, number))
+            elif kind == 'evac_canister_blast':
+                self.canister_blasts.append((at, x, y, number))
+                add_defeat_effect(explosions, particles, x, y - 6, heavy=True)
+                add_hit_effect(explosions, particles, x, y - 16, (255, 198, 92), True, element='fire')
             elif (touch and len(self.explosions) >= TOUCH_FULL_EXPLOSIONS) or len(self.explosions) >= DESKTOP_MAX_EXPLOSIONS:
                 if color is not None or kind == 'kill':
                     tint = color or ((137, 220, 255) if element == 'ice' else (255, 185, 70))
@@ -139,7 +148,7 @@ class CombatFeedback:
                 add_hit_effect(explosions, particles, x, y - 9, (255, 213, 133), True, element='fire')
             elif color is not None:
                 add_hit_effect(explosions, particles, x, y, color, heavy, element=element)
-            if kind in ('evac_blast', 'evac_grenade_blast', 'evac_rifle_blast',
+            if kind in ('evac_blast', 'evac_canister_blast', 'evac_grenade_blast', 'evac_rifle_blast',
                         'evac_shield_break', 'evac_cover_break', 'kill'):
                 self.fragments.append((at, x, y, number, element == 'ice'))
                 if len(self.fragments) > DESKTOP_MAX_FRAGMENTS:
@@ -178,6 +187,8 @@ class CombatFeedback:
     def draw(self, target):
         for start, x, y, seed in self.airstrike_impacts:
             draw_airstrike_impact(target, x, y, self.clock - start, seed)
+        for start, x, y, seed in self.canister_blasts:
+            draw_canister_explosion(target, x, y, self.clock - start, seed)
         for effect in self.explosions:
             t = effect.age / effect.life
             if effect.element == 'sniper_plasma':
@@ -223,6 +234,64 @@ class CombatFeedback:
             q_angle = (15 * round((angle % 360) / 15)) % 360
             q_fade = 64 * max(1, min(4, round(fade / 64))) if fade > 0 else 0
             effect_sprite(target, 'amber_bolt', cx, cy, 8, 3, angle=q_angle, opacity=q_fade, tint=(255, 218, 108))
+
+
+def draw_canister_explosion(target, x, y, age, seed):
+    """Violent multi-stage fuel canister detonation: flash, rising fireball, shockwaves, smoke plume & flying embers."""
+    if not 0 <= age < CANISTER_BLAST_TICKS:
+        return
+    frame = age // 2
+    # 1. Rising dark-ember smoke mushroom plume
+    smoke = max(0, age - 3)
+    if age >= 3:
+        smoke_fade = max(0.0, 1.0 - smoke / (CANISTER_BLAST_TICKS - 3))
+        effect_sprite(target, 'steam', x + ((seed % 3) - 1) * smoke * 0.45, y - 34 - smoke * 1.18,
+                      78 + frame * 4, 78 + frame * 5, tint=(138, 124, 118),
+                      opacity=round(220 * smoke_fade))
+        effect_sprite(target, 'steam', x - smoke * 0.6, y - 16 - smoke * 0.72,
+                      56 + frame * 3, 52 + frame * 3, tint=(168, 132, 108),
+                      opacity=round(165 * smoke_fade))
+    # 2. Ground shockwave dust + scorching orange blast wave
+    if age < 28:
+        wave_fade = (1.0 - age / 28.0) ** 1.1
+        effect_sprite(target, 'dust', x, y + 18, 124 + frame * 12, 40 + frame * 3,
+                      opacity=round(215 * wave_fade))
+        effect_sprite(target, 'water_aura', x, y + 10, 96 + frame * 16, 44 + frame * 5,
+                      opacity=round(238 * wave_fade), tint=(255, 138, 48))
+    # 3. Massive surging main fireball + twin flanking secondary fireballs
+    if age < 24:
+        flame = 102 + frame * 10
+        effect_sprite(target, 'blast', x, y - 18 - age * 0.95, flame, flame * 0.92,
+                      opacity=round(255 * min(1.0, (25 - age) / 13.0)))
+    if 2 <= age < 20:
+        sec_size = 56 + frame * 6
+        offset = 24 + age * 2.5
+        sec_alpha = round(225 * (20 - age) / 18.0)
+        for side in (-1, 1):
+            effect_sprite(target, 'blast', x + side * offset, y - 6 - age * 0.55,
+                          sec_size, sec_size * 0.88, opacity=sec_alpha)
+    # 4. Blinding initial core flash + horizontal blast tongues
+    if age < 8:
+        flash = 1.0 - age / 8.0
+        effect_sprite(target, 'muzzle', x, y - 10, round(136 * (1.0 + age * 0.08)),
+                      round(118 * (1.0 + age * 0.08)), opacity=round(255 * flash),
+                      tint=(255, 248, 212))
+        effect_sprite(target, 'muzzle', x - 30 - age * 3, y - 8, 132, 72, angle=180,
+                      opacity=round(240 * flash), tint=(255, 198, 92))
+        effect_sprite(target, 'muzzle', x + 30 + age * 3, y - 8, 132, 72, angle=0,
+                      opacity=round(240 * flash), tint=(255, 198, 92))
+    # 5. High-velocity flying burning embers & canister shrapnel streaks
+    if age < 22:
+        spark_fade = 1.0 - age / 22.0
+        for i in range(8):
+            heading = -2.98 + i * 0.42 + (seed % 5) * 0.05
+            vx, vy = math.cos(heading), math.sin(heading)
+            speed = 5.6 + (seed + i * 3) % 5
+            sx = x + vx * (16 + age * speed)
+            sy = y - 6 + vy * (14 + age * speed) + 0.17 * age * age
+            deg = -math.degrees(math.atan2(vy + 0.03 * age, vx))
+            effect_sprite(target, 'amber_bolt', sx, sy, 18, 6, angle=deg,
+                          opacity=round(245 * spark_fade), tint=(255, 184, 72))
 
 
 def draw_airstrike_impact(target, x, y, age, seed):
@@ -312,6 +381,14 @@ def draw_round(target, bullet):
     # Use painted PNG bolt trails for all primary/heavy/mech bullets (replaces opaque-surface raw circles!).
     art_name, length, height = PLAYER_ROUNDS.get(getattr(bullet, 'weapon_name', 'pistol'), ('amber_bolt', 26, 12))
     if getattr(bullet, 'mech_heavy', False):
+        if getattr(bullet, 'mech_style', None) == 'dualcore':
+            col = tuple(bullet.color)
+            effect_trail(target, 'cyan_bolt', bullet.x, bullet.y, dx, dy, 50, 11, tint=col)
+            effect_sprite(target, 'effects/skills/sniper-plasma.png', bullet.x, bullet.y, 20, 20,
+                          opacity=235, tint=col)
+            effect_sprite(target, 'effects/skills/radiation-hit.png', bullet.x + dx * 4, bullet.y + dy * 4, 14, 14,
+                          opacity=245, tint=(255, 244, 255))
+            return
         effect_trail(target, 'cyan_bolt', bullet.x, bullet.y, dx, dy, 42, 16, tint=tuple(bullet.color))
         return
     tint = tuple(bullet.color) if getattr(bullet, 'color', None) else None
@@ -413,14 +490,29 @@ def _fire_armor_frames(atlas):
 def draw_fire_shield(target, x, y, tick, low, hits=2):
     center_y = y - (22 if low else 33)
     scale = 0.86 if low else 1.0
-    pulse = .84 + .16 * math.sin(tick * .22)
-    size = 118 * scale
+    pulse = .90 + .10 * math.sin(tick * .22)
     count = max(1, int(hits))
-    effect_sprite(target, 'effects/skills/fire-aegis-aura.png', x, center_y, size, size,
-                  opacity=int(min(195, 92 + count * 38) * pulse))
-    orbit = 50 * scale
+    # Warm ember underglow so the shield pops clearly against both bright and dark backdrops.
+    glow_size = 114 * scale
+    effect_sprite(target, 'water_aura', x, center_y, glow_size, glow_size,
+                  opacity=int(min(135, 78 + count * 24) * pulse), tint=(255, 118, 42))
+    # Primary rotating flame ring for unmistakable fire-shield silhouette.
+    ring_size = 112 * scale
+    ring_angle = (tick * 2.2) % 360.0
+    effect_sprite(target, 'effects/skills/fire-armor-ring.png', x, center_y, ring_size, ring_size,
+                  angle=ring_angle, opacity=int(min(255, 200 + count * 26) * pulse))
+    # Crisp outer hex-aegis shell layered around the flame ring.
+    aura_size = 124 * scale
+    effect_sprite(target, 'effects/skills/fire-aegis-aura.png', x, center_y, aura_size, aura_size,
+                  opacity=int(min(245, 165 + count * 35) * pulse))
+    # Prominent orbiting shield-charge nodes (each node = 1 remaining block).
+    orbit = 54 * scale
+    node_w, node_h = 20 * scale, 26 * scale
     for n in range(count):
         a = tick * .09 + n * math.tau / count
-        effect_sprite(target, 'effects/skills/fire-aegis-node.png',
-                      x + math.cos(a) * orbit, center_y + math.sin(a) * orbit,
-                      12, 16, opacity=210)
+        nx = x + math.cos(a) * orbit
+        ny = center_y + math.sin(a) * orbit
+        effect_sprite(target, 'water_aura', nx, ny, 28 * scale, 28 * scale,
+                      opacity=155, tint=(255, 152, 56))
+        effect_sprite(target, 'effects/skills/fire-aegis-node.png', nx, ny,
+                      node_w, node_h, opacity=252)

@@ -148,6 +148,7 @@ class SideView:
         a.dodge_cd = me.get('dodge_cd', 0)
         a.melee_ticks = me.get('melee_ticks', 0)
         a.retries = world.get('retries', a.retries)
+        a.extra_life_until = world.get('extra_life_until', 0)
         a.score, a.cargo_secured = world.get('score', 0), world.get('cargo_secured', False)
         a.total_ticks = world.get('total_ticks', state['tick'])
         a.player.character=me.get('character')
@@ -224,6 +225,8 @@ class SideView:
                 x, y = points.get(('unit', unit.get('id')), (unit['x'], unit['y']))
                 a.encounter.units.append(dict(unit, kind=unit.get('variant', unit['kind']), x=x, y=y))
             a.encounter.frozen_crabs = {x: (since, until) for x, since, until in encounter.get('frozen_crabs', ())}
+            if 'mushroom_bounce_tick' in encounter:
+                a.encounter.terrain_runtime.mushroom_bounce_tick = list(encounter['mushroom_bounce_tick'])
             a.sync_combat_feedback(encounter.get('feedback', ()), audible=not away and not state['paused'])
             if not away and not state['paused']:
                 boss = a.encounter.boss

@@ -1,5 +1,6 @@
 """Pilotable Titan Mech Warrior and destructible terrain system for run_gun."""
 import math
+import random
 import pygame
 
 from ... import config
@@ -32,8 +33,13 @@ MECH_RAM_SPEED = 600.0
 MECH_RAM_DAMAGE = 8.0         # Massive impact damage when ramming into enemy units
 MECH_FIRE_COOLDOWN_TICKS = 20 # Heavy, rhythmic twin plasma autocannon (~3 shots/sec)
 MECH_MISSILE_INTERVAL = 120   # 2.0s passive homing torpedo missile
-MECH_RAIL_COOLDOWN = 9 * 60   # 9s Skill 1: Siege Railcannon
-MECH_QUAKE_COOLDOWN = 14 * 60 # 14s Skill 2: Seismic Overdrive
+MECH_RAIL_COOLDOWN = 8 * 60          # 8s Skill 1 (U): Siege Railcannon
+MECH_QUAKE_COOLDOWN = 12 * 60        # 12s Skill 2 (I): Seismic Overdrive
+DUALCORE_RAIL_COOLDOWN = 8 * 60      # 8s per charge for Skill 1 (U): Dual-Core Short Laser
+DUALCORE_RAIL_CHARGES = 3            # 3 independent charges for Dual-Core Skill 1 (U)
+DUALCORE_RAIL_RANGE = 260.0          # Short-range twin-helix laser burst
+DUALCORE_FLIGHT_COOLDOWN = 15 * 60   # 15s Skill 2 (I): Aurora Flight
+MECH_FLIGHT_TICKS = 8 * 60
 MECH_NAMEPLATE_MS = 2200
 
 # Destructible map object tuning (barriers/壁板 are indestructible!)
@@ -570,7 +576,8 @@ class MechMissile:
 class TitanMech:
     """A deployable, pilotable Titan Mech Warrior unit in a run_gun stage."""
 
-    def __init__(self, mech_id, x, floor_y):
+    def __init__(self, mech_id, x, floor_y, variant='titan'):
+        self.variant = variant
         self.id = mech_id
         self.x = float(x)
         self.y = float(floor_y)
@@ -588,8 +595,11 @@ class TitanMech:
         self.energy_until = 0
         self.last_shot_tick = -100
         self.next_missile_tick = 0
+        self.resonance_hits = 0
         self.rail_ready = 0
+        self.rail_charges_ready = [0] * DUALCORE_RAIL_CHARGES
         self.quake_ready = 0
+        self.flight_until = 0
         self.ram_ticks = 0
         self.ram_cd = 0
         self.ram_dir = 1
@@ -599,6 +609,7 @@ class TitanMech:
         self.hovering = False
         self.barrel_toggle = 0
         self.transform_tick = -1000
+        self.hurt_blink_until = 0
         self.eject_lock_until = 0
         self.eject_hold_ticks = 0
 
@@ -642,6 +653,7 @@ class TitanMech:
         self.energy_until = encounter.clock + max(1, self.energy_remaining)
         self.next_missile_tick = encounter.clock + MECH_MISSILE_INTERVAL
         self.rail_ready = encounter.clock + 15
+        self.rail_charges_ready = [encounter.clock + 15] * DUALCORE_RAIL_CHARGES
         self.quake_ready = encounter.clock + 15
         self.transform_tick = encounter.clock
         self.eject_lock_until = encounter.clock + 24
@@ -680,6 +692,7 @@ class TitanMech:
         self.stomping = False
         self.stomp_hit_ids.clear()
         self.hovering = False
+        self.flight_until = 0
         self.ram_ticks = 0
         _, accent, glow = mech_palette(self.pilot_character)
         if retire:
@@ -750,6 +763,20 @@ class TitanMech:
             self.eject(actor, encounter, explode=(self.armor <= 0))
             return
 
+        if self.flight_until and clock >= self.flight_until:
+            self.flight_until = 0
+            # Ensure mech is not left embedded inside solid cover when free-flight ends.
+            for wall in encounter.cover:
+                if wall.left - 24 < actor.x < wall.right + 24 and wall.top < actor.y and actor.y - 84 < wall.bottom:
+                    actor.y = float(wall.top)
+                    self.y = actor.y
+                    break
+            encounter.shots.clear()
+            encounter.effect('evac_boss_phase', (self.x, self.y - 40), (55, 205, 255), heavy=True)
+            encounter.destructible_terrain.shockwaves.append(
+                [self.x, self.y - 40, 650.0, (55, 205, 255), clock, 26, 'aurora_clear']
+            )
+
         if self.ram_cd > 0:
             self.ram_cd -= 1
 
@@ -787,7 +814,7 @@ class TitanMech:
                     encounter.effect('evac_blast', box.center, accent)
 
         # Passive skill: launch 1 homing torpedo missile every 2.0s while piloted
-        if clock >= self.next_missile_tick:
+        if self.variant != 'dualcore' and clock >= self.next_missile_tick:
             self.next_missile_tick = clock + MECH_MISSILE_INTERVAL
             credit = attack_credit(actor.player, actor.player.character)
             _, accent, glow = mech_palette(self.pilot_character)
@@ -798,6 +825,20 @@ class TitanMech:
                 MechMissile(launch_x, shoulder_y, self.facing, clock, credit, glow, owner_slot=actor.slot)
             )
             encounter.effect('evac_rocket', (launch_x, shoulder_y), accent)
+
+    def register_resonance_hit(self, actor, encounter):
+        """Four cannon hits charge twin seeking bolts, at most once per two seconds."""
+        self.resonance_hits = min(4, self.resonance_hits + 1)
+        if self.resonance_hits < 4 or encounter.clock < self.next_missile_tick:
+            return
+        self.resonance_hits = 0
+        self.next_missile_tick = encounter.clock + MECH_MISSILE_INTERVAL
+        credit = attack_credit(actor.player, actor.player.character)
+        for offset, color in ((-7, (55, 205, 255)), (7, (255, 65, 75))):
+            encounter.mech_missiles.append(MechMissile(
+                self.x - self.facing * 8, self.y - 70 + offset, self.facing,
+                encounter.clock, credit, color, owner_slot=actor.slot))
+        encounter.effect('evac_rocket', (self.x, self.y - 70), (55, 205, 255))
 
     def start_ram(self, actor, encounter):
         if self.ram_cd > 0 or self.ram_ticks > 0:
@@ -827,12 +868,13 @@ class TitanMech:
         clock = encounter.clock
         # Stomp is an offensive skill: grant brief impact invulnerability so landing on enemies never hurts the mech.
         actor.safe_until = max(actor.safe_until, clock + MECH_STOMP_GRACE_TICKS)
-        point = (self.x, self.y - 8)
+        point = (self.x, self.y - 6)
         _, accent, glow = mech_palette(self.pilot_character)
         encounter.effect('evac_blast', point, accent, heavy=True)
         encounter.destructible_terrain.shockwaves.append(
-            [self.x, self.y - 6, 150.0, accent, clock, 22]
+            [self.x, self.y - 4, 185.0, accent, clock, 26, 'stomp']
         )
+        encounter.destructible_terrain._spawn_debris(self.x, self.y - 4, 12, (196, 152, 92), clock, speed_scale=1.25)
         # Clear nearby enemy bullets
         encounter.shots[:] = [s for s in encounter.shots if math.dist(point, s[:2]) > 95]
         # Damage nearby enemies (avoid double-hitting targets already crushed mid-dive)
@@ -861,22 +903,28 @@ class TitanMech:
         ax, ay = aim
         length = math.hypot(ax, ay) or 1.0
         ax, ay = ax / length, ay / length
-        shoulder_x = self.x + self.facing * 12.0
+        shoulder_x = self.x + self.facing * (28.0 if self.variant == 'dualcore' else 12.0)
         crouching = getattr(actor, 'crouching', False) and actor.grounded and self.ram_ticks <= 0
-        shoulder_y = self.y - (36.5 if crouching else 55.5)
+        shoulder_y = self.y - ((42.0 if crouching else 61.0) if self.variant == 'dualcore' else (36.5 if crouching else 55.5))
         muzzle = (shoulder_x + ax * 33.0, shoulder_y + ay * 33.0)
         bearing = math.degrees(math.atan2(ax, -ay))
         _, accent, glow = mech_palette(self.pilot_character)
+        if self.variant == 'dualcore':
+            accent, glow = (255, 65, 75), (55, 205, 255)
         credit = attack_credit(actor.player, actor.player.character)
 
-        for spread_deg in (-2.6, 2.6):
+        dualcore_colors = ((55, 205, 255), (255, 65, 75)) if self.barrel_toggle else ((255, 65, 75), (55, 205, 255))
+        for idx, spread_deg in enumerate((-2.6, 2.6)):
             shot = Bullet(*muzzle, config.WEAPON_DEFS['rifle'], 'rifle',
                           actor.player.character, angle=bearing + spread_deg)
             shot.speed = 13.0
             shot.damage = 1.5
             shot.radius = 8
-            shot.color = glow
+            shot.color = dualcore_colors[idx] if self.variant == 'dualcore' else glow
             shot.mech_heavy = True
+            if self.variant == 'dualcore':
+                shot.mech_style = 'dualcore'
+                shot.mech_resonance = self
             shot.combat_credit = credit
             shot.spawn_time = now
             shot.max_lifetime = 1400
@@ -886,38 +934,67 @@ class TitanMech:
         encounter.effect('shell_eject', (shoulder_x, shoulder_y - 4), heavy=self.facing > 0)
         return True
 
+    def rail_cooldown_ticks(self):
+        return DUALCORE_RAIL_COOLDOWN if self.variant == 'dualcore' else MECH_RAIL_COOLDOWN
+
+    def quake_cooldown_ticks(self):
+        return DUALCORE_FLIGHT_COOLDOWN if self.variant == 'dualcore' else MECH_QUAKE_COOLDOWN
+
+    def rail_status(self, clock):
+        """Return (ready_count, next_ready_tick) for Skill 1 (U)."""
+        if self.variant == 'dualcore':
+            ready_count = sum(1 for t in self.rail_charges_ready if t <= clock)
+            return ready_count, min(self.rail_charges_ready)
+        return (1 if self.rail_ready <= clock else 0), self.rail_ready
+
     def cast_railcannon(self, actor, encounter):
-        """Skill 1 (U): Siege Railcannon — screen-piercing beam that carves through walls & enemies!"""
+        """Skill 1 (U): Titan Siege Railcannon (long beam) / Dual-Core Short Laser (3 independent charges)."""
         clock = encounter.clock
-        if clock < self.rail_ready:
-            return False
-        self.rail_ready = clock + MECH_RAIL_COOLDOWN
+        is_dualcore = self.variant == 'dualcore'
+        if is_dualcore:
+            open_idx = next((i for i, t in enumerate(self.rail_charges_ready) if t <= clock), None)
+            if open_idx is None:
+                return False
+            self.rail_charges_ready[open_idx] = clock + self.rail_cooldown_ticks()
+            self.rail_ready = min(self.rail_charges_ready)
+        else:
+            if clock < self.rail_ready:
+                return False
+            self.rail_ready = clock + self.rail_cooldown_ticks()
         ax, ay = actor.aim_direction()
         length = math.hypot(ax, ay) or 1.0
         ax, ay = ax / length, ay / length
         crouching = getattr(actor, 'crouching', False) and actor.grounded and self.ram_ticks <= 0
-        pivot_y = self.y - (36.5 if crouching else 55.5)
-        start = (self.x + self.facing * 12.0 + ax * 33.0, pivot_y + ay * 33.0)
-        end = (start[0] + ax * 680, start[1] + ay * 680)
+        pivot_y = self.y - ((42.0 if crouching else 61.0) if is_dualcore else (36.5 if crouching else 55.5))
+        pivot_x = self.x + self.facing * (28.0 if is_dualcore else 12.0)
+        start = (pivot_x + ax * 33.0, pivot_y + ay * 33.0)
+        beam_range = DUALCORE_RAIL_RANGE if is_dualcore else 680.0
+        end = (start[0] + ax * beam_range, start[1] + ay * beam_range)
         _, accent, glow = mech_palette(self.pilot_character)
+        if is_dualcore:
+            accent, glow = (255, 65, 75), (55, 205, 255)
         credit = attack_credit(actor.player, actor.player.character)
 
-        encounter.destructible_terrain.rail_beams.append(
-            [start[0], start[1], end[0], end[1], glow, clock, 24]
-        )
+        beam = [start[0], start[1], end[0], end[1], glow, clock, 20 if is_dualcore else 32]
+        if is_dualcore:
+            beam.append('dualcore')
+        encounter.destructible_terrain.rail_beams.append(beam)
         encounter.effect('evac_blast', start, glow, heavy=True)
+        if is_dualcore:
+            encounter.effect('evac_wave', start, accent, heavy=True)
         encounter.effect('laser', start)
 
         # Piercing damage to enemies along the beam
-        for kind, target, box in actor.enemy_targets((start[0] + end[0]) / 2, 420):
-            seg = box.inflate(28, 28).clipline(start, end)
+        search_reach = (beam_range / 2.0 + 80.0) if is_dualcore else 420.0
+        for kind, target, box in actor.enemy_targets((start[0] + end[0]) / 2, search_reach):
+            seg = box.inflate(34, 34).clipline(start, end)
             if seg:
                 actor.apply_shot_hit(kind, target, box, seg[0], 5.5, glow,
                                      actor.player.character, credit=credit)
         # Shatter destructible map objects along the beam
         encounter.destructible_terrain.damage_beam(encounter, start, end, 14.0, clock=clock)
         # Recoil pushback
-        actor.vx = -ax * 140.0
+        actor.vx = -ax * (65.0 if is_dualcore else 140.0)
         return True
 
     def cast_seismic_overdrive(self, actor, encounter):
@@ -925,20 +1002,30 @@ class TitanMech:
         clock = encounter.clock
         if clock < self.quake_ready:
             return False
-        self.quake_ready = clock + MECH_QUAKE_COOLDOWN
-        point = (self.x, self.y - 28)
+        self.quake_ready = clock + self.quake_cooldown_ticks()
+        if self.variant == 'dualcore':
+            self.flight_until = clock + MECH_FLIGHT_TICKS
+            self.stomping = False
+            self.ram_ticks = 0
+            actor.y -= 8.0
+            actor.vy = 0.0
+            actor.grounded = False
+            encounter.effect('evac_boss_phase', (self.x, self.y - 40), (55, 205, 255), heavy=True)
+            return True
+        point = (self.x, self.y - 10)
         _, accent, glow = mech_palette(self.pilot_character)
         credit = attack_credit(actor.player, actor.player.character)
 
-        encounter.effect('evac_boss_phase', point, accent, heavy=True)
-        encounter.effect('evac_blast', point, glow, heavy=True)
+        encounter.effect('evac_boss_phase', (self.x, self.y - 26), accent, heavy=True)
+        encounter.effect('evac_canister_blast', point, accent, heavy=True, element='fire')
         encounter.destructible_terrain.shockwaves.append(
-            [self.x, self.y - 26, 245.0, accent, clock, 28]
+            [point[0], point[1] + 6, 285.0, accent, clock, 36, 'quake']
         )
+        encounter.destructible_terrain._spawn_debris(self.x, self.y - 4, 20, (235, 168, 76), clock, speed_scale=1.55)
         # Wipe nearby enemy shots in a moderate radius
         encounter.shots[:] = [s for s in encounter.shots if math.dist(point, s[:2]) > 180]
         # Damage & briefly stun enemies in radius
-        for kind, target, box in actor.enemy_targets(self.x, 220):
+        for kind, target, box in actor.enemy_targets(point[0], 220):
             pt = near_point(box, point)
             if math.dist(point, pt) <= 175:
                 actor.apply_shot_hit(kind, target, box, pt, 4.5, accent,
@@ -953,7 +1040,8 @@ class TitanMech:
     def take_hit(self, actor, encounter, point):
         """Absorb a hit with mech armor plates; explode & eject if depleted."""
         self.armor = max(0, self.armor - 1)
-        actor.safe_until = max(actor.safe_until, encounter.clock + MECH_HURT_INVULN_TICKS)
+        self.hurt_blink_until = encounter.clock + MECH_HURT_INVULN_TICKS
+        actor.safe_until = max(actor.safe_until, self.hurt_blink_until)
         _, accent, glow = mech_palette(self.pilot_character)
         encounter.effect('evac_shield_block', point, glow, heavy=(self.armor == 0))
         # Retaliatory energy pulse clears immediate point-blank bullets
@@ -964,6 +1052,7 @@ class TitanMech:
     def snapshot(self):
         return {
             'id': self.id,
+            'variant': self.variant,
             'x': round(self.x, 1),
             'y': round(self.y, 1),
             'drop_y': round(self.drop_y, 1),
@@ -979,21 +1068,26 @@ class TitanMech:
             'energy_until': self.energy_until,
             'last_shot_tick': self.last_shot_tick,
             'next_missile_tick': self.next_missile_tick,
+            'resonance_hits': self.resonance_hits,
             'rail_ready': self.rail_ready,
+            'rail_charges_ready': list(self.rail_charges_ready),
             'quake_ready': self.quake_ready,
+            'flight_until': self.flight_until,
             'ram_ticks': self.ram_ticks,
             'stomping': self.stomping,
             'hovering': self.hovering,
             'transform_tick': self.transform_tick,
+            'hurt_blink_until': self.hurt_blink_until,
         }
 
     def load_snapshot(self, data):
-        for key in ('x', 'y', 'drop_y', 'state', 'facing', 'pilot_slot', 'pilot_character',
+        for key in ('variant', 'x', 'y', 'drop_y', 'state', 'facing', 'pilot_slot', 'pilot_character',
                     'boarding_slot', 'boarding_since', 'armor', 'max_armor', 'energy_remaining',
-                    'energy_until', 'last_shot_tick', 'next_missile_tick', 'rail_ready', 'quake_ready', 'ram_ticks',
-                    'stomping', 'hovering', 'transform_tick'):
+                    'energy_until', 'last_shot_tick', 'next_missile_tick', 'resonance_hits', 'rail_ready',
+                    'rail_charges_ready', 'quake_ready', 'flight_until', 'ram_ticks',
+                    'stomping', 'hovering', 'transform_tick', 'hurt_blink_until'):
             if key in data:
-                setattr(self, key, data[key])
+                setattr(self, key, list(data[key]) if key == 'rail_charges_ready' else data[key])
 
 
 def spawn_stage_mechs(stage, terrain, length):
@@ -1002,7 +1096,7 @@ def spawn_stage_mechs(stage, terrain, length):
     mid_x = max(early_x + 1500, int(length * 0.44))
     late_x = max(mid_x + 1500, min(length - 1650, int(length * 0.72)))
     spots = (early_x, mid_x, late_x)
-    return [TitanMech(i, x, terrain.floor_y(x)) for i, x in enumerate(spots)]
+    return [TitanMech(i, x, terrain.floor_y(x), random.choice(('titan', 'dualcore'))) for i, x in enumerate(spots)]
 
 
 def summon_mech(encounter, x, facing=1):
@@ -1010,7 +1104,7 @@ def summon_mech(encounter, x, facing=1):
     drop_x = max(80.0, min(encounter.length - 120.0, float(x) + facing * 72.0))
     floor_y = float(encounter.destructible_terrain.floor_y(drop_x))
     next_id = max((m.id for m in encounter.mechs), default=-1) + 1
-    mech = TitanMech(next_id, drop_x, floor_y)
+    mech = TitanMech(next_id, drop_x, floor_y, random.choice(('titan', 'dualcore')))
     mech.state = 'dropping'
     mech.drop_y = -90.0
     encounter.mechs.append(mech)

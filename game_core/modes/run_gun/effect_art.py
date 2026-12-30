@@ -289,13 +289,19 @@ def effect_trail(target, name, x, y, dx, dy, length, height, *, tint=None):
 
 
 def draw_steam(target, x, floor, w, h, tick, *, active):
+    # Several soft clouds rise at staggered intervals instead of stretching one
+    # plume. Keep the animation discrete to reuse the effect scaling caches.
     step = (tick // 3) * 3
-    swell = .92 + .08 * math.sin(step * .18)
-    height = h * swell if active else min(42, h * .38) * swell
-    width = w * (.96 + .06 * math.sin(step * .23)) if active else w * .48
-    if active:
-        drift = 4 * math.sin(step * .15)
-        effect_sprite(target, 'steam', x + drift, floor - height * .52, width, height, opacity=228)
-        effect_sprite(target, 'steam', x - drift * .6, floor - height * .28, width * 1.08, height * .46, opacity=155)
-    else:
-        effect_sprite(target, 'steam', x, floor - height * .5, width, height, opacity=152)
+    height = h if active else min(42, h * .38)
+    strength = 1 if active else .62
+    effect_sprite(target, 'steam_puff', x, floor - height * .09,
+                  w * .40 * strength, height * .22, opacity=180 if active else 112)
+    count = 5 if active else 3
+    for i in range(count):
+        phase = ((step + i * (60 // count)) % 60) / 60
+        width = w * (.30 + .52 * phase) * strength
+        puff_height = min(height * .40, width * .68)
+        drift = math.sin(i * 2.1 + step * .07) * w * .045 * phase
+        opacity = (200 if active else 132) * min(1, (1 - phase) * 3)
+        effect_sprite(target, 'steam_puff', x + drift, floor - height * (.15 + .64 * phase),
+                      width, puff_height, opacity=opacity)
