@@ -96,9 +96,33 @@ class DesktopHDAssetsTests(unittest.TestCase):
             return {p.relative_to(root) for p in root.rglob('*')
                     if p.is_file() and p.suffix.lower() in images}
 
-        shared_art = {('ui', 'weapon_showcase'), ('effects', 'skills')}
-        names = {path.with_suffix('') if path.parts[0] == 'backgrounds' else path
-                 for path in paths(standard) if path.parts[:2] not in shared_art}
+        # Campaign skills use shared_art, but evacuation draws these directly
+        # through image_asset and therefore does select the PC 4K variant.
+        evacuation_skills = {
+            'emp-burst-ring', 'fire-aegis-aura', 'fire-aegis-node', 'fire-armor-ring',
+            'fire-impact', 'fire-rocket', 'fireball', 'ice-link', 'ice-orb',
+            'lightning-chain', 'sniper-plasma', 'torpedo',
+        }
+
+        def uses_variant(path):
+            if path.parts[:2] == ('ui', 'weapon_showcase'):
+                return False
+            if path.parts[:2] == ('effects', 'skills'):
+                return path.stem in evacuation_skills
+            if path.parts[:3] == ('modes', 'run_gun', 'ui'):
+                return False  # touch_icons reads ASSET_DIR directly
+            if path.parts[:3] == ('modes', 'run_gun', 'skin'):
+                return path.name == 'pointer.png'  # also used through image_asset
+            return True
+
+        def lookup_name(path):
+            if (path.parts[0] == 'backgrounds'
+                    and not path.name.startswith('evacuation-')
+                    and path.name != 'sortie-flooded.png'):
+                return path.with_suffix('')
+            return path
+
+        names = {lookup_name(path) for path in paths(standard) if uses_variant(path)}
         self.assertTrue(names)
         selected = set()
         for name in sorted(names):
@@ -108,7 +132,11 @@ class DesktopHDAssetsTests(unittest.TestCase):
                 path = Path(path)
                 self.assertTrue(path.is_relative_to(large), path)
                 selected.add(path.relative_to(large))
-        self.assertEqual(paths(large), selected)
+        # Some background names are deliberately available in both formats.
+        extras = paths(large) - selected
+        for path in extras:
+            self.assertEqual(path.parts[0], 'backgrounds', path)
+            self.assertTrue(any(path.with_suffix(ext) in selected for ext in ('.png', '.jpg')), path)
 
     def test_local_pc_4k_whale_swim_art_preserves_transparency_and_framing(self):
         large = Path(asset_loader.ASSET_DIR).with_name('images_lg')
