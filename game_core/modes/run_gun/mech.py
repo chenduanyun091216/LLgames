@@ -12,6 +12,7 @@ from .terrain import PASSAGE_X
 
 # Mech gameplay tuning (aligned with Submarine in campaign/endless mode)
 BOARD_TICKS = 60              # 1.0s standing at cockpit entry to auto-board
+EJECT_HOLD_TICKS = 60         # 1.0s holding F/use to manually dismount mech
 BOARD_REACH = 52
 DROP_TRIGGER_REACH = 520
 DROP_SPEED = 14.5
@@ -51,6 +52,27 @@ MECH_PALETTES = {
 
 def mech_palette(character):
     return MECH_PALETTES.get(character, MECH_PALETTES[None])
+
+
+def safe_landmark_anchor(terrain, start, end, ordinal, length=None):
+    """Return a ground anchor clear of bulkhead barriers, pits, and water pools, or None."""
+    base = start + 460 if ordinal == 0 else start + (end - start) * 0.62
+    half_w = 95 if ordinal == 0 else 70
+    low = max(420, start + half_w + 20)
+    high = min(end - half_w - 20, (length - 1200) if length is not None else end)
+    for offset in (0, 140, -140, 260, -260, 380, -380):
+        anchor = base + offset
+        if not (low <= anchor <= high):
+            continue
+        left, right = anchor - half_w, anchor + half_w
+        if any(left < b.right + 16 and right > b.left - 16 for b in terrain.barriers):
+            continue
+        if any(left < p.x1 + 12 and right > p.x0 - 12 for p in terrain.pits):
+            continue
+        if any(left < wp.x1 + 12 and right > wp.x0 - 12 for wp in terrain.water_pools):
+            continue
+        return anchor
+    return None
 
 
 class DestructibleTerrain:
@@ -96,9 +118,12 @@ class DestructibleTerrain:
                 self.prop_hp[i] = PROP_MAX_HP
 
         # Destructible background/midground landmarks (wrecks, cranes, locomotives, rock formations, etc.)
+        self._landmark_anchors = {}
         for idx, (start, end, _style) in enumerate(terrain.sections):
-            for ordinal, anchor in enumerate((start + 460, start + (end - start) * 0.62)):
-                if 420 <= anchor <= length - 1200:
+            for ordinal in (0, 1):
+                anchor = safe_landmark_anchor(terrain, start, end, ordinal, length)
+                if anchor is not None:
+                    self._landmark_anchors[(idx, ordinal)] = anchor
                     self.landmark_hp[(idx, ordinal)] = LANDMARK_MAX_HP
 
     def floor_y(self, x):
@@ -123,7 +148,9 @@ class DestructibleTerrain:
         rect = self._landmark_rects.get(key)
         if rect is None:
             start, end, _ = self.terrain.sections[section_idx]
-            anchor = start + 460 if ordinal == 0 else start + (end - start) * 0.62
+            anchor = self._landmark_anchors.get(key)
+            if anchor is None:
+                anchor = start + 460 if ordinal == 0 else start + (end - start) * 0.62
             floor = self.terrain.floor_y(anchor)
             w, h = (180, 150) if ordinal == 0 else (130, 110)
             rect = pygame.Rect(round(anchor - w / 2), round(floor - h), w, h)
@@ -568,6 +595,7 @@ class TitanMech:
         self.barrel_toggle = 0
         self.transform_tick = -1000
         self.eject_lock_until = 0
+        self.eject_hold_ticks = 0
 
     @property
     def is_standby(self):
@@ -586,6 +614,11 @@ class TitanMech:
         if not self.is_standby or self.boarding_slot is None:
             return 0.0
         return max(0.0, min(1.0, (clock - self.boarding_since) / BOARD_TICKS))
+
+    def eject_fraction(self):
+        if not self.is_piloted or self.eject_hold_ticks <= 0:
+            return 0.0
+        return max(0.0, min(1.0, self.eject_hold_ticks / EJECT_HOLD_TICKS))
 
     def can_board(self, actor):
         boss = actor.encounter.boss
@@ -607,6 +640,7 @@ class TitanMech:
         self.quake_ready = encounter.clock + 15
         self.transform_tick = encounter.clock
         self.eject_lock_until = encounter.clock + 24
+        self.eject_hold_ticks = 0
         self.facing = actor.facing
         actor.mech = self
         actor.x, actor.y = self.x, self.y
@@ -637,6 +671,7 @@ class TitanMech:
             actor.grounded = False
             actor.safe_until = max(actor.safe_until, encounter.clock + 66)
         self.pilot_slot = None
+        self.eject_hold_ticks = 0
         self.stomping = False
         self.hovering = False
         self.ram_ticks = 0

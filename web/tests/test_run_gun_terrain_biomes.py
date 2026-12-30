@@ -98,14 +98,14 @@ class RunGunTerrainBiomesTests(unittest.TestCase):
         game.x = float(pit.x0 - 24)
         game.y = float(game.terrain.floor_y(game.x))
         game.grounded = True
-        hp_before = game.hp
+        retries_before = game.retries
         game.keys.add(game.bindings['right'])
         for _ in range(55):
             game.step()
-            if game.hp < hp_before:
+            if game.retries < retries_before or game.state == 'lost':
                 break
         game.keys.discard(game.bindings['right'])
-        self.assertEqual(game.hp, hp_before - 1, 'Walking into open pit must drop player and deduct 1 HP')
+        self.assertEqual(game.retries, retries_before - 1, 'Falling into bottomless pit must kill the player directly')
         self.assertLess(game.y, 530.0)
 
     def test_quicksand_crumble_mushrooms_and_thorns(self):

@@ -511,11 +511,13 @@ def draw_landmarks(surface, actor, camera):
 
 def draw_mortar_round(surface, zone, clock, camera):
     _, wx, floor, start, _, origin_x, origin_y = zone[:7]
+    is_lightning = len(zone) > 7 and zone[7] == 'lightning'
     x, ox = wx - camera, origin_x - camera
     if clock >= start:
         age = (clock - start) / 13
-        effect_sprite(surface, 'blast', x, floor - 29, 58 + age * 49, 50 + age * 32,
-                      opacity=230 * (1 - age))
+        blast_tint = (255, 232, 128) if is_lightning else None
+        effect_sprite(surface, 'blast', x, floor - 34, 76 + age * 58, 64 + age * 38,
+                      opacity=240 * (1 - age), tint=blast_tint)
         return
 
     progress = 1 - (start - clock) / MORTAR_FLIGHT
@@ -524,8 +526,15 @@ def draw_mortar_round(surface, zone, clock, camera):
         world_label(surface, x, floor - 81, WARNINGS['mortar'], tint, 79, urgent=True)
     head_x = ox + (x - ox) * progress
     head_y = origin_y + (floor - origin_y) * progress - 510 * progress * (1 - progress)
-    effect_trail(surface, 'amber_bolt', head_x, head_y, x - ox,
-                 floor - origin_y - 510 * (1 - 2 * progress), 30, 20)
+    vx = x - ox
+    vy = floor - origin_y - 510 * (1 - 2 * progress)
+    angle = 5 * round(math.degrees(math.atan2(-vy, vx)) / 5)
+    trail_tint = (255, 224, 110) if is_lightning else None
+    effect_trail(surface, 'amber_bolt', head_x, head_y, vx, vy, 58, 34, tint=trail_tint)
+    effect_sprite(surface, 'muzzle', head_x, head_y, 50, 50, opacity=175,
+                  tint=(255, 232, 120) if is_lightning else (255, 172, 78))
+    effect_sprite(surface, 'capsule', head_x, head_y, 44, 34, angle=angle,
+                  tint=(255, 226, 118) if is_lightning else (255, 152, 74))
 
 
 def draw_bombing_run(surface, strike, clock, camera):
@@ -1272,6 +1281,61 @@ def web_hud_surface(target, portrait):
     return RenderSurface(target, (width, height), (width * scale, safe.h), origin, desktop_ui=True)
 
 
+@lru_cache(maxsize=16)
+def _self_marker_bubble(scale_key, points_right, alpha_bucket):
+    """Style A: Side speech bubble '我' with warm-gold border and directional pointer tail."""
+    scale = max(0.5, scale_key / 100.0)
+    bw, bh = max(20, round(34 * scale)), max(14, round(24 * scale))
+    tail = max(4, round(7 * scale))
+    pad = max(2, round(2 * scale))
+    surf = pygame.Surface((bw + tail + pad * 2, bh + pad * 2), pygame.SRCALPHA)
+    bx = pad if points_right else pad + tail
+    by = pad
+    border = max(1, round(2 * scale))
+    radius = max(3, round(8 * scale))
+    pygame.draw.rect(surf, (10, 24, 38, 232), (bx, by, bw, bh), border_radius=radius)
+    pygame.draw.rect(surf, (255, 212, 92, 255), (bx, by, bw, bh), border, border_radius=radius)
+    mid_y = by + bh // 2
+    th = max(2, round(4 * scale))
+    if points_right:
+        pts = [(bx + bw - border, mid_y - th), (bx + bw + tail, mid_y + 1), (bx + bw - border, mid_y + th)]
+    else:
+        pts = [(bx + border, mid_y - th), (bx - tail, mid_y + 1), (bx + border, mid_y + th)]
+    pygame.draw.polygon(surf, (255, 212, 92, 255), pts)
+    lbl = label_image('我', max(10, round(15 * scale)), (255, 236, 150), True)
+    surf.blit(lbl, lbl.get_rect(center=(bx + bw // 2, mid_y)))
+    if alpha_bucket < 4:
+        alpha = max(64, min(255, alpha_bucket * 64))
+        surf.fill((255, 255, 255, alpha), special_flags=pygame.BLEND_RGBA_MULT)
+    return surf
+
+
+SELF_MARKER_CYCLE = 360   # 6.0s period
+SELF_MARKER_SHOW = 108    # Visible for 1.8s, auto-hides for 4.2s
+
+
+def draw_self_marker(surface, x, y, facing, tick, *, crouching=False, in_mech=False, actor_scale=1.0):
+    """Draw periodic Style A side '我' bubble for the locally controlled hero in multiplayer."""
+    phase = tick % SELF_MARKER_CYCLE
+    if phase >= SELF_MARKER_SHOW:
+        return
+    if phase < 12:
+        vis = phase / 12.0
+    elif phase > SELF_MARKER_SHOW - 18:
+        vis = (SELF_MARKER_SHOW - phase) / 18.0
+    else:
+        vis = 1.0
+    alpha_bucket = max(1, min(4, round(vis * 4)))
+    points_right = facing >= 0
+    scale_key = max(50, round(surface.scale * 100))
+    bubble = _self_marker_bubble(scale_key, points_right, alpha_bucket)
+    bob = math.sin(tick * 0.14) * 1.5
+    dx = (-46 if points_right else 46) * (1.28 if in_mech else 1.0) * actor_scale
+    dy = (-72 if in_mech else (-34 if crouching else -52)) * actor_scale + bob
+    px, py = surface.point((x + dx, y + dy))
+    surface.blit_pixels(bubble, bubble.get_rect(center=(px, py)))
+
+
 def draw_scene(actor, target, *, teammates=(), actor_scale=1):
     viewport = scene_bounds(target)
     episode = actor.mission.sortie.episode
@@ -1290,8 +1354,7 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
     pixels = target if actor.web_controls else target.subsurface(viewport)
     projection = scene_projection(target, actor)
     surface = FieldSurface(pixels, portrait=tall_view, projection=projection if actor.web_controls else None)
-    kick_x, _ = actor.combat_feedback.camera_kick_2d()
-    camera = max(0.0, min(max(0.0, actor.length - actor.WIDTH), projection.camera + kick_x))
+    camera = max(0.0, min(max(0.0, actor.length - actor.WIDTH), projection.camera))
     tick = actor.tick
     if not isinstance(episode, RescueScene):
         bg = backdrop(actor.stage, pixels.get_size(), image_variant())
@@ -1335,6 +1398,22 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
         if not -48 < sx < surface.get_size()[0] + 48:
             continue
         bob = math.sin(tick * 0.14 + px * 0.05) * 4.0
+        if isinstance(kind, str) and kind.startswith('WEAPON:'):
+            wkey = kind[7:]
+            wdef = config.WEAPON_DEFS.get(wkey)
+            gun = GUN_ART.get(wkey)
+            if wdef is not None and gun is not None:
+                cy = py + bob
+                owned = wkey in actor.player.owned_weapons
+                effect_sprite(surface, 'water_aura', sx, cy - 4, 46, 36, opacity=120, tint=wdef.color)
+                art = image_asset(f'weapons/weapon_{gun.asset}.png')
+                if art is not None:
+                    pw, ph = round(gun.width * 0.82), gun.height * 0.82
+                    sprite(surface, trim_transparent(art)[0], sx, cy + 6, pw, ph, gun.flip)
+                label_txt = f'升级{wdef.name}' if owned else f'拾取{wdef.name}'
+                label_col = (255, 224, 118) if owned else wdef.color
+                world_label(surface, sx, cy - 42, label_txt, label_col, 110, urgent=True)
+                continue
         if isinstance(kind, str) and kind.startswith('AIR:'):
             spec = AIR_BUFFS.get(kind[4:])
             if spec is not None:
@@ -1371,7 +1450,8 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
         if alive and getattr(actor, 'mech', None) is not None:
             draw_titan_mech(surface, actor.mech, camera, tick,
                             aim=getattr(actor, 'aim', None) or (actor.facing, 0),
-                            moving=abs(actor.vx) > 5, grounded=actor.grounded, crouching=crouching)
+                            moving=abs(actor.vx) > 5, grounded=actor.grounded, crouching=crouching,
+                            pos=(hero_x, hero_y))
         else:
             shadow_floor = actor.encounter.landing_floor(hero_x, hero_y)
             hit_flash = 0 <= tick - getattr(actor, 'last_hurt_tick', -999) < 5
@@ -1387,6 +1467,9 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
         draw_overhead_hp(surface, x, y, actor.hp, getattr(actor, 'MAX_HP', 5), tick,
                          last_hurt_tick=getattr(actor, 'last_hurt_tick', -999),
                          crouching=crouching, actor_scale=actor_scale)
+        if teammates or getattr(actor, 'view_party', False):
+            draw_self_marker(surface, x, y, actor.facing, tick, crouching=crouching,
+                             in_mech=getattr(actor, 'mech', None) is not None, actor_scale=actor_scale)
     if not alive and getattr(actor, 'view_party', False):
         draw_rescue(surface, hero_x - camera, hero_y, getattr(actor, 'rescue_progress', 0), '待救援')
 
@@ -1412,7 +1495,8 @@ def draw_scene(actor, target, *, teammates=(), actor_scale=1):
                 draw_titan_mech(surface, mate_mech, camera, tick,
                                 aim=mate.get('aim') or (mate['facing'], 0),
                                 moving=mate.get('moving', False), grounded=mate.get('grounded', True),
-                                crouching=mate.get('crouching', False))
+                                crouching=mate.get('crouching', False),
+                                pos=(mate['x'], mate['y']))
             else:
                 draw_hero(hero_surface, x, y, tick, mate.get('character'), mate['facing'], mate['crouching'], mate.get('moving'),
                           mate.get('grounded', True), mate.get('weapon', 'pistol'), mate.get('cast'), shot, mate.get('aim'),

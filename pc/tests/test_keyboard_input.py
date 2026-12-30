@@ -12,7 +12,7 @@ import pygame
 
 from game_core import config
 from game_core.game import Game
-from game_core.main import main
+from game_core.main import _disable_windows_ime, main
 from online.client.integrated import LAN
 
 
@@ -70,3 +70,16 @@ class KeyboardInputTests(unittest.TestCase):
             lan.join_form()
             lan.home()
             stop.assert_called_once_with()
+
+    def test_disable_windows_ime_detaches_context_on_windows_driver(self):
+        # Dummy driver should cleanly no-op without raising.
+        self.assertFalse(_disable_windows_ime())
+        fake_imm32 = Mock()
+        fake_imm32.ImmAssociateContextEx.return_value = 1
+        fake_windll = SimpleNamespace(imm32=fake_imm32, user32=SimpleNamespace(GetActiveWindow=lambda: 0))
+        with patch('sys.platform', 'win32'), \
+                patch('pygame.display.get_driver', return_value='windows'), \
+                patch('pygame.display.get_wm_info', return_value={'window': 12345}), \
+                patch('ctypes.windll', fake_windll, create=True):
+            self.assertTrue(_disable_windows_ime())
+            fake_imm32.ImmAssociateContextEx.assert_called_once()

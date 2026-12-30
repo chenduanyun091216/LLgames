@@ -79,17 +79,9 @@ class RunGunRoom:
             player.owned_weapons.insert(0, 'pistol')
         if player.current_weapon not in player.owned_weapons:
             player.current_weapon = 'pistol'
-        occupied = {ally.player.character for ally in teammates}
-        if player.character not in occupied:
-            return
-        free = [key for key in STARTER_ROLES if key not in occupied]
-        key = next((key for key in free if key is None or key in player.owned_characters), free[0])
-        if key is not None and key not in player.owned_characters:
-            player.owned_characters.append(key)
-            mission = actor.mission
-            mission.crew_recruits = tuple(None if recruit == key else recruit
-                                          for recruit in mission.crew_recruits)
-        player.character = key
+        # Co-op default: all players start as Fisher (None) with Pistol.
+        if player.character is not None and player.character not in player.owned_characters:
+            player.character = None
 
     def _sync_party(self):
         self.party = tuple(actor for slot, actor in self._actors_by_slot.items() if slot not in self.departed)
@@ -218,10 +210,24 @@ class RunGunRoom:
             self.retries-=1
             self.epoch+=1
             mission.reset_defense(world)
-            for a in actors:
-                a.tick = world.clock
-                a.restore_checkpoint()
-                a.reset_input()
+            if len(actors) == 1:
+                # Single player inside a room follows the solo death rule: lose only equipped weapon & character.
+                solo = actors[0]
+                solo.tick = world.clock
+                solo.lose_equipped_on_death()
+                solo.respawn_with_rollback()
+                solo.reset_input()
+                solo.spawn_respawn_rifle()
+            else:
+                # Multi-player full-team wipe: lose ALL unlocked characters & weapons; everyone resets to Fisher + Pistol.
+                actors[0].player.owned_characters.clear()
+                for a in actors:
+                    a.tick = world.clock
+                    a.player.character = None
+                    a.reset_life_weapons()
+                    a.restore_checkpoint()
+                    a.reset_input()
+                actors[0].spawn_respawn_rifle()
             return
         leader=max(alive,key=lambda a:a.marker_index)
         for slot, a in self._actors_by_slot.items():
@@ -237,6 +243,7 @@ class RunGunRoom:
                 a.safe_until=a.tick+72
                 self.rescue[slot]=0
                 world.effect('evac_objective', (a.x, a.y - 25), (133, 236, 200))
+                a.spawn_respawn_rifle()
                 alive.append(a)
         if boss_arena_locked(world):
             arena_left, arena_right = boss_arena_bounds(self.stage, leader.length, leader.EXIT, 960)

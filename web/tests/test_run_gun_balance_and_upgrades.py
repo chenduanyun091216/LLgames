@@ -5,6 +5,7 @@ import unittest
 os.environ.setdefault('SDL_VIDEODRIVER', 'dummy')
 os.environ.setdefault('SDL_AUDIODRIVER', 'dummy')
 
+from unittest.mock import patch
 import pygame
 
 from game_core import config
@@ -181,11 +182,230 @@ class RunGunBalanceAndUpgradesTests(unittest.TestCase):
         self.assertNotIn(nearby_shot, orochi_game.encounter.shots)
         self.assertIn(far_shot, orochi_game.encounter.shots)
 
-        # Verify boss defeat sets pending micro-hitstop
+        # Verify boss defeat sets pending micro-hitstop and never shakes the camera
         orochi_game.encounter.damage(orochi_game.encounter.boss, 9999.0,
                                      (orochi_game.encounter.boss['x'], orochi_game.encounter.boss['y']),
                                      (255, 200, 100))
         self.assertEqual(orochi_game.encounter.pending_hitstop, 2)
+        orochi_game.sync_combat_feedback(orochi_game.encounter.events, audible=False)
+        self.assertEqual(orochi_game.combat_feedback.camera_kick(), 0)
+        self.assertEqual(orochi_game.combat_feedback.camera_kick_2d(), (0, 0))
+
+    def test_no_involuntary_dry_ground_sliding_or_stuck_keys(self):
+        # Stages 3/4/5/6 (idx 2..5) must not push or slide a stationary player on dry ground.
+        for stage in (2, 3, 4, 5):
+            game = RunGun(stage=stage, practice=True, auto_fire=False)
+            game.safe_until = 999999
+            start_x = game.x
+            for _ in range(240):
+                game.step()
+            self.assertAlmostEqual(game.x, start_x, places=4, msg=f'Stage {stage + 1} drifted without input')
+
+        # Stale key in self.keys with no physical press must be purged on desktop driver.
+        game = RunGun(stage=0, practice=True, auto_fire=False, web_controls=False)
+        game.keys.add(pygame.K_d)
+        game.horizontal_key_order[pygame.K_d] = 1
+        fake_pressed = {pygame.K_d: False}
+        with patch('pygame.display.get_driver', return_value='windows'), \
+                patch('pygame.key.get_focused', return_value=True), \
+                patch('pygame.key.get_pressed', return_value=fake_pressed):
+            game._sync_released_keys(set())
+        self.assertNotIn(pygame.K_d, game.keys)
+        self.assertNotIn(pygame.K_d, game.horizontal_key_order)
+
+    def test_mech_eject_requires_holding_f_for_one_second(self):
+        from game_core.modes.run_gun.controls import INTERACT
+        from game_core.modes.run_gun.mech import EJECT_HOLD_TICKS, summon_mech
+
+        game = RunGun(stage=0, practice=True, auto_fire=False)
+        game.safe_until = 999999
+        game.encounter.units.clear()
+        game.crabs.clear()
+        mech = summon_mech(game.encounter, game.x, game.facing)
+        mech.state = 'standby'
+        mech.x, mech.y = game.x, game.y
+        mech.board(game, game.encounter)
+        game.encounter.clock = mech.eject_lock_until + 1
+
+        # Single tap / short hold (< 1s) must NOT eject the mech
+        game.keys.add(INTERACT)
+        for _ in range(15):
+            game.step()
+        self.assertIs(game.mech, mech)
+        self.assertGreater(mech.eject_hold_ticks, 0)
+        game.keys.discard(INTERACT)
+        game.step()
+        self.assertEqual(mech.eject_hold_ticks, 0)
+
+        # Holding F continuously for 1.0s (60 ticks) ejects the mech
+        game.keys.add(INTERACT)
+        for _ in range(EJECT_HOLD_TICKS):
+            game.step()
+        game.keys.discard(INTERACT)
+        self.assertIsNone(game.mech)
+        self.assertEqual(mech.state, 'standby')
+
+    def test_water_pool_right_bank_no_fall_damage_ticks_and_mech_immunity(self):
+        from game_core.modes.run_gun.mech import summon_mech
+
+        # 1. Normal hero enters water -> -1 HP immediately, then -1 HP every 2s (120 ticks),
+        #    and walking out the right bank must NEVER fall through the floor.
+        game = RunGun(stage=10, practice=True, auto_fire=False)
+        game.encounter.units.clear()
+        game.crabs.clear()
+        game.mission.operations.index = len(game.mission.operations.route)
+        pool = game.terrain.water_pools[0]
+        game.x = float(pool.x0 - 18)
+        game.y = float(game.terrain.floor_y(game.x))
+        game.grounded = True
+        hp_start = game.hp
+        game.keys.add(game.bindings['right'])
+        entered = False
+        for _ in range(50):
+            game.step()
+            if game.in_water:
+                entered = True
+                break
+        game.keys.discard(game.bindings['right'])
+        self.assertTrue(entered)
+        self.assertEqual(game.hp, hp_start - 1)
+        # Stay in water for 125 ticks -> takes 1 more HP after 2s
+        for _ in range(125):
+            game.step()
+        self.assertEqual(game.hp, hp_start - 2)
+        # Now walk all the way out the right bank -> must NOT fall below ground
+        game.keys.add(game.bindings['right'])
+        for _ in range(120):
+            game.step()
+            self.assertLessEqual(game.y, 535.0, 'Player fell through the right edge of water pool!')
+            if game.x > pool.x1 + 25:
+                break
+        game.keys.discard(game.bindings['right'])
+        self.assertGreater(game.x, pool.x1 + 20)
+        self.assertFalse(game.in_water)
+
+        # 2. Mech enters water -> completely unaffected (0 armor loss, 0 HP loss)
+        mech_game = RunGun(stage=10, practice=True, auto_fire=False)
+        mech_game.encounter.units.clear()
+        mech_game.crabs.clear()
+        mech_game.mission.operations.index = len(mech_game.mission.operations.route)
+        mech = summon_mech(mech_game.encounter, float(pool.x0 - 18), 1)
+        mech.state = 'standby'
+        mech.x, mech.y = float(pool.x0 - 18), float(mech_game.terrain.floor_y(pool.x0 - 18))
+        mech_game.x, mech_game.y = mech.x, mech.y
+        mech.board(mech_game, mech_game.encounter)
+        mech_game.safe_until = 0
+        armor_before, hp_before = mech.armor, mech_game.hp
+        mech_game.keys.add(mech_game.bindings['right'])
+        for _ in range(140):
+            mech_game.step()
+            self.assertLessEqual(mech_game.y, 535.0)
+        mech_game.keys.discard(mech_game.bindings['right'])
+        self.assertEqual(mech.armor, armor_before)
+        self.assertEqual(mech_game.hp, hp_before)
+
+    def test_lives_count_and_solo_vs_coop_death_rules_with_respawn_rifle(self):
+        # 1. Difficulty lives (retries): easy=5, medium=4, hard=3
+        self.assertEqual(difficulty_spec('easy').retries, 5)
+        self.assertEqual(difficulty_spec('medium').retries, 4)
+        self.assertEqual(difficulty_spec('hard').retries, 3)
+
+        # 2. Solo death loses ONLY current equipped weapon & character, rolls back slightly,
+        #    auto-switches to remaining weapon/character, and spawns a rifle nearby.
+        solo = RunGun(stage=0, practice=True, auto_fire=False, difficulty='medium')
+        solo.encounter.units.clear()
+        solo.crabs.clear()
+        solo.mission.operations.index = len(solo.mission.operations.route)
+        solo.player.owned_weapons = ['pistol', 'rifle', 'shotgun']
+        solo.player.current_weapon = 'shotgun'
+        solo.player.owned_characters = ['fire', 'ice']
+        solo.player.character = 'fire'
+        solo.x = 1200.0
+        solo.y = float(solo.terrain.floor_y(solo.x))
+        solo.hp = 1
+        retries_before = solo.retries
+        solo.take_hit((solo.x, solo.y - 20), solo.tick * 1000 // 60, fallen=False, cooperative=False)
+        self.assertEqual(solo.retries, retries_before - 1)
+        # Lost shotgun & fire, kept rifle & ice, auto-switched to rifle & ice
+        self.assertNotIn('shotgun', solo.player.owned_weapons)
+        self.assertIn('rifle', solo.player.owned_weapons)
+        self.assertEqual(solo.player.current_weapon, 'rifle')
+        self.assertNotIn('fire', solo.player.owned_characters)
+        self.assertIn('ice', solo.player.owned_characters)
+        self.assertEqual(solo.player.character, 'ice')
+        # Slight rollback (behind 1200, not reset all the way to x=85)
+        self.assertLess(solo.x, 1150.0)
+        self.assertGreater(solo.x, 700.0)
+        # Nearby rifle pickup spawned
+        rifles = [p for p in solo.encounter.pickups if p[2] == 'WEAPON:rifle']
+        self.assertEqual(len(rifles), 1)
+        self.assertLess(abs(rifles[0][0] - solo.x), 220.0)
+
+        # 3. Co-op: everyone starts as Fisher (None) + Pistol
+        room = RunGunRoom(player_slots=(1, 2, 3), difficulty='medium')
+        self.assertEqual(room.retries, 4)
+        for a in room.actors:
+            self.assertIsNone(a.player.character)
+            self.assertEqual(a.player.current_weapon, 'pistol')
+            self.assertEqual(a.player.owned_weapons, ['pistol'])
+
+        # 4. Co-op: individual down does NOT lose weapons/characters; full team wipe resets ALL to Fisher + Pistol + spawns rifle
+        p1, p2, p3 = room.actors
+        p1.encounter.units.clear()
+        p1.crabs.clear()
+        p1.player.owned_characters.extend(['fire', 'water'])
+        p1.player.character = 'fire'
+        p1.player.owned_weapons.append('shotgun')
+        p1.player.current_weapon = 'shotgun'
+        p2.player.character = 'water'
+        p2.player.owned_weapons.append('sniper')
+        p2.player.current_weapon = 'sniper'
+
+        p1.hp = 1
+        p1.take_hit((p1.x, p1.y - 20), p1.tick * 1000 // 60, fallen=False, cooperative=True)
+        self.assertEqual(p1.state, 'down')
+        self.assertEqual(p1.player.character, 'fire')
+        self.assertEqual(p1.player.current_weapon, 'shotgun')
+
+        # Down p2 & p3 -> full team wipe on next room.step()
+        p2.state = 'down'
+        p3.state = 'down'
+        room.step()
+        self.assertEqual(room.retries, 3)
+        self.assertEqual(p1.player.owned_characters, [])
+        for a in room.actors:
+            self.assertEqual(a.state, 'playing')
+            self.assertIsNone(a.player.character)
+            self.assertEqual(a.player.current_weapon, 'pistol')
+            self.assertEqual(a.player.owned_weapons, ['pistol'])
+        self.assertTrue(any(p[2] == 'WEAPON:rifle' for p in p1.encounter.pickups))
+
+        # 5. Single player inside RunGunRoom also follows solo death rule (keeps non-equipped weapons)
+        solo_room = RunGunRoom(player_slots=(1,), difficulty='medium')
+        sp = solo_room.actors[0]
+        sp.encounter.units.clear()
+        sp.crabs.clear()
+        sp.player.owned_weapons = ['pistol', 'rifle', 'sniper']
+        sp.player.current_weapon = 'sniper'
+        sp.state = 'down'
+        solo_room.step()
+        self.assertNotIn('sniper', sp.player.owned_weapons)
+        self.assertIn('rifle', sp.player.owned_weapons)
+        self.assertEqual(sp.player.current_weapon, 'rifle')
+
+    def test_multiplayer_style_a_self_marker_pulses_periodically(self):
+        from game_core.modes.run_gun.art import SELF_MARKER_CYCLE, SELF_MARKER_SHOW, draw_scene
+
+        target = pygame.Surface((960, 540))
+        game = RunGun(stage=0, practice=True, auto_fire=False)
+        game.view_party = True
+        # Visible phase (tick=30) & hidden phase (tick=SELF_MARKER_SHOW + 10) both render cleanly
+        game.tick = 30
+        draw_scene(game, target)
+        game.tick = SELF_MARKER_SHOW + 10
+        draw_scene(game, target)
+        game.tick = SELF_MARKER_CYCLE + 20
+        draw_scene(game, target)
 
 
 if __name__ == '__main__':

@@ -73,6 +73,7 @@ def build_stage_features(stage, terrain, length):
     rescue berths, and weapon pickups so nothing ever floats over a pit or water basin.
     """
     from .stage import RESCUE_BERTHS, WEAPON_PICKUPS
+    from .stage_mechanics import STAGE_MECHANICS
     water_pools = []
     pits = []
     quicksands = []
@@ -82,12 +83,15 @@ def build_stage_features(stage, terrain, length):
 
     safe_min = 1350
     safe_max = length - 2100
+    vehicle_span = STAGE_MECHANICS[stage].vehicle_span if stage < len(STAGE_MECHANICS) else None
     protected_x = [bx for bx, _ in RESCUE_BERTHS[stage]] + [wx for _, wx in WEAPON_PICKUPS[stage]]
     for kind, px, _, pw, _ in terrain.props:
         if kind in ('ladder', 'crate', 'lift', 'crane', 'tunnel'):
             protected_x.append(px + pw // 2)
 
     def _clear_of_barriers(x0, x1, pad=160):
+        if vehicle_span is not None and x1 >= vehicle_span[0] - 60 and x0 <= vehicle_span[1] + 220:
+            return False
         for w in terrain.barriers:
             if x1 + pad >= w.left and x0 - pad <= w.right:
                 return False
