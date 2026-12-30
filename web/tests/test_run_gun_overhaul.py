@@ -471,24 +471,31 @@ class RunGunOverhaulTests(unittest.TestCase):
             rifles = [x for w, x in WEAPON_PICKUPS[stage] if w == 'rifle']
             self.assertGreaterEqual(len(rifles), 3, f'stage {stage} should have >=3 rifle pickups')
 
-    def test_fisher_has_two_independent_grenade_charges(self):
+    def test_fisher_has_three_independent_grenade_charges(self):
         from game_core.modes.run_gun.skills import GRENADE_CHAIN_GAP_TICKS, grenade_status
 
         game = RunGun(stage=0, auto_fire=False)
         game.player.character = None
-        self.assertEqual(grenade_status(game)[0], 2)
+        self.assertEqual(grenade_status(game)[0], 3)
         # Throw first grenade
         game.command('skill1')
         self.assertEqual(len([e for e in game.effects if e[0] == 'grenade']), 1)
-        self.assertEqual(grenade_status(game)[0], 1)
-        # Advance past brief chain gap and immediately throw second grenade while first is still cooling down
+        self.assertEqual(grenade_status(game)[0], 2)
+        # Advance past brief chain gap and immediately throw second grenade
         for _ in range(GRENADE_CHAIN_GAP_TICKS):
             game.step()
         game.command('skill1')
         self.assertEqual(len([e for e in game.effects if e[0] == 'grenade']), 2)
+        self.assertEqual(grenade_status(game)[0], 1)
+        # Advance past brief chain gap and immediately throw third grenade
+        for _ in range(GRENADE_CHAIN_GAP_TICKS):
+            game.step()
+        game.command('skill1')
+        self.assertEqual(len([e for e in game.effects if e[0] == 'grenade']), 3)
         self.assertEqual(grenade_status(game)[0], 0)
-        # Slot 0 finishes cooldown earlier than slot 1 (independent cooldowns)
+        # Each slot cools down independently in throw order
         self.assertLess(game.cast_ready['fisher_grenade_0'], game.cast_ready['fisher_grenade_1'])
+        self.assertLess(game.cast_ready['fisher_grenade_1'], game.cast_ready['fisher_grenade_2'])
 
 
 if __name__ == '__main__':

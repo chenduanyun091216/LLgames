@@ -117,7 +117,9 @@ class Encounter:
         mech = stage_mechanic(self.stage)
         if mech.vehicle_span is not None:
             v_start, v_end = mech.vehicle_span
-            v_top = 420 if self.stage == 1 else round(self.terrain.floor_y(v_start)) - 54
+            v_top = 420 if self.stage == 1 else min(
+                self.terrain.floor_y(x) for x in range(v_start, v_end + 160, 32)
+            ) - 54
             self.rail_cart = RailCart(v_start, v_end, v_top, mech.vehicle_name or '冲锋战车')
             if self.stage == 1:
                 for x in (3020, 3760):
@@ -725,10 +727,12 @@ class Encounter:
         now = self.clock * 1000 // 60
         for item in self.pickups[:]:
             px, py, kind, _ = item
-            if kind == 'MED' or (isinstance(kind, str) and kind.startswith('AIR:')):
-                floor_y = self.landing_floor(px, py) - (14.0 if kind == 'MED' else 16.0)
+            is_air = isinstance(kind, str) and kind.startswith('AIR:')
+            is_weapon = isinstance(kind, str) and kind.startswith('WEAPON:')
+            if kind == 'MED' or is_air or is_weapon:
+                floor_y = self.landing_floor(px, py) - (14.0 if (kind == 'MED' or is_weapon) else 16.0)
                 if py < floor_y:
-                    py = min(floor_y, py + (3.2 if kind == 'MED' else 3.6))
+                    py = min(floor_y, py + (3.2 if (kind == 'MED' or is_weapon) else 3.6))
                     item[1] = py
             for actor in actors:
                 if actor.state != 'playing':
@@ -745,6 +749,19 @@ class Encounter:
                     elif kind == 'GOLD':
                         actor.score += 400
                         self.effect('evac_cargo', (px, py), (255, 224, 108))
+                    elif isinstance(kind, str) and kind.startswith('WEAPON:'):
+                        wkey = kind[7:]
+                        wdef = config.WEAPON_DEFS.get(wkey)
+                        if wdef is not None:
+                            if wkey not in actor.player.owned_weapons:
+                                actor.player.owned_weapons.append(wkey)
+                                actor.command('weapon', wkey)
+                                self.effect('evac_objective', (px, py), wdef.color)
+                            else:
+                                lv = actor.player.weapon_upgrades.get(wkey, 0) + 1
+                                actor.player.weapon_upgrades[wkey] = lv
+                                self.effect('evac_wave', (px, py), wdef.color, heavy=True)
+                                self.effect('evac_objective', (px, py - 14), (255, 226, 118))
                     elif isinstance(kind, str) and kind.startswith('AIR:'):
                         code = kind[4:]
                         spec = AIR_BUFFS.get(code)

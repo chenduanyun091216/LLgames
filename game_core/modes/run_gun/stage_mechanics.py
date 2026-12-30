@@ -46,21 +46,21 @@ class DifficultySpec:
 # - Hard:   +4.0% HP/stage & -1.0% fire interval/stage -> ~+62% total pressure by Stage 12 (~4.5%/stage)
 RUN_GUN_DIFFICULTY = {
     'easy': DifficultySpec(
-        'easy', '简单', max_hp=6, retries=3, hurt_iframes=84,
+        'easy', '简单', max_hp=6, retries=5, hurt_iframes=84,
         mob_hp_mult=0.82, boss_hp_mult=0.80, stage_hp_ramp=0.028,
         fire_cycle_mult=1.18, keep_weapons_on_death=True,
         checkpoint_heal=True, score_mult=0.85,
         stage_fire_ramp=0.005, boss_med_interval=(420, 660),
     ),
     'medium': DifficultySpec(
-        'medium', '标准', max_hp=5, retries=2, hurt_iframes=72,
+        'medium', '标准', max_hp=5, retries=4, hurt_iframes=72,
         mob_hp_mult=1.00, boss_hp_mult=1.00, stage_hp_ramp=0.035,
         fire_cycle_mult=1.00, keep_weapons_on_death=False,
         checkpoint_heal=True, score_mult=1.00,
         stage_fire_ramp=0.008, boss_med_interval=(540, 840),
     ),
     'hard': DifficultySpec(
-        'hard', '困难', max_hp=4, retries=1, hurt_iframes=58,
+        'hard', '困难', max_hp=4, retries=3, hurt_iframes=58,
         mob_hp_mult=1.18, boss_hp_mult=1.20, stage_hp_ramp=0.040,
         fire_cycle_mult=0.88, keep_weapons_on_death=False,
         checkpoint_heal=False, score_mult=1.35,
@@ -75,18 +75,18 @@ def difficulty_spec(name):
 
 
 STAGE_MECHANICS = (
-    StageMechanic('甲板重炮战', '破坏货箱 · 两栖炮车', '两栖炮车', (12100, 15100)),
+    StageMechanic('甲板重炮战', '破坏货箱 · 两栖炮车', '两栖炮车', (9800, 11600)),
     StageMechanic('轨道爆破战', '连锁油桶 · 轨道车', '冲锋轨道车', (2758, 4430)),
-    StageMechanic('暗流突围战', '暗流涌动 · 潜航甲', '潜航装甲', (13500, 16600), event_kind='surge_current'),
+    StageMechanic('暗流突围战', '暗流涌动 · 潜航甲', '潜航装甲', (11100, 12900), event_kind='surge_current'),
     StageMechanic('潮蚀高台战', '涨潮导电 · 高台路线', None, None, event_kind='surge_current'),
-    StageMechanic('极寒滑行战', '冰面惯性 · 雪地战车', '雪地战车', (15200, 18500), friction_scale=0.38),
-    StageMechanic('列车顶棚战', '高速风压 · 装甲机车', '装甲机车', (16800, 20400), wind_vx=28.0),
+    StageMechanic('极寒滑行战', '冰面惯性 · 雪地战车', '雪地战车', (10500, 12750), friction_scale=0.78),
+    StageMechanic('列车顶棚战', '高速驰骋 · 装甲机车', '装甲机车', (11450, 13850), wind_vx=0.0),
     StageMechanic('雷暴灯塔战', '落雷预警 · 引雷轰敌', None, None, event_kind='lightning'),
     StageMechanic('地热熔岩战', '火山爆发 · 地震裂缝 · 岩浆坑', None, None, fire_damage_mult=1.25),
     StageMechanic('神殿沙遗战', '流沙脆桥 · 滚石裂缝 · 深水潭', None, None, gravity_scale=0.82),
-    StageMechanic('深渊落石战', '落石预警 · 滚石地震 · 破甲机甲', '破甲机甲', (21200, 24600), event_kind='rockfall'),
+    StageMechanic('深渊落石战', '落石预警 · 滚石地震 · 破甲机甲', '破甲机甲', (13500, 15650), event_kind='rockfall'),
     StageMechanic('菌林丛林战', '弹跳菌伞 · 深潭泥沼 · 荆棘藤梯', None, None, event_kind='bounce_pad'),
-    StageMechanic('云端沙岩战', '断崖脆桥 · 上升气流 · 浮空强袭', '浮空强袭艇', (23400, 27000), gravity_scale=0.86, event_kind='updraft'),
+    StageMechanic('云端沙岩战', '断崖脆桥 · 上升气流 · 浮空强袭', '浮空强袭艇', (14650, 16950), gravity_scale=0.86, event_kind='updraft'),
 )
 
 
@@ -324,11 +324,11 @@ def step_stage_environment(actor, *, cooperative=False):
     """Apply stage-specific physics/environmental events directly on the mainline."""
     mech = stage_mechanic(actor.stage)
     tick = actor.tick
-    # Stage 2/3: periodic tidal current push (skip on ramps so player never clips off top of ramp)
+    # Stage 2/3: periodic tidal current push ONLY while actually swimming in water (never slide on dry ground)
     if mech.event_kind == 'surge_current':
         phase = (tick // 180) % 2
-        if phase == 1 and actor.y > 385 and not actor.on_ramp:
-            _push_actor_x(actor, 1.35 if actor.stage == 2 else -0.85)
+        if phase == 1 and getattr(actor, 'in_water', False) and not actor.on_ramp:
+            _push_actor_x(actor, 0.85 if actor.stage == 2 else -0.65)
     # Stage 5: train roof slipstream
     if mech.wind_vx and not actor.grounded and not actor.climbing:
         _push_actor_x(actor, mech.wind_vx / 60)

@@ -1,5 +1,6 @@
 """PC 和 Web 共用的异步游戏入口。"""
 import asyncio
+import ctypes
 from functools import lru_cache
 import json
 import math
@@ -21,6 +22,26 @@ STANDARD_BROWSER_RENDER_DENSITY = 1.15
 STANDARD_MAX_VIEW = (1800, 960)
 HD_MAX_VIEW = (2560, 1200)
 BROWSER_QUALITIES = (1.5, 1.75, 2)
+
+
+def _disable_windows_ime():
+    """Detach Windows IME (IMM32/TSF) from the game window so Shift dash never toggles Chinese IME."""
+    if sys.platform != 'win32':
+        return False
+    try:
+        if pygame.display.get_driver() != 'windows':
+            return False
+        hwnd = pygame.display.get_wm_info().get('window')
+        if not hwnd:
+            hwnd = ctypes.windll.user32.GetActiveWindow()
+        if not hwnd:
+            return False
+        imm32 = ctypes.windll.imm32
+        imm32.ImmAssociateContextEx.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32]
+        imm32.ImmAssociateContextEx.restype = ctypes.c_int
+        return bool(imm32.ImmAssociateContextEx(ctypes.c_void_p(hwnd), ctypes.c_void_p(0), 0))
+    except Exception:
+        return False
 
 
 def _load_desktop_level_art(level, size, variant, title_assets, effect_assets):
@@ -423,6 +444,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             fullscreen = True
         pygame.event.pump()
         pygame.key.stop_text_input()
+        _disable_windows_ime()
         display = window = pygame.display.get_surface()
         pixels = native_window.size if presenter is not None else window.get_size()
         config.update_mobile_view(pixels, pixels)
@@ -594,7 +616,9 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             if presenter is not None and any(event.type == pygame.RENDER_DEVICE_RESET for event in events):
                 presenter.reset_textures()
             for event in events:
-                if event.type == pygame.KEYDOWN and event.key == pygame.K_F11 and not getattr(event, 'repeat', False):
+                if event.type == pygame.WINDOWFOCUSGAINED:
+                    _disable_windows_ime()
+                elif event.type == pygame.KEYDOWN and event.key == pygame.K_F11 and not getattr(event, 'repeat', False):
                     if pygame.display.get_driver() == 'cocoa':
                         pygame.display.toggle_fullscreen()
                     elif fullscreen:
@@ -603,6 +627,7 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
                         native_window.set_fullscreen(desktop=True)
                     fullscreen = not fullscreen
                     pygame.event.pump()
+                    _disable_windows_ime()
                     resized = True
             events = [event for event in events if not (event.type == pygame.KEYDOWN and event.key == pygame.K_F11)]
         if browser_window is not None:

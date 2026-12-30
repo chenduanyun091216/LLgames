@@ -12,6 +12,10 @@ from .mech import LANDMARK_MAX_HP, PROP_MAX_HP, SPAN_MAX_HP, mech_palette
 
 MECH_W, MECH_H = 92, 102
 MECH_WALK_W, MECH_WALK_H = 106, 108
+# Per-frame ground-sole & torso alignment offsets (logical px) for titan_mech_walk_0..3.png
+# so the soles stay planted on the ground and the torso stays rock-steady without hopping/swaying.
+MECH_WALK_FOOT_OFFSET = (0.4, 2.0, 4.8, 3.6)
+MECH_WALK_TORSO_X_OFFSET = (0.0, 1.0, 1.4, 0.6)
 MECH_GUN_W, MECH_GUN_H = 36, 14
 POD_W, POD_H = 54, 108
 
@@ -96,11 +100,13 @@ def clear_caches():
     _particle_chip.cache_clear()
 
 
-def draw_titan_mech(surface, mech, camera, tick, *, aim=(1, 0), moving=False, grounded=True, crouching=False, world_label=None):
+def draw_titan_mech(surface, mech, camera, tick, *, aim=(1, 0), moving=False, grounded=True, crouching=False,
+                    world_label=None, pos=None):
     """Draw a dropping, standby, or piloted Titan Mech Warrior using crisp PNG sprites."""
     if mech.state in ('dormant', 'spent'):
         return
-    sx = mech.x - camera
+    world_x, world_y = pos if pos is not None else (mech.x, mech.y)
+    sx = world_x - camera
     if not -180 < sx < surface.get_size()[0] + 180:
         return
 
@@ -122,40 +128,38 @@ def draw_titan_mech(surface, mech, camera, tick, *, aim=(1, 0), moving=False, gr
         return
 
     # 2. Compute Dynamic Animation Pose for PNG Sprite
-    sy = mech.y
+    sy = world_y
     f = mech.facing
     piloted = mech.is_piloted
     is_crouching = piloted and crouching and grounded and mech.ram_ticks <= 0 and not mech.stomping
     reverse = f < 0
     bob = 0.0
     tilt = 0
-    recoil_x = 0.0
 
     if piloted:
         if mech.ram_ticks > 0:
             tilt = -5 if f > 0 else 5
-            bob = -3.0
+            bob = -2.0
         elif mech.stomping:
             tilt = 0
-            bob = -4.0
+            bob = -3.0
         elif is_crouching:
-            bob = math.sin(tick * 0.1) * 0.6
+            bob = 0.0
             tilt = 0
         elif moving and grounded:
-            # Walk animation frames already bake natural stride bob & torso sway!
+            # Keep chassis rock-steady while walking; walk frames handle leg stride.
             bob = 0.0
             tilt = 0
         elif not grounded:
-            bob = -3.0
-            tilt = -3 if f > 0 else 3
+            bob = -2.0
+            tilt = -2 if f > 0 else 2
         else:
-            bob = math.sin(tick * 0.1) * 1.2
-        if 0 <= tick - mech.last_shot_tick <= 3:
-            recoil_x = -f * (4.0 - (tick - mech.last_shot_tick))
+            bob = math.sin(tick * 0.08) * 0.6
     else:
-        bob = math.sin(tick * 0.08) * 1.2
+        bob = math.sin(tick * 0.08) * 0.8
 
-    draw_x = sx + recoil_x
+    # Keep the heavy armored chassis planted (barrel recoil lives on the turret gun, not the whole mech body).
+    draw_x = sx
     draw_y = sy + bob
 
     # Standby soft entry aura on ground (proper alpha PNG, no solid circle!)
@@ -164,32 +168,37 @@ def draw_titan_mech(surface, mech, camera, tick, *, aim=(1, 0), moving=False, gr
         effect_sprite(surface, 'water_aura', sx, sy - 4, round(84 * pulse), 26, opacity=125, tint=glow)
 
     # Select walk-cycle frame when moving, dynamic stride frame when jumping/ramming, gunless body when piloted idle
+    torso_x_offset = 0.0
     if not piloted:
         mech_art = image_asset('modes/run_gun/titan_mech.png')
         w_px, h_px = surface.length(MECH_W), surface.length(MECH_H)
-        foot_offset = 0
+        foot_offset = 0.0
     elif is_crouching:
         mech_art = image_asset('modes/run_gun/titan_mech_body.png') or image_asset('modes/run_gun/titan_mech.png')
         w_px, h_px = surface.length(MECH_W), surface.length(MECH_H)
-        foot_offset = 0
+        foot_offset = 0.0
     elif moving and grounded and mech.ram_ticks <= 0:
         frame_idx = (tick // 8) % 4
         mech_art = image_asset(f'modes/run_gun/titan_mech_walk_{frame_idx}.png') or image_asset('modes/run_gun/titan_mech_body.png')
         w_px, h_px = surface.length(MECH_WALK_W), surface.length(MECH_WALK_H)
-        foot_offset = 2
+        foot_offset = MECH_WALK_FOOT_OFFSET[frame_idx]
+        torso_x_offset = MECH_WALK_TORSO_X_OFFSET[frame_idx] * f
     elif not grounded or mech.ram_ticks > 0:
         mech_art = image_asset('modes/run_gun/titan_mech_walk_2.png') or image_asset('modes/run_gun/titan_mech_body.png')
         w_px, h_px = surface.length(MECH_WALK_W), surface.length(MECH_WALK_H)
-        foot_offset = 2
+        foot_offset = MECH_WALK_FOOT_OFFSET[2]
+        torso_x_offset = MECH_WALK_TORSO_X_OFFSET[2] * f
     else:
         mech_art = image_asset('modes/run_gun/titan_mech_body.png') or image_asset('modes/run_gun/titan_mech.png')
         w_px, h_px = surface.length(MECH_W), surface.length(MECH_H)
-        foot_offset = 0
+        foot_offset = 0.0
+
+    sprite_x = draw_x + torso_x_offset
 
     # Siege Ram Afterimage Trails (pre-baked alpha, zero per-frame set_alpha)
     if piloted and mech.ram_ticks > 0 and mech_art is not None:
         for i in (3, 2, 1):
-            gx = draw_x - f * i * 18
+            gx = sprite_x - f * i * 18
             ghost = _ghost_sprite_cached(mech_art, w_px, h_px, reverse, glow, max(36, 140 - i * 34))
             surface.blit_pixels(ghost, ghost.get_rect(midbottom=surface.point((gx, draw_y + foot_offset))))
 
@@ -210,7 +219,7 @@ def draw_titan_mech(surface, mech, camera, tick, *, aim=(1, 0), moving=False, gr
             spr = _mech_crouch_cached(mech_art, w_px, h_px, reverse)
         else:
             spr = _mech_sprite_cached(mech_art, w_px, h_px, reverse, tilt, not piloted)
-        surface.blit_pixels(spr, spr.get_rect(midbottom=surface.point((draw_x, draw_y + foot_offset))))
+        surface.blit_pixels(spr, spr.get_rect(midbottom=surface.point((sprite_x, draw_y + foot_offset))))
 
     # Directional Gimbaled Twin Rotary Autocannon + Muzzle Flash (tracks up/down/diagonal aim!)
     ax, ay = aim if piloted else (f, 0.0)
@@ -261,6 +270,12 @@ def draw_titan_mech(surface, mech, camera, tick, *, aim=(1, 0), moving=False, gr
             col = (255, 218, 108) if i < mech.armor else (52, 68, 82)
             bitmap_ui.stamp(surface, 'pip', (start_x + i * (pip_w + gap), bar_y - 2, pip_w, 5), col)
         bar(surface, (sx - 36, bar_y + 6, 72, 5), mech.energy_fraction(tick), glow)
+        efrac = mech.eject_fraction()
+        if efrac > 0:
+            bar(surface, (sx - 36, sy - 108, 72, 7), efrac, AMBER)
+            if world_label is not None:
+                epct = int(efrac * 20) * 5
+                world_label(surface, sx, sy - 122, f'长按F退出机甲 {epct}%', AMBER, 148, urgent=True)
     else:
         if mech.armor < mech.max_armor:
             for i in range(mech.max_armor):

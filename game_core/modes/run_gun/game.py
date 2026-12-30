@@ -19,7 +19,7 @@ from .controls import (AIM_LOCK, INTERACT, JUMP, KEYPAD_AIM, LOCK, SHOOT, SKILLS
 from .hud import desktop_hud_slots
 from .encounter import Encounter
 from .feedback import CombatFeedback, RIFLE_FIREBALL_COLOR
-from .mech import MECH_HOVER_VY, MECH_JUMP_VY, MECH_RAM_SPEED, MECH_SPEED, MECH_STOMP_VY, summon_mech
+from .mech import EJECT_HOLD_TICKS, MECH_HOVER_VY, MECH_JUMP_VY, MECH_RAM_SPEED, MECH_SPEED, MECH_STOMP_VY, summon_mech
 from .menu import handle_pause_controls, overlay_layout, picker_difficulty_rect, picker_layout
 from .mission import CORE_DAMAGE, CORE_STAGES, Evacuation
 from .pose import (GUN_ART, aim_at_point, aim_facing, aim_vector, armed_pose, hand_position, muzzle_position,
@@ -165,6 +165,7 @@ class RunGun:
         self.dodge_dir = 1
         self.last_hurt_tick = -999
         self.in_water = False
+        self.next_water_hurt_tick = 0
         self.in_quicksand = False
         self.last_safe_pos = (self.x, self.y)
         self.melee_ticks = 0
@@ -429,6 +430,24 @@ class RunGun:
             camera, width = projection.camera, projection.width
         self.combat_feedback.sync(events, self.encounter.clock, camera, width, audible=audible, touch=self.touch)
 
+    def _sync_released_keys(self, frame_down_keys):
+        """Reconcile self.keys with live desktop keyboard state so missed KEYUP events never cause auto-sliding."""
+        if not self.keys or self.web_controls:
+            return
+        try:
+            if pygame.display.get_driver() in ('dummy', 'emscripten'):
+                return
+            if not pygame.key.get_focused():
+                self.reset_input()
+                return
+            pressed = pygame.key.get_pressed()
+        except pygame.error:
+            return
+        stale = [key for key in self.keys if key not in frame_down_keys and not pressed[key]]
+        for key in stale:
+            self.keys.discard(key)
+            self.horizontal_key_order.pop(key, None)
+
     def frame(self, events, elapsed, suspended, font, target=None, *, menu_game=None, touch_active=None):
         canvas = config.SCR
         paused = self.state == 'paused'
@@ -439,12 +458,14 @@ class RunGun:
             if menu_game.handle_exit_holds(events, (leave, (pygame.K_n,)), touch_active=touch_active,
                                            interrupted=suspended) is not None:
                 return False
+        frame_down_keys = set()
         for event in events:
             if event.type == pygame.WINDOWFOCUSLOST:
                 self.reset_input()
                 if self.state == 'playing':
                     self.state = 'paused'
             if event.type == pygame.KEYDOWN:
+                frame_down_keys.add(event.key)
                 if event.key == pygame.K_ESCAPE:
                     if getattr(event, 'repeat', False):
                         continue
@@ -584,8 +605,10 @@ class RunGun:
             menu_game.check_exit_hold(interrupted=True)
         if suspended:
             self.reset_input()
-        elif touch_active is not None:
-            self.release_inactive_touches(touch_active)
+        else:
+            self._sync_released_keys(frame_down_keys)
+            if touch_active is not None:
+                self.release_inactive_touches(touch_active)
         if self.state == 'playing' and not suspended:
             self.accumulator += min(elapsed, 4/60)
             while self.accumulator + 1e-10 >= 1/60 and self.state == 'playing':
@@ -841,9 +864,13 @@ class RunGun:
             if self.encounter.boss['hp'] > 0 and (
                     self.x >= self.EXIT - 980 or self.encounter.boss.get('engaged')):
                 self.mech.eject(self, self.encounter, explode=False, retire=True)
-            elif self.tick >= self.mech.eject_lock_until and 'use' in self.pending_presses.values():
-                if not self._near_mission_interactable():
+            elif (self.tick >= self.mech.eject_lock_until and self.pressed('use')
+                  and not self._near_mission_interactable()):
+                self.mech.eject_hold_ticks += 1
+                if self.mech.eject_hold_ticks >= EJECT_HOLD_TICKS:
                     self.mech.eject(self, self.encounter, explode=False)
+            else:
+                self.mech.eject_hold_ticks = 0
         dx, dy = self.movement()
         locked = self.pressed('lock')
         down, up = dy > 0 and not locked, dy < 0 and not locked
@@ -863,7 +890,7 @@ class RunGun:
             speed = MECH_SPEED if self.mech is not None else (245 * WATER_MOVE_MULTIPLIER if boosted else 245)
             if active_air_buff(self, now) == 'OVERDRIVE':
                 speed *= 1.12
-            if getattr(self, 'in_water', False):
+            if getattr(self, 'in_water', False) and self.mech is None:
                 speed *= 1.32 if self.player.character == 'water' else 0.78
             elif getattr(self, 'in_quicksand', False):
                 speed *= 0.85 if self.player.character == 'water' else 0.54
@@ -936,9 +963,16 @@ class RunGun:
             self.encounter.effect('evac_wave', (self.x, pool.surface_y), (146, 244, 248))
         elif self.in_water and abs(self.vx) > 40 and self.tick % 18 == 0 and pool is not None:
             self.encounter.effect('evac_wave', (self.x, min(self.y - 6, pool.surface_y + 6)), (128, 236, 242))
+        # Water pool hazard: mech is completely unaffected; normal heroes take 1 HP on entry, then 1 HP every 2s.
+        if self.in_water and self.mech is None:
+            if not was_in_water or self.tick >= self.next_water_hurt_tick:
+                self.take_hit((self.x, self.y - 24), now, fallen=False, cooperative=cooperative)
+                self.next_water_hurt_tick = self.tick + 120
+        else:
+            self.next_water_hurt_tick = 0
         qsand = self.terrain.quicksand_at(self.x)
         self.in_quicksand = (qsand is not None and self.y >= qsand.surface_y - 4)
-        if self.in_water:
+        if self.in_water and self.mech is None:
             if self.jump_buffer and self.y <= pool.surface_y + 34:
                 self.vy = (-640.0 if self.mech is not None else -560.0) * jump_multiplier
                 self.jump_buffer = 0
@@ -1055,22 +1089,30 @@ class RunGun:
                         tr.mushroom_bounce_tick[m_idx] = self.tick
                         self.encounter.effect('evac_wave', (m.x, cap_top), (112, 252, 214))
                         break
-        if not self.climbing and self.vy >= 0 and self.y >= old_y and old_y <= previous_ground + 2 and (
-                self.y >= ground or (abs(old_y - previous_ground) <= 2 and abs(ground - previous_ground) <= 12
-                                     and not self.grounded)):
-            self.y, self.vy, self.grounded = ground, 0., True
-        # Safe ledge tracking & pit fall recovery (fair 1-HP recovery, never instant squad-wipe)
-        if self.grounded and not self.in_water and not self.in_quicksand and self.terrain.pit_at(self.x) is None:
+        pit = self.terrain.pit_at(self.x)
+        if not self.climbing:
+            if pit is None and self.y >= ground and self.vy >= 0:
+                # Solid terrain & water-basin banks never let the player clip under the right edge.
+                self.y, self.vy, self.grounded = float(ground), 0., True
+            elif (pit is None and self.vy >= 0 and self.y >= old_y and old_y <= previous_ground + 2
+                  and abs(old_y - previous_ground) <= 2 and abs(ground - previous_ground) <= 12
+                  and not self.grounded):
+                self.y, self.vy, self.grounded = float(ground), 0., True
+            elif pit is None and self.y > ground:
+                # Smoothly step up out of steep water-pool right banks even while jumping upward.
+                self.y = float(ground)
+        # Safe ledge tracking & bottomless pit instant death
+        if self.grounded and not self.in_water and not self.in_quicksand and pit is None:
             on_crumble = tr is not None and any(
                 abs(self.y - r.top) <= 3 and r.left <= self.x <= r.right for _, r in tr.active_crumble_rects(self.tick))
             if not on_crumble:
                 self.last_safe_pos = (self.x, self.y)
-        pit = self.terrain.pit_at(self.x)
         if pit is not None and self.y > 534:
-            self.take_hit((self.x, 534.0), now, fallen=False, cooperative=cooperative)
-            self.x, self.y = self.last_safe_pos
-            self.vx, self.vy = 0.0, -240.0
-            self.grounded = False
+            # Bottomless chasm / open pit kills the player directly (including piloted mech).
+            if self.mech is not None:
+                self.mech.eject(self, self.encounter, explode=True)
+            self.hp = min(self.hp, 1)
+            self.take_hit((self.x, 534.0), now, fallen=True, cooperative=cooperative)
             self.encounter.effect('evac_blast' if pit.kind == 'lava' else 'evac_dust', (self.x, self.y), (255, 132, 64))
         # Ice hero synergy: active ice skills freeze nearby water pools into temporary walkable bridges
         if tr is not None and self.player.character == 'ice' and any(e[0] == 'ice_ball' for e in self.effects):
@@ -1270,21 +1312,94 @@ class RunGun:
         self.encounter.effect('evac_player_hit', point)
         self.hitstop = max(self.hitstop, 3)
         self.safe_until = max(self.safe_until, self.tick + max(60, self.diff_spec.hurt_iframes))
-        if fallen:
+        if fallen and self.hp > 0:
             self._return_to_checkpoint()
         if self.hp <= 0:
             self.combat_stats.record_death(self.player)
-            if not self.diff_spec.keep_weapons_on_death:
-                self.reset_life_weapons()
             if cooperative:
+                # Co-op keeps individual loadout while downed; full-team wipe resets everyone to Fisher + Pistol.
                 self.state = 'down'
                 self.clear_attacks()
             elif self.retries:
                 self.retries -= 1
-                self.restore_checkpoint()
+                self.lose_equipped_on_death()
+                self.respawn_with_rollback()
                 self.mission.reset_defense(self.encounter)
+                self.spawn_respawn_rifle()
             else:
                 self.state = 'lost'
+
+    def lose_equipped_on_death(self):
+        """Solo death loses the currently equipped non-pistol weapon and non-fisher character,
+        then automatically switches to a remaining weapon and character."""
+        cur_w = self.player.current_weapon
+        if cur_w != 'pistol' and cur_w in self.player.owned_weapons:
+            self.player.owned_weapons.remove(cur_w)
+            self.player.weapon_upgrades.pop(cur_w, None)
+        if 'pistol' not in self.player.owned_weapons:
+            self.player.owned_weapons.insert(0, 'pistol')
+        # Prefer remaining non-pistol weapon in reverse tier order, else pistol
+        remaining_w = [w for w in reversed(config._WEAPON_KEYS_ORDERED)
+                       if w in self.player.owned_weapons and w != 'pistol']
+        self.player.current_weapon = remaining_w[0] if remaining_w else 'pistol'
+
+        cur_c = self.player.character
+        if cur_c is not None and cur_c in self.player.owned_characters:
+            self.player.owned_characters.remove(cur_c)
+        remaining_c = [c for c in config._CHAR_KEYS_ORDERED if c in self.player.owned_characters]
+        self.player.character = remaining_c[0] if remaining_c else None
+
+        self.buffered_shot = None
+        self.heavy_weapon = None
+        self.heavy_ammo = 0
+        self.air_buff = None
+        self.air_buff_until = 0
+        self.air_shield = 0
+        self.air_shot_count = 0
+
+    def _safe_respawn_pos(self, target_x):
+        """Find a safe solid ground position near target_x (no pit, water, or cover collision)."""
+        min_x = 85.0
+        max_x = float(self.length - 85)
+        if boss_arena_locked(self.encounter):
+            arena_left, arena_right = boss_arena_bounds(self.stage, self.length, self.EXIT, self.WIDTH)
+            min_x, max_x = arena_left + 36.0, arena_right - 36.0
+        base_x = max(min_x, min(max_x, float(target_x)))
+        for delta in (0, -40, 40, -90, 90, -150, 150, -220, 220):
+            cx = max(min_x, min(max_x, base_x + delta))
+            if self.terrain.pit_at(cx) is not None or self.terrain.water_at(cx)[1] is not None:
+                continue
+            fy = float(self.floor_y(cx))
+            body = pygame.Rect(round(cx) - 14, round(fy) - 54, 28, 54)
+            if body.collidelist(self.encounter.cover) < 0:
+                return cx, fy
+        return self.checkpoint
+
+    def respawn_with_rollback(self, rollback=240.0):
+        """Respawn slightly behind the death location with full HP and brief invulnerability."""
+        if self.mech is not None:
+            self.mech.eject(self, self.encounter, explode=False)
+        rx, ry = self._safe_respawn_pos(self.x - rollback)
+        self.x, self.y = rx, ry
+        self._prev_x, self._prev_y = rx, ry
+        self.vx = self.vy = 0.0
+        self.coyote = self.jump_buffer = 0
+        self.buffered_shot = None
+        self.support = self.ignore_platform = None
+        self.on_ramp = self.climbing = False
+        self.grounded = True
+        self.hp, self.state = self.MAX_HP, 'playing'
+        self.in_water = False
+        self.next_water_hurt_tick = 0
+        self.safe_until = self.tick + 90
+        self.clear_attacks()
+        self.update_camera(snap=True)
+
+    def spawn_respawn_rifle(self):
+        """Spawn a rifle pickup on safe ground right beside the respawn point."""
+        rx, ry = self._safe_respawn_pos(self.x + 92.0)
+        self.encounter.pickups.append([float(rx), float(ry - 14.0), 'WEAPON:rifle', self.encounter.clock])
+        self.encounter.effect('evac_objective', (rx, ry - 24.0), config.WEAPON_DEFS['rifle'].color)
 
     def reset_life_weapons(self):
         """Rifle, shotgun, and sniper only last for the current life; death reverts to pistol."""
@@ -1370,6 +1485,8 @@ class RunGun:
             self.mech.eject(self, self.encounter, explode=False)
         self._return_to_checkpoint()
         self.hp, self.state = self.MAX_HP, 'playing'
+        self.in_water = False
+        self.next_water_hurt_tick = 0
         self.safe_until = self.tick + 72
         self.clear_attacks()
 
@@ -1658,7 +1775,7 @@ class RunGun:
             characters = [None, *(role for role in config._CHAR_KEYS_ORDERED if role in self.player.owned_characters)]
             target_key = None if key == 'fisher' else key
             if key == 'fisher':
-                chosen = None if None not in {ally.player.character for ally in self.party if ally is not self} else self.player.character
+                chosen = None
             else:
                 chosen = self.select_equipment('character', characters, target_key)
             if chosen != self.player.character:

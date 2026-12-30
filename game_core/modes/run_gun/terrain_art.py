@@ -424,6 +424,48 @@ def _stage_natural_cap(stage):
     }.get(stage, 'basalt_shelf')
 
 
+def _cap_body_height(art, width, *, max_cap_h=72, min_cap_h=34, crop_allowed=True):
+    """Return the visible body depth below walkable y for a cap sprite without drawing it."""
+    src = image_asset(f'modes/run_gun/scenery/{art}.png')
+    if src is None:
+        return 0.0
+    sw, sh = src.get_size()
+    nat_h = width * sh / sw
+    if crop_allowed and nat_h < min_cap_h:
+        cap_h = min(max_cap_h, min_cap_h)
+    elif nat_h > max_cap_h:
+        cap_h = max_cap_h
+    else:
+        cap_h = nat_h
+    inset = _CAP_INSET.get(art, 0.0)
+    return max(1.0, cap_h * (1.0 - inset))
+
+
+# Exact measured normalized (left_frac, right_frac) pier/leg footprints at the bottom of
+# uncropped bridge/arch sprites so supporting pillars align pixel-flush with the painted masonry/steel.
+_SPAN_PIER_FRACS = {
+    'viaduct': ((0.032, 0.282), (0.677, 0.955)),
+    'walkway': ((0.115, 0.265), (0.735, 0.885)),
+    'train_car': ((0.110, 0.275), (0.725, 0.890)),
+}
+
+
+def _draw_aligned_piers(surface, terrain, tex_name, world_left, screen_left, y, pw, cap_body, pier_fracs, tile_world):
+    """Draw supporting piers BEHIND the bridge cap, aligned to the sprite's exact pier footprints
+    and grounded independently at each pier's own sloped floor_y (masked cleanly by ground_face)."""
+    pier_y = y + max(4.0, cap_body - 8.0)
+    for f0, f1 in pier_fracs:
+        px_off = pw * f0
+        pier_w = max(12.0, pw * (f1 - f0))
+        wl = world_left + px_off
+        wr = wl + pier_w
+        pier_floor = max(terrain.floor_y(wl), terrain.floor_y((wl + wr) * 0.5), terrain.floor_y(wr))
+        pier_h = pier_floor - pier_y + 16.0
+        if pier_h > 4.0:
+            _draw_tiled_pillar(surface, tex_name, (screen_left + px_off, pier_y, pier_w, pier_h),
+                               side_shade=True, top_ao=True, tile_world=tile_world)
+
+
 def draw_span(surface, span, terrain, camera, stage):
     x, y, width, style = span.x - camera, span.y, span.width, span.style
     if style == 'parapet' or x > surface.visible.right or x + width < surface.visible.left:
@@ -442,12 +484,12 @@ def draw_span(surface, span, terrain, camera, stage):
     art = _span_art(style, stage)
     tex_name = _TERRAIN_TEX.get(art, 'terrain_steel')
     # Choose piece count so each shelf piece stays near its painted proportions without squishing.
-    target_piece_w = 240 if art in _SOLID_CAP_ARTS else 190
+    target_piece_w = 240 if art in _SOLID_CAP_ARTS else 210
     pieces = max(1, round(width / target_piece_w))
     if art in _SOLID_CAP_ARTS:
-        # Draw one continuous seamless pillar under the whole span (zero internal vertical seams!).
+        # Draw one continuous seamless pillar under the whole span (extended into sloped ground).
         floor_max = max(terrain.floor_y(span.x + width * t) for t in (0.0, 0.25, 0.5, 0.75, 1.0))
-        max_gap = max(0, floor_max - y + 3)
+        max_gap = max(0, floor_max - y + 16)
         cap_max = 68 if max_gap >= 64 else max(42, max_gap + 6)
         cap_min = min(50, cap_max)
         if max_gap > cap_min * 1.18:
@@ -460,47 +502,45 @@ def draw_span(surface, span, terrain, camera, stage):
         if x + right < surface.visible.left or x + left > surface.visible.right:
             continue
         pw = right - left + 1
-        floor = terrain.floor_y(span.x + (left + right) / 2)
+        world_left = span.x + left
+        floor = max(terrain.floor_y(world_left), terrain.floor_y(world_left + pw * 0.5),
+                    terrain.floor_y(world_left + pw))
         gap = max(0, floor - y + 3)
         if art in _SOLID_CAP_ARTS:
             cap_max = 68 if gap >= 64 else max(42, gap + 6)
             cap_min = min(50, cap_max)
             _draw_cap(surface, art, x + left, y, pw, max_cap_h=cap_max, min_cap_h=cap_min, crop_allowed=True)
         elif art == 'viaduct':
-            cap_body = _draw_cap(surface, art, x + left, y, pw, max_cap_h=72, min_cap_h=46, crop_allowed=True)
-            if gap > cap_body + 6:
-                pier_w = max(18, min(32, round(pw * 0.19)))
-                pier_y = y + cap_body - 4
-                pier_h = floor - pier_y + 4
-                if pier_h > 4:
-                    _draw_tiled_pillar(surface, 'terrain_masonry', (x + left + 4, pier_y, pier_w, pier_h),
-                                       side_shade=True, top_ao=True, tile_world=128)
-                    _draw_tiled_pillar(surface, 'terrain_masonry', (x + left + pw - pier_w - 4, pier_y, pier_w, pier_h),
-                                       side_shade=True, top_ao=True, tile_world=128)
+            cap_body = _cap_body_height(art, pw, max_cap_h=76, min_cap_h=46, crop_allowed=False)
+            if gap > cap_body + 2:
+                _draw_aligned_piers(surface, terrain, 'terrain_masonry', world_left, x + left, y, pw,
+                                    cap_body, _SPAN_PIER_FRACS['viaduct'], tile_world=128)
+            _draw_cap(surface, art, x + left, y, pw, max_cap_h=76, min_cap_h=46, crop_allowed=False)
         elif art == 'train_car':
+            cap_body = _cap_body_height(art, pw, max_cap_h=66, min_cap_h=48, crop_allowed=False)
+            if gap > cap_body + 4:
+                _draw_aligned_piers(surface, terrain, 'terrain_steel', world_left, x + left, y, pw,
+                                    cap_body, _SPAN_PIER_FRACS['train_car'], tile_world=116)
             _draw_cap(surface, art, x + left, y, pw, max_cap_h=66, min_cap_h=48, crop_allowed=False)
         else:
-            cap_body = _draw_cap(surface, art, x + left, y, pw, max_cap_h=62, min_cap_h=40, crop_allowed=True)
-            if gap > cap_body + 10:
-                leg_w = 12
-                leg_y = y + cap_body - 4
-                leg_h = floor - leg_y + 4
-                if leg_h > 4:
-                    _draw_tiled_pillar(surface, 'terrain_steel', (x + left + 12, leg_y, leg_w, leg_h),
-                                       side_shade=True, top_ao=True, tile_world=110)
-                    _draw_tiled_pillar(surface, 'terrain_steel', (x + left + pw - leg_w - 12, leg_y, leg_w, leg_h),
-                                       side_shade=True, top_ao=True, tile_world=110)
+            cap_body = _cap_body_height(art, pw, max_cap_h=66, min_cap_h=40, crop_allowed=False)
+            if gap > cap_body + 4:
+                _draw_aligned_piers(surface, terrain, 'terrain_steel', world_left, x + left, y, pw,
+                                    cap_body, _SPAN_PIER_FRACS['walkway'], tile_world=110)
+            _draw_cap(surface, art, x + left, y, pw, max_cap_h=66, min_cap_h=40, crop_allowed=False)
 
 
 def draw_bulkhead(surface, wall, stage, camera):
     x, y, w, h = wall.x - camera, wall.y, wall.w, wall.h
     if x > surface.visible.right or x + w < surface.visible.left:
         return
+    # Extend bottom slightly into sloped ground (cleanly masked by ground_face drawn right after).
+    draw_h = h + 12
     if stage in NATURAL_STAGES:
         art = _stage_natural_cap(stage)
         tex_name = _TERRAIN_TEX[art]
         # Solid unstretched 1:1 tiled cliff/ice/fungus/jungle/desert/volcano pillar crowned with natural cap.
-        _draw_tiled_pillar(surface, tex_name, (x, y + 10, w, max(1, h - 10)),
+        _draw_tiled_pillar(surface, tex_name, (x, y + 10, w, max(1, draw_h - 10)),
                            side_shade=True, top_ao=True, tile_world=150)
         _draw_cap(surface, art, x - 9, y, w + 18, max_cap_h=56, min_cap_h=44, crop_allowed=True)
     else:
@@ -508,29 +548,29 @@ def draw_bulkhead(surface, wall, stage, camera):
         nat_ratio = hatch.get_width() / hatch.get_height() if hatch is not None else 0.65
         hatch_w = min(w, round(h * nat_ratio * 1.12))
         if w > hatch_w + 10:
-            _draw_tiled_pillar(surface, 'terrain_steel', (x, y, w, h),
+            _draw_tiled_pillar(surface, 'terrain_steel', (x, y, w, draw_h),
                                side_shade=True, top_ao=False, tile_world=140)
-            scenery_sprite(surface, 'bulkhead_hatch', (x + (w - hatch_w) / 2, y, hatch_w, h))
+            scenery_sprite(surface, 'bulkhead_hatch', (x + (w - hatch_w) / 2, y, hatch_w, draw_h))
         else:
-            scenery_sprite(surface, 'bulkhead_hatch', (x, y, w, h))
+            scenery_sprite(surface, 'bulkhead_hatch', (x, y, w, draw_h))
 
 
 def draw_mover(surface, stage, rect, camera):
     x, y, w = rect.x - camera, rect.y, rect.w
     if x + w < surface.visible.left or x > surface.visible.right:
         return
-    if stage in (0, 1, 6, 9):
+    sky_top = surface.visible.top - 12
+    if stage in (0, 1, 5, 6, 9):
         for end in (x + 7, x + w - 8):
-            scenery_link(surface, 'cable', (end, surface.visible.top), (end, y + 3), 3)
-        scenery_sprite(surface, 'rail_mover', (x, y - 4, w, 32))
-    elif stage == 5:
-        scenery_link(surface, 'pipe', (x - 155, y + 28), (x + w + 155, y + 28), 4)
+            scenery_link(surface, 'cable', (end, sky_top), (end, y + 3), 3)
         scenery_sprite(surface, 'rail_mover', (x, y - 4, w, 32))
     else:
-        scenery_link(surface, 'cable', (x - 185, y - 81), (x + w + 185, y - 81), 3)
+        pulley_x, pulley_y = x + w / 2, y - 78
+        # Long vertical hoist cable extending cleanly past the top of the screen (no floating horizontal wire).
+        scenery_link(surface, 'cable', (pulley_x, sky_top), (pulley_x, pulley_y), 3)
         for end in (x + 9, x + w - 9):
-            scenery_link(surface, 'cable', (end, y + 1), (x + w / 2, y - 78), 3)
-        scenery_sprite(surface, 'winch_wheel', (x + w / 2 - 6, y - 84, 12, 12))
+            scenery_link(surface, 'cable', (end, y + 1), (pulley_x, pulley_y), 3)
+        scenery_sprite(surface, 'winch_wheel', (pulley_x - 6, pulley_y - 6, 12, 12))
         if stage in NATURAL_STAGES:
             art = _stage_natural_cap(stage)
             _draw_cap(surface, art, x, y, w, max_cap_h=34, min_cap_h=28, crop_allowed=True)
@@ -789,12 +829,18 @@ def draw_route(surface, actor, camera, sprite):
     terrain = actor.terrain
     dt = getattr(actor.encounter, 'destructible_terrain', None)
     width = surface.get_size()[0]
+    from .mech import safe_landmark_anchor
     for index, (start, end, style) in enumerate(terrain.sections):
         if end < camera - 420 or start > camera + width + 400:
             continue
         name, w, h = LANDMARK[style]
-        for ordinal, anchor in enumerate((start + 460, start + (end - start) * .62)):
+        for ordinal in (0, 1):
             if dt is not None and not dt.is_landmark_intact(index, ordinal):
+                continue
+            anchor = (dt._landmark_anchors.get((index, ordinal))
+                      if dt is not None and hasattr(dt, '_landmark_anchors')
+                      else safe_landmark_anchor(terrain, start, end, ordinal, actor.length))
+            if anchor is None:
                 continue
             if not -10 - w / 2 <= anchor - camera <= width + 10 + w / 2:
                 continue

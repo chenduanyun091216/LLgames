@@ -14,7 +14,7 @@ from .tactical import landing_point
 
 CAST_POSE_MS = 165
 GRENADE_GRAVITY, GRENADE_FUSE = .22, 84
-GRENADE_SLOTS = ('fisher_grenade_0', 'fisher_grenade_1')
+GRENADE_SLOTS = ('fisher_grenade_0', 'fisher_grenade_1', 'fisher_grenade_2')
 GRENADE_CHAIN_GAP_TICKS = 8
 ICE_FREEZE_TICKS, BOSS_FREEZE_TICKS = 96, 30
 FIRE_SHIELD_DURATION, FIRE_SHIELD_HITS = 2600, 2
@@ -56,7 +56,7 @@ def skills_for(character):
 
 
 def grenade_status(actor):
-    """Return (ready_count, next_ready_tick) for fisher's two independent grenade charges."""
+    """Return (ready_count, next_ready_tick) for fisher's three independent grenade charges."""
     tick = actor.tick
     ready_ticks = [actor.cast_ready.get(slot, 0) for slot in GRENADE_SLOTS]
     ready_count = sum(1 for ready_at in ready_ticks if ready_at <= tick)

@@ -23,10 +23,9 @@ RING_EVENTS = {'evac_blast': (88, 27), 'evac_grenade_blast': (90, 29), 'evac_fir
                'evac_rocket': (48, 17), 'evac_rifle_blast': (RIFLE_BLAST_RADIUS, 24),
                'evac_boss_phase': (100, 32), 'evac_cargo': (46, 26), 'evac_wave': (48, 24),
                'evac_objective': (58, 28), 'evac_alarm': (44, 27), 'evac_boss_down': (145, 48)}
-CAMERA_IMPULSES = {'boss_hit': 1.4, 'kill': 2.8, 'evac_shield_break': 3.6, 'evac_rocket': 3.6,
-                   'evac_rifle_blast': 3.2, 'evac_grenade_blast': 5.2, 'evac_mortar_impact': 4.8,
-                   'evac_blast': 5.6, 'evac_boss_phase': 5.8, 'evac_airstrike_impact': 6.8,
-                   'evac_boss_down': 8.5, 'evac_cover_break': 2.6, 'evac_player_hit': 5.0}
+# Screen shake is intentionally disabled to prevent motion sickness; hit feel relies on
+# visual impact flashes, layered explosions, sparks, knockback, and subtle micro-hitstop.
+CAMERA_IMPULSES = {}
 KICK_TICKS = 11
 AIRSTRIKE_IMPACT_TICKS = 39
 
@@ -64,19 +63,10 @@ class CombatFeedback:
         return max(0, 1 - (self.clock - start) / KICK_TICKS) ** 2
 
     def camera_kick(self):
-        age = self.clock - self.kick_at
-        return round(self.kick_strength * self.kick_envelope(self.kick_at) * math.cos(age * .98))
+        return 0
 
     def camera_kick_2d(self):
-        if config.reduced_effects:
-            return 0, 0
-        env = self.kick_envelope(self.kick_at)
-        if env <= 0.02:
-            return 0, 0
-        age = self.clock - self.kick_at
-        dx = max(-5, min(5, round(self.kick_strength * env * math.cos(age * 0.98) * 0.65)))
-        dy = max(-3, min(3, round(self.kick_y_strength * env * math.sin(age * 1.35) * 0.55)))
-        return dx, dy
+        return 0, 0
 
     @staticmethod
     def age(effects, ticks):
