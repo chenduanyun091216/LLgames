@@ -762,12 +762,58 @@ def _stage_enemy_frame_bounds(art_key):
     sheet = image_asset(_enemy_asset(art_key, prefix='anim_'))
     size = sheet.get_height()
     bounds = pygame.Rect(0, 0, 0, 0)
+    # Downsample 512px frames 4x before pixel-scanning alpha bounds (~16x faster on cold load).
+    down = 4 if size >= 256 else 1
+    small = max(1, size // down)
     for index in range(6):
         frame = animation.square_frame(sheet, index, size)
-        rect = frame.get_bounding_rect(min_alpha=32)
+        probe = pygame.transform.scale(frame, (small, small)) if down > 1 else frame
+        rect = probe.get_bounding_rect(min_alpha=32)
         if rect:
+            if down > 1:
+                rect = pygame.Rect(rect.x * down, rect.y * down, rect.w * down, rect.h * down)
             bounds = bounds.union(rect) if bounds else rect
     return bounds.inflate(8, 8).clip(pygame.Rect(0, 0, size, size)) if bounds else None
+
+
+def stage_preload_assets(stage):
+    """Return heavy combat/effect/mech/enemy PNGs for background preloading."""
+    assets = [
+        'modes/run_gun/effects/blast.png',
+        'modes/run_gun/effects/muzzle.png',
+        'modes/run_gun/effects/dust.png',
+        'modes/run_gun/effects/steam.png',
+        'modes/run_gun/effects/steam_puff.png',
+        'modes/run_gun/effects/water_aura.png',
+        'modes/run_gun/effects/beam.png',
+        'modes/run_gun/effects/amber_bolt.png',
+        'modes/run_gun/effects/cyan_bolt.png',
+        'modes/run_gun/effects/debris.png',
+        'modes/run_gun/effects/energy_shield.png',
+        'modes/run_gun/effects/ice_blades.png',
+        'modes/run_gun/effects/ice_shell.png',
+        'effects/skills/fire-armor-ring.png',
+        'effects/skills/fire-impact.png',
+        'effects/skills/emp-burst-ring.png',
+        'effects/skills/magnetic-vortex.png',
+        'effects/skills/lightning-chain.png',
+        'effects/skills/radiation-hit.png',
+        'effects/skills/sniper-plasma.png',
+        'effects/skills/torpedo.png',
+        'modes/run_gun/titan_mech.png',
+        'modes/run_gun/titan_mech_body.png',
+        'modes/run_gun/titan_mech_gun.png',
+        'modes/run_gun/titan_mech_pod.png',
+        'modes/run_gun/titan_mech_dualcore.png',
+        'modes/run_gun/titan_mech_walk_0.png',
+        'modes/run_gun/titan_mech_walk_1.png',
+        'modes/run_gun/titan_mech_walk_2.png',
+        'modes/run_gun/titan_mech_walk_3.png',
+    ]
+    if 0 <= stage < len(STAGE_SIGNATURE_MOBS):
+        for art_key in STAGE_SIGNATURE_MOBS[stage]:
+            assets.append(_enemy_asset(art_key, prefix='anim_'))
+    return assets
 
 
 @lru_cache(maxsize=192)

@@ -190,7 +190,8 @@ class CombatFeedback:
         for start, x, y, seed in self.canister_blasts:
             draw_canister_explosion(target, x, y, self.clock - start, seed)
         for effect in self.explosions:
-            t = effect.age / effect.life
+            q_age = (effect.age // 2) * 2 if effect.life >= 10 else effect.age
+            t = q_age / effect.life
             if effect.element == 'sniper_plasma':
                 diameter = 35 + 96 * (1 - (1 - t) ** 6)
                 effect_sprite(target, 'effects/skills/sniper-plasma.png', effect.x, effect.y,
@@ -218,11 +219,12 @@ class CombatFeedback:
                 fade = spark['life'] / spark['max_life']
                 size = spark['size'] * 2
                 c = spark['color']
-                qtint = (c[0] & ~15, c[1] & ~15, c[2] & ~15)
+                qtint = (c[0] & ~31, c[1] & ~31, c[2] & ~31)
                 effect_sprite(target, 'muzzle', spark['x'], spark['y'], size, size,
                               opacity=220 * fade, tint=qtint)
         for start, x, y, color, radius, duration in self.rings:
-            life = (self.clock - start) / duration
+            q_age = ((self.clock - start) // 2) * 2 if duration >= 10 else (self.clock - start)
+            life = q_age / duration
             size = radius * (.48 + life)
             effect_sprite(target, 'water_aura', x, y, size * 1.4, size, opacity=185 * (1 - life) ** 1.15,
                           tint=color)

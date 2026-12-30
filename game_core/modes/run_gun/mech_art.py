@@ -480,10 +480,11 @@ def draw_mech_projectiles_and_fx(surface, encounter, camera, tick):
         age = tick - born
         if not 0 <= age < dur:
             continue
-        t = age / dur
+        q_age = (age // 2) * 2
+        t = q_age / dur
         punch = 1.0 if t < 0.34 else (1.0 - (t - 0.34) / 0.66) ** 1.15
         fade = (1.0 - t) ** 1.08
-        pulse = 0.94 + 0.14 * math.sin(tick * 1.55)
+        pulse = (0.94, 1.06, 0.98, 1.04)[(tick // 3) % 4]
         p0 = (x0 - camera, y0)
         p1 = (x1 - camera, y1)
         dx, dy = p1[0] - p0[0], p1[1] - p0[1]
@@ -607,7 +608,8 @@ def draw_mech_projectiles_and_fx(surface, encounter, camera, tick):
         sx = cx - camera
         if not -max_r - 80 < sx < width + max_r + 80:
             continue
-        t = age / dur
+        q_age = (age // 2) * 2
+        t = q_age / dur
         ease = 1.0 - (1.0 - t) ** 2.2
         fade = (1.0 - t) ** 1.15
         r = max(18, round(max_r * ease))

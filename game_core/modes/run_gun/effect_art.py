@@ -67,9 +67,9 @@ def _surf_bytes(surf):
     return surf.get_pitch() * surf.get_height()
 
 
-_ROT_TRIM_CACHE = _ByteLRU(_EFFECT_CACHE_LIMIT // 2)
-_ALPHA_CACHE = _ByteLRU(_EFFECT_CACHE_LIMIT // 4)
-_BEAM_SLICE_CACHE = _ByteLRU(_EFFECT_CACHE_LIMIT // 4)
+_ROT_TRIM_CACHE = _ByteLRU(11 * 1024 ** 2 if _BROWSER else _EFFECT_CACHE_LIMIT // 2)
+_ALPHA_CACHE = _ByteLRU(10 * 1024 ** 2 if _BROWSER else _EFFECT_CACHE_LIMIT // 2)
+_BEAM_SLICE_CACHE = _ByteLRU(3 * 1024 ** 2 if _BROWSER else _EFFECT_CACHE_LIMIT // 6)
 
 
 @lru_cache(maxsize=256)
@@ -90,27 +90,46 @@ def _rotated_trimmed_sprite(image, angle):
     if hit is not None:
         return hit[0]
     rotated = pygame.transform.rotate(image, angle)
-    bounds = rotated.get_bounding_rect()
-    if bounds and bounds.size != rotated.get_size():
-        trimmed = rotated.subsurface(bounds).copy()
-        res = (trimmed, bounds.x - rotated.get_width() // 2, bounds.y - rotated.get_height() // 2)
+    iw, ih = image.get_size()
+    # Only scan pixels to trim empty corners for large elongated sprites (beams/bolts);
+    # for circular or nearly-square sprites, get_bounding_rect() + copy() wastes CPU for negligible gain.
+    max_d, min_d = (iw, ih) if iw >= ih else (ih, iw)
+    if max_d > 64 and max_d * 5 >= min_d * 9:
+        bounds = rotated.get_bounding_rect()
+        if bounds and bounds.size != rotated.get_size():
+            trimmed = rotated.subsurface(bounds).copy()
+            res = (trimmed, bounds.x - rotated.get_width() // 2, bounds.y - rotated.get_height() // 2)
+        else:
+            res = (rotated, -rotated.get_width() // 2, -rotated.get_height() // 2)
     else:
         res = (rotated, -rotated.get_width() // 2, -rotated.get_height() // 2)
     _ROT_TRIM_CACHE.put(key, res, _surf_bytes(res[0]))
     return res
 
 
-def _alpha_sprite(image, alpha_bucket):
-    # Bake opacity into per-pixel alpha so SDL2 stays on its SIMD blitter instead of
-    # falling back to scalar blending on combined SRCALPHA + surface alpha.
-    key = (image, alpha_bucket)
+def _modulate_sprite(image, tint, alpha_bucket):
+    """Apply tint and/or per-pixel opacity in a single BLEND_RGBA_MULT pass."""
+    if tint is None and alpha_bucket >= 255:
+        return image
+    key = (image, tint, alpha_bucket)
     hit = _ALPHA_CACHE.get(key)
     if hit is not None:
         return hit[0]
-    faded = image.copy()
-    faded.fill((255, 255, 255, alpha_bucket), special_flags=pygame.BLEND_RGBA_MULT)
-    _ALPHA_CACHE.put(key, faded, _surf_bytes(faded))
-    return faded
+    mod = image.copy()
+    if tint is None:
+        mod.fill((255, 255, 255, alpha_bucket), special_flags=pygame.BLEND_RGBA_MULT)
+    elif alpha_bucket >= 255:
+        mod.fill(tint, special_flags=pygame.BLEND_RGB_MULT)
+    else:
+        mod.fill((tint[0], tint[1], tint[2], alpha_bucket), special_flags=pygame.BLEND_RGBA_MULT)
+    _ALPHA_CACHE.put(key, mod, _surf_bytes(mod))
+    return mod
+
+
+def _alpha_sprite(image, alpha_bucket):
+    # Bake opacity into per-pixel alpha so SDL2 stays on its SIMD blitter instead of
+    # falling back to scalar blending on combined SRCALPHA + surface alpha.
+    return _modulate_sprite(image, None, alpha_bucket)
 
 
 _alpha_sprite.cache_info = _ALPHA_CACHE.cache_info
@@ -154,26 +173,51 @@ def _quantize_dim(value):
         return max(2, (value + 2) // 4 * 4)
     if value <= 320:
         return max(8, (value + 8) // 16 * 16)
-    return max(16, (value + 16) // 32 * 32)
+    if value <= 576:
+        return max(16, (value + 16) // 32 * 32)
+    return max(32, (value + 32) // 64 * 64)
 
 
 def _quantize_alpha(opacity):
-    if opacity >= 244:
+    if opacity >= 240:
         return 255
-    return max(32, min(224, round(opacity / 32) * 32))
+    return max(42, min(212, round(opacity / 42.5) * 42))
+
+
+def _resolve_raw_image(name):
+    if isinstance(name, pygame.Surface):
+        return name
+    path = name if name.endswith('.png') else f'modes/run_gun/effects/{name}.png'
+    return image_asset(path)
 
 
 def _resolve_image(name, tint):
-    if isinstance(name, pygame.Surface):
-        image = name
-    else:
-        path = name if name.endswith('.png') else f'modes/run_gun/effects/{name}.png'
-        image = image_asset(path)
+    image = _resolve_raw_image(name)
     if image is None:
         return None
     if tint is not None:
         image = tinted_sprite(image, tuple(tint))
     return image
+
+
+def _scale_and_modulate(image, width, height, tint_key, alpha_bucket):
+    """Scale and apply tint/alpha in whichever order touches fewer pixels.
+    Linear scaling commutes with constant per-channel RGBA multiplication."""
+    sw, sh = image.get_size()
+    dst_area = width * height
+    src_area = sw * sh
+    fast_up = (dst_area > 65536 and dst_area > src_area) if _BROWSER else (dst_area > 262144 and dst_area > src_area * 2)
+    if tint_key is None and alpha_bucket >= 255:
+        return scale_surface_cached(image, (width, height), smooth=not fast_up)
+    if dst_area > src_area:
+        # Upscaling: bake tint+alpha on the small source ONCE (shared across all large sizes!),
+        # avoiding multi-megapixel copy+BLEND_RGBA_MULT and _ALPHA_CACHE thrashing.
+        mod = _modulate_sprite(image, tint_key, alpha_bucket)
+        return scale_surface_cached(mod, (width, height), smooth=not fast_up)
+    # Downscaling: scale the untinted full-alpha source FIRST (shared across all tints & alphas!),
+    # then tint+fade the small target surface in one pass.
+    scaled = scale_surface_cached(image, (width, height))
+    return _modulate_sprite(scaled, tint_key, alpha_bucket)
 
 
 def effect_sprite(target, name, x, y, w, h, *, angle=0, opacity=255, tint=None):
@@ -185,30 +229,22 @@ def effect_sprite(target, name, x, y, w, h, *, angle=0, opacity=255, tint=None):
     if not (-radius <= px <= target.surface.get_width() + radius and
             -radius <= py <= target.surface.get_height() + radius):
         return
-    image = _resolve_image(name, tint)
+    image = _resolve_raw_image(name)
     if image is None:
         return
-    image = scale_surface_cached(image, (width, height))
+    tint_key = tuple(tint) if tint is not None else None
     alpha_bucket = _quantize_alpha(opacity)
-    if alpha_bucket < 255:
-        # Fade before rotating for medium/large sprites so spinning effects fade once per size.
-        if not angle or max(width, height) >= 64:
-            image = _alpha_sprite(image, alpha_bucket)
-            alpha_bucket = 255
+    image = _scale_and_modulate(image, width, height, tint_key, alpha_bucket)
     if angle:
-        step = 6 if max(width, height) <= 48 else 3
+        max_dim = width if width >= height else height
+        step = 10 if max_dim <= 48 else (6 if max_dim <= 160 else 5)
         angle = (step * round((angle % 360) / step)) % 360
         if angle:
-            if angle % 90 == 0 or max(width, height) <= 1280:
-                if alpha_bucket == 255:
-                    trimmed, dx, dy = _rotated_trimmed_sprite(image, angle)
-                    target.blit_pixels(trimmed, (px + dx, py + dy))
-                    return
-                image = rotated_sprite(image, angle)
-            else:
-                image = pygame.transform.rotate(image, angle)
-    if alpha_bucket < 255:
-        image = _alpha_sprite(image, alpha_bucket)
+            if angle % 90 == 0 or max_dim <= 1280:
+                trimmed, dx, dy = _rotated_trimmed_sprite(image, angle)
+                target.blit_pixels(trimmed, (px + dx, py + dy))
+                return
+            image = pygame.transform.rotate(image, angle)
     target.blit_pixels(image, image.get_rect(center=(px, py)))
 
 
@@ -235,17 +271,16 @@ def effect_beam(target, name, start, end, height, *, opacity=255, tint=None):
         if (max(p0[0], p1[0]) + pad < clip.left or min(p0[0], p1[0]) - pad > clip.right or
                 max(p0[1], p1[1]) + pad < clip.top or min(p0[1], p1[1]) - pad > clip.bottom):
             return
-        image = _resolve_image(name, tint)
+        image = _resolve_raw_image(name)
         if image is None:
             return
+        tint_key = tuple(tint) if tint is not None else None
         alpha_bucket = _quantize_alpha(opacity)
         if isinstance(name, str) and name in _REPEATABLE_BEAMS:
             # Stamp one fixed-length rotated tile along the segment: O(1) cache entry regardless of length!
             tile_len = _quantize_dim(max(64, min(192, px_h * 5)))
             segments = max(2, min(20, math.ceil(px_w / max(32, tile_len - 8))))
-            art = scale_surface_cached(image, (tile_len, px_h))
-            if alpha_bucket < 255:
-                art = _alpha_sprite(art, alpha_bucket)
+            art = _scale_and_modulate(image, tile_len, px_h, tint_key, alpha_bucket)
             rotated, rdx, rdy = _rotated_trimmed_sprite(art, angle)
             rw, rh = rotated.get_size()
             ux = (p1[0] - p0[0]) / segments
@@ -260,9 +295,7 @@ def effect_beam(target, name, start, end, height, *, opacity=255, tint=None):
         segments = max(2, min(14, math.ceil(px_w / max(96, px_h * 3))))
         # Cap horizontal texture width before slicing to keep cache keys compact at 2K/4K.
         scaled_w = max(segments * 16, min(px_w, max(256, px_h * 12)))
-        art = scale_surface_cached(image, (scaled_w, px_h))
-        if alpha_bucket < 255:
-            art = _alpha_sprite(art, alpha_bucket)
+        art = _scale_and_modulate(image, scaled_w, px_h, tint_key, alpha_bucket)
         slices = _rotated_beam_slices(art, angle, segments)
         ux = (p1[0] - p0[0]) / segments
         uy = (p1[1] - p0[1]) / segments

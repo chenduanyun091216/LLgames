@@ -222,7 +222,7 @@ def prepare_image(path, target_images, hd_images):
         path.stem)
     atlas = path.stem.startswith('anim_')
     # UI icons are small on both tiers. A single copy also keeps the startup title shared.
-    limits = {'enemies': 512, 'players': 512, 'bosses': 1024, 'effects': 768,
+    limits = {'enemies': 512, 'players': 512, 'bosses': 1024, 'effects': 768, 'skills': 512,
               'weapons': 384, 'ui': 1280, 'animations': 768}
     category = path.parent.name
     if category != 'effects' and path.is_relative_to(IMAGE_SOURCE):
@@ -239,7 +239,7 @@ def prepare_image(path, target_images, hd_images):
             if path.parent == IMAGE_SOURCE / 'modes/run_gun/enemies':
                 edge = 512
         else:
-            limit = 512 if path.name == 'coin.png' else limits.get(category)
+            limit = 512 if (path.name == 'coin.png' or path.stem.startswith('titan_mech')) else limits.get(category)
             max_size = (limit, limit) if limit else source.size
 
         previous_size = None

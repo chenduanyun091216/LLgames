@@ -298,6 +298,14 @@ def _new_combat_art(view, prepared):
         images.extend(asset_loader.sprite_sheet_path(f'enemy_{key}') for key in config.TRENCH_ENEMY_KEYS)
         images.append('bosses/shieldfish/effects/trench_roll.png')
         images.append(trench_boss_image(config.VIEW_SIZE))
+    side_game = getattr(view, 'side_game', None)
+    side_active = getattr(side_game, 'active', None) if side_game is not None else None
+    if side_active is not None and hasattr(side_active, 'stage'):
+        rg_key = ('run_gun', side_active.stage)
+        if rg_key not in prepared:
+            from .modes.run_gun.art import stage_preload_assets
+            prepared.add(rg_key)
+            images.extend(stage_preload_assets(side_active.stage))
     return images
 
 
@@ -498,6 +506,8 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
     combat_variant = None
     prepared_combat_art = set()
     browser_boss_art = _BrowserBossEntryPreload()
+    browser_rg_key = None
+    browser_rg_assets = iter(())
     entry_art_key = None
     entry_art_steps = iter(())
     loadout_key = None
@@ -810,6 +820,16 @@ async def main(transport=None, *, open_desktop_presenter=None, submit_preload=No
             if not side_game.direct:
                 scaled = _draw_scaled(window, scaled)
             playing = game.exit_prompt is None and getattr(side_game.active, 'state', '') == 'playing'
+            if browser_window is not None and not hidden and perf_counter() - frame_time < 0.010:
+                rg_active = getattr(side_game, 'active', None)
+                if rg_active is not None and hasattr(rg_active, 'stage'):
+                    rg_key = (rg_active.stage, asset_loader.image_variant())
+                    if rg_key != browser_rg_key:
+                        from .modes.run_gun.art import stage_preload_assets
+                        browser_rg_key = rg_key
+                        browser_rg_assets = iter(stage_preload_assets(rg_active.stage))
+                    if rg_asset := next(browser_rg_assets, None):
+                        image_asset(rg_asset)
             present_frame(combat=playing)
             if record_frame:
                 record_frame('single' if playing else 'idle', resized)

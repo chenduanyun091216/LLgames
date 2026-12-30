@@ -15,7 +15,15 @@ HOME_ART_DIR = os.path.join(os.path.dirname(ASSET_DIR), 'home')
 web_hd_assets = False
 pc_4k_assets = False
 _IMAGE_CACHE = {}
+_FAST_IMAGE_CACHE = {}
 _PC_4K_IMAGE_CACHE = OrderedDict()
+_ENVIRON_DATA = getattr(os.environ, '_data', None) if sys.platform == 'win32' else None
+
+
+def _assets_disabled():
+    if _ENVIRON_DATA is not None:
+        return _ENVIRON_DATA.get('TTGAMES_DISABLE_IMAGE_ASSETS') == '1'
+    return os.environ.get('TTGAMES_DISABLE_IMAGE_ASSETS') == '1'
 _pc_4k_cache_bytes = 0
 PC_4K_IMAGE_CACHE_LIMIT = 512 * 1024 ** 2
 _BROWSER = sys.platform in ('emscripten', 'wasi')
@@ -40,6 +48,7 @@ def select_pc_image_pack(use_4k):
     global pc_4k_assets, _scaled_cache_bytes
     pc_4k_assets = use_4k
     _image_path.cache_clear()
+    _FAST_IMAGE_CACHE.clear()
     _SCALED_CACHE.clear()
     _scaled_cache_bytes = 0
 
@@ -111,15 +120,36 @@ def scale_surface_cached(surf, size, smooth=True):
     """Cache repeated integer-size transforms used by animated entities."""
     global _scaled_cache_bytes
     size = (max(1, int(size[0])), max(1, int(size[1])))
-    if surf.get_size() == size:
+    sw, sh = surf.get_size()
+    if (sw, sh) == size:
         return surf
     key = (surf, size, smooth)
     cached = _SCALED_CACHE.get(key)
     if cached is not None:
         _SCALED_CACHE.move_to_end(key)
         return cached
+    src = surf
+    if smooth:
+        # Build a cached 2x mipmap pyramid for large sources (e.g. 1536x1024 steam_puff,
+        # 1254x1254 skill rings) so each target size scales from <=2x resolution (~10-16x faster).
+        while sw >= size[0] * 2 + 2 and sh >= size[1] * 2 + 2 and sw * sh > 131072:
+            hw, hh = sw // 2, sh // 2
+            mkey = (src, (hw, hh), True)
+            mip = _SCALED_CACHE.get(mkey)
+            if mip is None:
+                mip = pygame.transform.smoothscale(src, (hw, hh))
+                mcost = mip.get_pitch() * mip.get_height()
+                if mcost <= SCALE_CACHE_LIMIT:
+                    while _scaled_cache_bytes + mcost > SCALE_CACHE_LIMIT:
+                        _, old = _SCALED_CACHE.popitem(last=False)
+                        _scaled_cache_bytes -= old.get_pitch() * old.get_height()
+                    _SCALED_CACHE[mkey] = mip
+                    _scaled_cache_bytes += mcost
+            else:
+                _SCALED_CACHE.move_to_end(mkey)
+            src, sw, sh = mip, hw, hh
     scaler = pygame.transform.smoothscale if smooth else pygame.transform.scale
-    cached = scaler(surf, size)
+    cached = scaler(src, size)
     cost = cached.get_pitch() * cached.get_height()
     if cost <= SCALE_CACHE_LIMIT:
         while _scaled_cache_bytes + cost > SCALE_CACHE_LIMIT:
@@ -133,6 +163,7 @@ def scale_surface_cached(surf, size, smooth=True):
 def clear_style_caches():
     global _pc_4k_cache_bytes, _scaled_cache_bytes
     _IMAGE_CACHE.clear()
+    _FAST_IMAGE_CACHE.clear()
     _PC_4K_IMAGE_CACHE.clear()
     _pc_4k_cache_bytes = 0
     _SCALED_CACHE.clear()
@@ -262,11 +293,16 @@ def level_title_preview_path(name):
 
 
 def image_asset(name, size=None, *, shared_art=False):
-    if os.environ.get('TTGAMES_DISABLE_IMAGE_ASSETS') == '1':
+    if _assets_disabled():
         return None
     variant = image_variant()
     if shared_art and variant == 'images_lg':
         variant = ''
+    if variant != 'images_lg':
+        fast_key = (name, variant)
+        surf = _FAST_IMAGE_CACHE.get(fast_key)
+        if surf is not None:
+            return scale_surface_cached(surf, size) if size else surf
     path = _image_path(ASSET_DIR, name, variant)
     if path is None:
         return None
@@ -280,6 +316,8 @@ def image_asset(name, size=None, *, shared_art=False):
         surf = _remember_image(path, surf, use_4k)
     elif use_4k:
         cache.move_to_end(path)
+    if variant != 'images_lg':
+        _FAST_IMAGE_CACHE[(name, variant)] = surf
     return scale_surface_cached(surf, size) if size else surf
 
 
