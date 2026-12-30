@@ -23,9 +23,13 @@ MECH_SPEED = 225.0            # Heavy armored stride (slightly slower than nimbl
 MECH_JUMP_VY = -790.0         # High jet-assisted jump (~200px) so mech can reach upper decks without ladders
 MECH_HOVER_VY = 105.0         # Max downward speed while holding jump (hover jets)
 MECH_STOMP_VY = 780.0
+MECH_STOMP_DAMAGE = 4.0
+MECH_STOMP_GRACE_TICKS = 24   # 0.4s post-stomp invulnerability so landing on enemies never hurts the mech
 MECH_RAM_TICKS = 22
+MECH_RAM_GRACE_TICKS = 15     # 0.25s post-ram grace window so colliding with surviving enemies never hurts the mech
 MECH_RAM_COOLDOWN = 90        # 1.5s ram cooldown
 MECH_RAM_SPEED = 600.0
+MECH_RAM_DAMAGE = 8.0         # Massive impact damage when ramming into enemy units
 MECH_FIRE_COOLDOWN_TICKS = 20 # Heavy, rhythmic twin plasma autocannon (~3 shots/sec)
 MECH_MISSILE_INTERVAL = 120   # 2.0s passive homing torpedo missile
 MECH_RAIL_COOLDOWN = 9 * 60   # 9s Skill 1: Siege Railcannon
@@ -591,6 +595,7 @@ class TitanMech:
         self.ram_dir = 1
         self.ram_hit_ids = set()
         self.stomping = False
+        self.stomp_hit_ids = set()
         self.hovering = False
         self.barrel_toggle = 0
         self.transform_tick = -1000
@@ -673,6 +678,7 @@ class TitanMech:
         self.pilot_slot = None
         self.eject_hold_ticks = 0
         self.stomping = False
+        self.stomp_hit_ids.clear()
         self.hovering = False
         self.ram_ticks = 0
         _, accent, glow = mech_palette(self.pilot_character)
@@ -750,18 +756,35 @@ class TitanMech:
         # Siege Ram collision: smash enemies, crates, canisters, and emit dissipating plasma embers!
         if self.ram_ticks > 0:
             self.ram_ticks -= 1
-            plow_x = self.x + (14 if self.ram_dir > 0 else -56)
-            plow = pygame.Rect(round(plow_x), round(self.y - 82), 42, 78)
+            # Keep skill invulnerability active through the entire ram plus a short post-ram grace window.
+            actor.safe_until = max(actor.safe_until, clock + MECH_RAM_GRACE_TICKS)
+            plow_x = self.x - 24 if self.ram_dir > 0 else self.x - 58
+            plow = pygame.Rect(round(plow_x), round(self.y - 86), 82, 86)
             credit = attack_credit(actor.player, actor.player.character)
             _, accent, glow = mech_palette(self.pilot_character)
-            for kind, target, box in actor.enemy_targets(self.x, 96):
+            for kind, target, box in actor.enemy_targets(self.x, 128):
                 tid = id(target)
                 if tid not in self.ram_hit_ids and plow.colliderect(box):
                     self.ram_hit_ids.add(tid)
-                    actor.apply_shot_hit(kind, target, box, box.center, 2.5, accent,
+                    actor.apply_shot_hit(kind, target, box, box.center, MECH_RAM_DAMAGE, accent,
                                          actor.player.character, credit=credit)
+                    encounter.effect('evac_blast', box.center, accent, heavy=True)
             encounter.destructible_terrain.damage_area(
                 encounter, plow.center, 44.0, 4.0, carve_ground=False, clock=clock)
+
+        # Seismic Stomp dive: immune while plunging and crush enemies directly in the downward path.
+        if self.stomping:
+            actor.safe_until = max(actor.safe_until, clock + 2)
+            stomp_box = pygame.Rect(round(self.x - 28), round(self.y - 84), 56, 88)
+            credit = attack_credit(actor.player, actor.player.character)
+            _, accent, _ = mech_palette(self.pilot_character)
+            for kind, target, box in actor.enemy_targets(self.x, 110):
+                tid = id(target)
+                if tid not in self.stomp_hit_ids and stomp_box.colliderect(box):
+                    self.stomp_hit_ids.add(tid)
+                    actor.apply_shot_hit(kind, target, box, box.center, MECH_STOMP_DAMAGE, accent,
+                                         actor.player.character, credit=credit)
+                    encounter.effect('evac_blast', box.center, accent)
 
         # Passive skill: launch 1 homing torpedo missile every 2.0s while piloted
         if clock >= self.next_missile_tick:
@@ -785,15 +808,25 @@ class TitanMech:
         self.ram_ticks = MECH_RAM_TICKS
         self.ram_cd = MECH_RAM_COOLDOWN
         self.ram_hit_ids.clear()
-        actor.safe_until = max(actor.safe_until, encounter.clock + MECH_RAM_TICKS)
+        actor.safe_until = max(actor.safe_until, encounter.clock + MECH_RAM_TICKS + MECH_RAM_GRACE_TICKS)
         _, _, glow = mech_palette(self.pilot_character)
         encounter.effect('evac_wave', (self.x, self.y - 36), glow)
         return True
+
+    def start_stomp(self, actor, encounter):
+        self.stomping = True
+        self.hovering = False
+        self.stomp_hit_ids.clear()
+        actor.vy = MECH_STOMP_VY
+        actor.jump_buffer = 0
+        actor.safe_until = max(actor.safe_until, encounter.clock + 2)
 
     def trigger_stomp_impact(self, actor, encounter):
         """Seismic Stomp landing: crater the ground, shatter terrain & bullets, crush enemies!"""
         self.stomping = False
         clock = encounter.clock
+        # Stomp is an offensive skill: grant brief impact invulnerability so landing on enemies never hurts the mech.
+        actor.safe_until = max(actor.safe_until, clock + MECH_STOMP_GRACE_TICKS)
         point = (self.x, self.y - 8)
         _, accent, glow = mech_palette(self.pilot_character)
         encounter.effect('evac_blast', point, accent, heavy=True)
@@ -802,13 +835,18 @@ class TitanMech:
         )
         # Clear nearby enemy bullets
         encounter.shots[:] = [s for s in encounter.shots if math.dist(point, s[:2]) > 95]
-        # Damage nearby enemies
+        # Damage nearby enemies (avoid double-hitting targets already crushed mid-dive)
         credit = attack_credit(actor.player, actor.player.character)
         for kind, target, box in actor.enemy_targets(self.x, 150):
+            tid = id(target)
+            if tid in self.stomp_hit_ids:
+                continue
             pt = near_point(box, point)
             if math.dist(point, pt) <= 110:
-                actor.apply_shot_hit(kind, target, box, pt, 3.5, accent,
+                self.stomp_hit_ids.add(tid)
+                actor.apply_shot_hit(kind, target, box, pt, MECH_STOMP_DAMAGE, accent,
                                      actor.player.character, credit=credit)
+        self.stomp_hit_ids.clear()
         # Shatter surrounding destructible map objects
         encounter.destructible_terrain.damage_area(
             encounter, point, 100.0, 8.0, carve_ground=True, clock=clock)

@@ -310,29 +310,31 @@ class RunGunBalanceAndUpgradesTests(unittest.TestCase):
         self.assertEqual(difficulty_spec('medium').retries, 4)
         self.assertEqual(difficulty_spec('hard').retries, 3)
 
-        # 2. Solo death loses ONLY current equipped weapon & character, rolls back slightly,
-        #    auto-switches to remaining weapon/character, and spawns a rifle nearby.
+        # 2. Solo death reverts to Fisher + Pistol, clears all weapon & character upgrades,
+        #    rolls back slightly, and spawns a rifle nearby.
         solo = RunGun(stage=0, practice=True, auto_fire=False, difficulty='medium')
         solo.encounter.units.clear()
         solo.crabs.clear()
         solo.mission.operations.index = len(solo.mission.operations.route)
         solo.player.owned_weapons = ['pistol', 'rifle', 'shotgun']
         solo.player.current_weapon = 'shotgun'
+        solo.player.weapon_upgrades = {'rifle': 2, 'shotgun': 3}
         solo.player.owned_characters = ['fire', 'ice']
         solo.player.character = 'fire'
+        solo.player.character_upgrades = {'fire': 2, 'ice': 1}
         solo.x = 1200.0
         solo.y = float(solo.terrain.floor_y(solo.x))
         solo.hp = 1
         retries_before = solo.retries
         solo.take_hit((solo.x, solo.y - 20), solo.tick * 1000 // 60, fallen=False, cooperative=False)
         self.assertEqual(solo.retries, retries_before - 1)
-        # Lost shotgun & fire, kept rifle & ice, auto-switched to rifle & ice
-        self.assertNotIn('shotgun', solo.player.owned_weapons)
-        self.assertIn('rifle', solo.player.owned_weapons)
-        self.assertEqual(solo.player.current_weapon, 'rifle')
-        self.assertNotIn('fire', solo.player.owned_characters)
-        self.assertIn('ice', solo.player.owned_characters)
-        self.assertEqual(solo.player.character, 'ice')
+        # Reverted to Fisher + Pistol, all upgrades lost
+        self.assertEqual(solo.player.owned_weapons, ['pistol'])
+        self.assertEqual(solo.player.current_weapon, 'pistol')
+        self.assertEqual(solo.player.weapon_upgrades, {})
+        self.assertEqual(solo.player.owned_characters, [])
+        self.assertIsNone(solo.player.character)
+        self.assertEqual(solo.player.character_upgrades, {})
         # Slight rollback (behind 1200, not reset all the way to x=85)
         self.assertLess(solo.x, 1150.0)
         self.assertGreater(solo.x, 700.0)
@@ -380,18 +382,120 @@ class RunGunBalanceAndUpgradesTests(unittest.TestCase):
             self.assertEqual(a.player.owned_weapons, ['pistol'])
         self.assertTrue(any(p[2] == 'WEAPON:rifle' for p in p1.encounter.pickups))
 
-        # 5. Single player inside RunGunRoom also follows solo death rule (keeps non-equipped weapons)
+        # 5. Single player inside RunGunRoom also reverts to Fisher + Pistol and loses upgrades
         solo_room = RunGunRoom(player_slots=(1,), difficulty='medium')
         sp = solo_room.actors[0]
         sp.encounter.units.clear()
         sp.crabs.clear()
         sp.player.owned_weapons = ['pistol', 'rifle', 'sniper']
         sp.player.current_weapon = 'sniper'
+        sp.player.weapon_upgrades = {'rifle': 2, 'sniper': 1}
+        sp.player.owned_characters = ['ice']
+        sp.player.character = 'ice'
+        sp.player.character_upgrades = {'ice': 2}
         sp.state = 'down'
         solo_room.step()
-        self.assertNotIn('sniper', sp.player.owned_weapons)
-        self.assertIn('rifle', sp.player.owned_weapons)
-        self.assertEqual(sp.player.current_weapon, 'rifle')
+        self.assertEqual(sp.player.owned_weapons, ['pistol'])
+        self.assertEqual(sp.player.current_weapon, 'pistol')
+        self.assertEqual(sp.player.weapon_upgrades, {})
+        self.assertEqual(sp.player.owned_characters, [])
+        self.assertIsNone(sp.player.character)
+        self.assertEqual(sp.player.character_upgrades, {})
+
+    def test_weapon_and_character_upgrades_cap_at_three_and_apply_skill_effects(self):
+        from game_core.modes.run_gun.skills import (
+            MAX_UPGRADE_LEVEL, cast_skill, fire_shield_duration_ms, ice_freeze_ticks,
+            radiation_upgrade_airstrike_chance, water_upgrade_heal_chance,
+        )
+        from game_core.modes.run_gun.supplies import CREW_SUPPLIES
+
+        self.assertEqual(MAX_UPGRADE_LEVEL, 3)
+
+        # 1. Weapon upgrades cap at level 3 (both stage pickups and dropped WEAPON: crates)
+        game = RunGun(stage=0, practice=True, auto_fire=False)
+        game.safe_until = 999999
+        game.player.owned_weapons.append('rifle')
+        game.player.weapon_upgrades['rifle'] = 2
+        rifle_idx, (_, rx, rfloor) = next((i, p) for i, p in enumerate(game.mission.weapon_pickups) if p[0] == 'rifle')
+        game.x, game.y, game.grounded = float(rx), float(rfloor), True
+        game.mission.advance(game.encounter, (game,))
+        self.assertEqual(game.player.weapon_upgrades['rifle'], 3)
+        # Picking up another dropped rifle crate stays capped at 3
+        game.encounter.pickups.append([game.x, game.y - 14.0, 'WEAPON:rifle', game.encounter.clock])
+        game.encounter.collect_pickups((game,))
+        self.assertEqual(game.player.weapon_upgrades['rifle'], 3)
+
+        # 2. Rescuing an already-owned character upgrades them up to level 3
+        from game_core.modes.run_gun.controls import INTERACT
+
+        game2 = RunGun(stage=0, practice=True, auto_fire=False)
+        game2.safe_until = 999999
+        game2.player.owned_characters.append('water')
+        site_x, site_floor = CREW_SUPPLIES[0].sites[0]  # stage 0 site 0 is 'water'
+        self.assertEqual(game2.mission.crew_recruits[0], 'water')
+        for expected_lv in (1, 2, 3, 3):
+            game2.mission.crew_released[0] = None
+            game2.x, game2.y, game2.grounded = float(site_x), float(site_floor), True
+            game2.keys.add(INTERACT)
+            game2.mission.advance(game2.encounter, (game2,))
+            game2.keys.discard(INTERACT)
+            self.assertEqual(game2.player.character_upgrades.get('water'), expected_lv)
+
+        # 3. Ice upgrade: 1.5s default (90 ticks) -> +0.33s (+20 ticks)/lv -> Lv3 = 2.5s (150 ticks)
+        self.assertEqual([ice_freeze_ticks(lv) for lv in range(4)], [90, 110, 130, 150])
+        for lv, expected_ticks in enumerate((90, 110, 130, 150)):
+            ig = RunGun(stage=0, practice=True, auto_fire=False)
+            ig.encounter.units.clear()
+            ig.player.character = 'ice'
+            ig.player.character_upgrades['ice'] = lv
+            enemy = ig.encounter.spawn('sentry', ig.x + 120, floor=ig.y, reinforcement=False)
+            enemy['arrives'] = 0
+            ig.global_skill_ready = 0
+            cast_skill(ig, 'skill2')  # ice_freeze
+            self.assertEqual(enemy['frozen_until'] - ig.encounter.clock, expected_ticks)
+
+        # 4. Fire upgrade: 2.0s default (2000ms) -> +0.33s/lv -> Lv3 = 3.0s (3000ms)
+        self.assertEqual([fire_shield_duration_ms(lv) for lv in range(4)], [2000, 2333, 2667, 3000])
+        for lv, expected_ms in enumerate((2000, 2333, 2667, 3000)):
+            fg = RunGun(stage=0, practice=True, auto_fire=False)
+            fg.player.character = 'fire'
+            fg.player.character_upgrades['fire'] = lv
+            fg.global_skill_ready = 0
+            now = fg.encounter.clock * 1000 // 60
+            cast_skill(fg, 'skill1')  # fire_shield
+            self.assertEqual(fg.player.fire_shield_until, now + expected_ms)
+
+        # 5. Water upgrade: 10% per level (max 30%) on skill cast to heal all allies + self by +1 HP
+        self.assertEqual([round(water_upgrade_heal_chance(lv), 2) for lv in range(4)], [0.0, 0.10, 0.20, 0.30])
+        room = RunGunRoom(player_slots=(1, 2))
+        w1, w2 = room.actors
+        w1.player.character = 'water'
+        w1.player.character_upgrades['water'] = 3
+        w1.hp, w2.hp = 2, 2
+        w1.global_skill_ready = 0
+        with patch('game_core.modes.run_gun.skills.random.random', return_value=0.29):
+            cast_skill(w1, 'skill2')  # water_boost triggers 30% party +1 HP!
+        self.assertEqual((w1.hp, w2.hp), (3, 3))
+        w1.cast_ready.clear()
+        w1.global_skill_ready = 0
+        with patch('game_core.modes.run_gun.skills.random.random', return_value=0.30):
+            cast_skill(w1, 'skill2')  # miss at exact boundary 0.30
+        self.assertEqual((w1.hp, w2.hp), (3, 3))
+
+        # 6. Radiation upgrade: 15% per level (max 45%) on skill cast to summon bomber airstrike
+        self.assertEqual([round(radiation_upgrade_airstrike_chance(lv), 2) for lv in range(4)], [0.0, 0.15, 0.30, 0.45])
+        rg = RunGun(stage=0, practice=True, auto_fire=False)
+        rg.player.character = 'radiation'
+        rg.player.character_upgrades['radiation'] = 3
+        rg.global_skill_ready = 0
+        with patch('game_core.modes.run_gun.skills.random.random', return_value=0.44):
+            cast_skill(rg, 'skill1')  # dart_shield triggers 45% bonus airstrike!
+        self.assertEqual(len(rg.encounter.skill_airstrikes), 1)
+        rg.cast_ready.clear()
+        rg.global_skill_ready = 0
+        with patch('game_core.modes.run_gun.skills.random.random', return_value=0.45):
+            cast_skill(rg, 'skill2')  # miss at exact boundary 0.45
+        self.assertEqual(len(rg.encounter.skill_airstrikes), 1)
 
     def test_multiplayer_style_a_self_marker_pulses_periodically(self):
         from game_core.modes.run_gun.art import SELF_MARKER_CYCLE, SELF_MARKER_SHOW, draw_scene

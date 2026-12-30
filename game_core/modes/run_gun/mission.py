@@ -4,6 +4,7 @@ from .stage import CARGO_FLOOR, CARGO_X, CREW_RECRUITS, WEAPON_PICKUPS
 from .stage_mechanics import LOOT_ORDER
 from .supplies import CREW_SUPPLIES
 from .operations import Operations
+from .skills import MAX_UPGRADE_LEVEL
 from .sorties import Sortie
 
 
@@ -28,7 +29,8 @@ class Evacuation:
         self.operations = Operations(stage)
         self.sortie = Sortie(stage)
         self.crew_released = [None] * len(CREW_SUPPLIES[stage].sites)
-        self.crew_recruits = tuple(key if key not in owned_characters else None for key in CREW_RECRUITS[stage])
+        self.crew_recruits = tuple(CREW_RECRUITS[stage])
+        self.crew_upgrade_labels = [None] * len(self.crew_recruits)
         self.weapon_pickups = tuple((key, x, terrain.floor_y(x)) for key, x in WEAPON_PICKUPS[stage])
         self.weapon_collected = [None] * len(self.weapon_pickups)
         self.weapon_upgrade_labels = [None] * len(self.weapon_pickups)
@@ -73,7 +75,25 @@ class Evacuation:
             if recruit is not None:
                 if recruit not in inventory.owned_characters:
                     inventory.owned_characters.append(recruit)
-                operator.command('hero', recruit)
+                    operator.command('hero', recruit)
+                else:
+                    cdef = config.CHARACTER_DEFS[recruit]
+                    cur_lv = inventory.character_upgrades.get(recruit, 0)
+                    if cur_lv < MAX_UPGRADE_LEVEL:
+                        lv = cur_lv + 1
+                        inventory.character_upgrades[recruit] = lv
+                        bonus = {
+                            'ice': '冰冻+0.33s',
+                            'fire': '火盾+0.33s',
+                            'water': f'技能{lv * 10}%全队回血',
+                            'radiation': f'技能{lv * 15}%轰炸机',
+                        }.get(recruit, f'Lv+{lv}')
+                        self.crew_upgrade_labels[i] = f'{cdef.name}+{lv} · {bonus}'
+                        encounter.effect('evac_wave', (x, floor - 28), cdef.color, heavy=True)
+                        encounter.effect('evac_objective', (x, floor - 36), (255, 226, 118))
+                    else:
+                        self.crew_upgrade_labels[i] = f'{cdef.name}+{MAX_UPGRADE_LEVEL} · 已满级'
+                        encounter.effect('evac_objective', (x, floor - 28), cdef.color)
             for ally in living:
                 ally.support_ammo += supply.charges
             # Metal Slug-style hostage drop: spawn a heavy weapon crate right beside the rescued crew.
@@ -94,13 +114,18 @@ class Evacuation:
                     self.weapon_upgrade_labels[i] = f'已拾取{wdef.name}'
                     encounter.effect('evac_objective', (x, floor - 21), wdef.color)
                 else:
-                    level = picker.player.weapon_upgrades.get(weapon, 0) + 1
-                    picker.player.weapon_upgrades[weapon] = level
-                    bonus = {'rifle': '射速+10%', 'shotgun': '攻击+10%',
-                             'sniper': '导弹小炸弹+1'}.get(weapon, f'Lv+{level}')
-                    self.weapon_upgrade_labels[i] = f'{wdef.name}+{level} · {bonus}'
-                    encounter.effect('evac_wave', (x, floor - 21), wdef.color, heavy=True)
-                    encounter.effect('evac_objective', (x, floor - 28), (255, 226, 118))
+                    cur_lv = picker.player.weapon_upgrades.get(weapon, 0)
+                    if cur_lv < MAX_UPGRADE_LEVEL:
+                        level = cur_lv + 1
+                        picker.player.weapon_upgrades[weapon] = level
+                        bonus = {'rifle': '射速+10%', 'shotgun': '攻击+10%',
+                                 'sniper': '导弹小炸弹+1'}.get(weapon, f'Lv+{level}')
+                        self.weapon_upgrade_labels[i] = f'{wdef.name}+{level} · {bonus}'
+                        encounter.effect('evac_wave', (x, floor - 21), wdef.color, heavy=True)
+                        encounter.effect('evac_objective', (x, floor - 28), (255, 226, 118))
+                    else:
+                        self.weapon_upgrade_labels[i] = f'{wdef.name}+{MAX_UPGRADE_LEVEL} · 已满级'
+                        encounter.effect('evac_objective', (x, floor - 21), wdef.color)
         if self.stage in SIGNAL_STAGES and encounter.boss['hp'] <= 0 and self.objectives[0] < SIGNAL_TICKS:
             if self.operated(operators, self.exit_x - 130, 400, SIGNAL_REACH):
                 self.objectives[0] += 1

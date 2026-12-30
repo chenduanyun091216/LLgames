@@ -71,6 +71,7 @@ class RunGunRoom:
         actor.crabs, actor.mission, actor.encounter = lead.crabs, lead.mission, lead.encounter
         actor.platforms = lead.platforms
         actor.player.owned_characters = lead.player.owned_characters
+        actor.player.character_upgrades = lead.player.character_upgrades
 
     @staticmethod
     def _assign_loadout(actor, teammates):
@@ -221,6 +222,7 @@ class RunGunRoom:
             else:
                 # Multi-player full-team wipe: lose ALL unlocked characters & weapons; everyone resets to Fisher + Pistol.
                 actors[0].player.owned_characters.clear()
+                actors[0].player.character_upgrades.clear()
                 for a in actors:
                     a.tick = world.clock
                     a.player.character = None
@@ -303,6 +305,7 @@ class RunGunRoom:
             crew_released=a.mission.crew_released, crew_recruits=a.mission.crew_recruits,
             weapon_collected=a.mission.weapon_collected.copy(),
             owned_characters=a.player.owned_characters.copy(), owned_weapons=a.player.owned_weapons.copy(),
+            character_upgrades=a.player.character_upgrades.copy(),
             skill_nameplates=list(a.skill_nameplates),
             total_ticks=self.tick,
             effects=[*((kind, x - dx + self.camera, y, self.camera, dy, start)

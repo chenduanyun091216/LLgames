@@ -12,7 +12,8 @@ from game_core.asset_loader import image_asset
 from game_core.modes.run_gun.art import draw_scene
 from game_core.modes.run_gun.game import RunGun
 from game_core.modes.run_gun.mech import (BOARD_TICKS, DRIVE_TICKS, MAX_ARMOR, MAX_CRATER_DEPTH,
-                                          MECH_MISSILE_INTERVAL)
+                                          MECH_MISSILE_INTERVAL, MECH_RAM_DAMAGE, MECH_RAM_TICKS,
+                                          MECH_STOMP_DAMAGE)
 from game_core.modes.run_gun.room import RunGunRoom
 
 
@@ -403,6 +404,75 @@ class RunGunMechTests(unittest.TestCase):
             if target_unit['hp'] < start_hp:
                 break
         self.assertLess(target_unit['hp'], start_hp)
+
+    def test_mech_stomp_onto_enemies_takes_no_damage_and_crushes_targets(self):
+        game = RunGun(0, auto_fire=False)
+        game.encounter.units.clear()
+        game.crabs.clear()
+        mech = self._standby_mech(game)
+        mech.x = 600.0
+        mech.y = float(game.floor_y(mech.x))
+        mech.board(game, game.encounter)
+        game.safe_until = 0
+
+        # Place a tanky ground enemy directly under the mech and a mid-air enemy in the descent path
+        floor_y = float(game.floor_y(mech.x))
+        ground_enemy = game.encounter.spawn('heavy', mech.x, reinforcement=False)
+        ground_enemy['hp'] = ground_enemy['max_hp'] = 20
+        ground_enemy['arrives'] = 0
+        air_enemy = game.encounter.spawn('jelly', mech.x, reinforcement=False)
+        air_enemy['y'] = floor_y - 120
+        air_enemy['hp'] = air_enemy['max_hp'] = 10
+        air_enemy['arrives'] = 0
+
+        # Lift mech high above both enemies and initiate Seismic Stomp (Down + Jump)
+        game.y = floor_y - 210
+        game.grounded = False
+        game.vy = 0.0
+        game.keys.add(game.bindings['down'])
+        game.command('jump')
+        for _ in range(30):
+            game.step()
+            if game.grounded:
+                break
+        game.keys.discard(game.bindings['down'])
+
+        # Mech must not lose armor while plunging through or landing directly on surviving enemies
+        self.assertTrue(game.grounded)
+        self.assertEqual(mech.armor, MAX_ARMOR)
+        self.assertEqual(air_enemy['hp'], 10 - MECH_STOMP_DAMAGE)
+        self.assertEqual(ground_enemy['hp'], 20 - MECH_STOMP_DAMAGE)
+
+    def test_mech_shift_ram_takes_no_damage_and_deals_massive_damage(self):
+        game = RunGun(0, auto_fire=False)
+        game.encounter.units.clear()
+        game.crabs.clear()
+        mech = self._standby_mech(game)
+        mech.x = 600.0
+        mech.y = float(game.floor_y(mech.x))
+        mech.board(game, game.encounter)
+        game.facing = 1
+        game.safe_until = 0
+
+        # Place a normal enemy in front and a high-HP enemy where the ram finishes (on the same floor)
+        mob = game.encounter.spawn('sentry', mech.x + 70, floor=mech.y, reinforcement=False)
+        mob['arrives'] = 0
+        tank = game.encounter.spawn('heavy', mech.x + 190, floor=mech.y, reinforcement=False)
+        tank['hp'] = tank['max_hp'] = 25
+        tank['arrives'] = 0
+        tank['dx'] = 0.0
+
+        # Trigger Shift forward ram via start_dodge()
+        game.start_dodge()
+        for _ in range(MECH_RAM_TICKS + 4):
+            game.step()
+
+        # Mech takes zero armor damage even when ramming into and stopping on a surviving enemy
+        self.assertEqual(mech.armor, MAX_ARMOR)
+        # Regular enemy is obliterated; tank takes massive ram damage (>= 8.0)
+        self.assertEqual(mob['hp'], 0)
+        self.assertGreaterEqual(MECH_RAM_DAMAGE, 8.0)
+        self.assertEqual(tank['hp'], 25 - MECH_RAM_DAMAGE)
 
 
 if __name__ == '__main__':

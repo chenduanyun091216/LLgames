@@ -14,7 +14,7 @@ from .feedback import FEEDBACK_TICKS
 from .hostile_fire import BREAKABLE, SHOT_TINT, Round, advance_special, mine, ray_hits, spread
 from .rail_cart import RailCart
 from .mech import DestructibleTerrain, spawn_stage_mechs
-from .skills import near_point
+from .skills import MAX_UPGRADE_LEVEL, near_point
 from .specialists import SPECIALISTS, dig, fire_specialist, move_specialist, prepare_specialist, stage_skin_for
 from .stage import CANISTERS, ENEMIES, HAZARDS, PATROLS
 from .stage_mechanics import (AIR_BUFFS, AIR_BUFF_ORDER, HEAVY_WEAPONS, LOOT_ORDER,
@@ -758,10 +758,13 @@ class Encounter:
                                 actor.command('weapon', wkey)
                                 self.effect('evac_objective', (px, py), wdef.color)
                             else:
-                                lv = actor.player.weapon_upgrades.get(wkey, 0) + 1
-                                actor.player.weapon_upgrades[wkey] = lv
-                                self.effect('evac_wave', (px, py), wdef.color, heavy=True)
-                                self.effect('evac_objective', (px, py - 14), (255, 226, 118))
+                                cur_lv = actor.player.weapon_upgrades.get(wkey, 0)
+                                if cur_lv < MAX_UPGRADE_LEVEL:
+                                    actor.player.weapon_upgrades[wkey] = cur_lv + 1
+                                    self.effect('evac_wave', (px, py), wdef.color, heavy=True)
+                                    self.effect('evac_objective', (px, py - 14), (255, 226, 118))
+                                else:
+                                    self.effect('evac_objective', (px, py), wdef.color)
                     elif isinstance(kind, str) and kind.startswith('AIR:'):
                         code = kind[4:]
                         spec = AIR_BUFFS.get(code)

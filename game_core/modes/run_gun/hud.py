@@ -612,6 +612,9 @@ def draw_hud(actor, surface, control_surface, *, portrait, interaction=None):
             nick = config.CHARACTER_DEFS[role].nick if role else FISHER_NAME
             text(surface, nick[:2], rect.centerx, rect.y + 11, 11,
                  hero_color if unlocked else MUTED, selected, center=True)
+        char_lv = actor.player.character_upgrades.get(role, 0) if role else 0
+        if unlocked and char_lv > 0:
+            text(surface, f'+{char_lv}', rect.right - 9, rect.y + 2, 10, AMBER, True, center=True)
         cap_label = 'C' if role is None else _short_key_label(actor.bindings[f'char_{role}'])
         cap_w = min(44, max(16, keycaps.key_width(cap_label, 10)))
         _draw_keycap_badge(surface, cap_label, rect.left - 5 - cap_w / 2, rect.centery, size=10)

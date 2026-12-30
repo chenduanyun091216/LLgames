@@ -153,6 +153,7 @@ class SideView:
         a.player.character=me.get('character')
         a.player.current_weapon=me.get('weapon','pistol')
         a.player.owned_characters = world.get('owned_characters', [])
+        a.player.character_upgrades = dict(world.get('character_upgrades', {}))
         a.player.owned_weapons = me.get('owned_weapons', world.get('owned_weapons', ['pistol']))
         a.player.animation_skill=me.get('skill')
         a.player.animation_skill_at=me.get('cast')

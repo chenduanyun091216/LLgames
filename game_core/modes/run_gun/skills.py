@@ -16,8 +16,11 @@ CAST_POSE_MS = 165
 GRENADE_GRAVITY, GRENADE_FUSE = .22, 84
 GRENADE_SLOTS = ('fisher_grenade_0', 'fisher_grenade_1', 'fisher_grenade_2')
 GRENADE_CHAIN_GAP_TICKS = 8
-ICE_FREEZE_TICKS, BOSS_FREEZE_TICKS = 96, 30
-FIRE_SHIELD_DURATION, FIRE_SHIELD_HITS = 2600, 2
+MAX_UPGRADE_LEVEL = 3
+ICE_FREEZE_TICKS, ICE_FREEZE_UPGRADE_TICKS, BOSS_FREEZE_TICKS = 90, 20, 30
+FIRE_SHIELD_DURATION, FIRE_SHIELD_MAX_BONUS_MS, FIRE_SHIELD_HITS = 2000, 1000, 2
+WATER_UPGRADE_HEAL_CHANCE = 0.10
+RADIATION_UPGRADE_AIRSTRIKE_CHANCE = 0.15
 WATER_BOOST_DURATION, WATER_MOVE_MULTIPLIER = 6000, 1.25
 WATER_JUMP_MULTIPLIER = math.sqrt(1.20)
 BOMB_RADIUS, BOMB_DAMAGE = 85, 4
@@ -47,6 +50,58 @@ FANS = {
     'ice_balls': tuple(('ice_ball', angle) for angle in (-26, -18.5, -11, -3.5, 3.5, 11, 18.5, 26)),
 }
 SKILL_NAMEPLATE_MS = 2200
+
+
+def ice_freeze_ticks(level):
+    """Default 1.5s (90 ticks), +0.33s (+20 ticks) per upgrade up to Lv3 = 2.5s (150 ticks)."""
+    lv = max(0, min(MAX_UPGRADE_LEVEL, int(level or 0)))
+    return ICE_FREEZE_TICKS + ICE_FREEZE_UPGRADE_TICKS * lv
+
+
+def fire_shield_duration_ms(level):
+    """Default 2.0s (2000ms), +0.33s per upgrade up to Lv3 = 3.0s (3000ms)."""
+    lv = max(0, min(MAX_UPGRADE_LEVEL, int(level or 0)))
+    return FIRE_SHIELD_DURATION + round(FIRE_SHIELD_MAX_BONUS_MS * lv / MAX_UPGRADE_LEVEL)
+
+
+def water_upgrade_heal_chance(level):
+    """10% per upgrade (up to Lv3 = 30%) to heal all present allies & self by +1 HP on skill cast."""
+    lv = max(0, min(MAX_UPGRADE_LEVEL, int(level or 0)))
+    return round(WATER_UPGRADE_HEAL_CHANCE * lv, 4)
+
+
+def radiation_upgrade_airstrike_chance(level):
+    """15% per upgrade (up to Lv3 = 45%) to summon a bomber airstrike on skill cast."""
+    lv = max(0, min(MAX_UPGRADE_LEVEL, int(level or 0)))
+    return round(RADIATION_UPGRADE_AIRSTRIKE_CHANCE * lv, 4)
+
+
+def _maybe_water_upgrade_heal(actor, tick):
+    level = actor.player.character_upgrades.get('water', 0)
+    chance = water_upgrade_heal_chance(level)
+    if chance <= 0 or random.random() >= chance:
+        return False
+    for ally in actor.party:
+        if ally.state != 'playing' or getattr(ally, 'mech', None) is not None:
+            continue
+        ally.hp = min(getattr(ally, 'MAX_HP', 5), ally.hp + 1)
+        actor.effects.append(['water_heal', ally.x, ally.y - 28, 0, 0, tick])
+        actor.encounter.effect('evac_objective', (ally.x, ally.y - 36), (124, 241, 224))
+    return True
+
+
+def _maybe_radiation_upgrade_airstrike(actor, now, *, offset_ticks=0):
+    level = actor.player.character_upgrades.get('radiation', 0)
+    chance = radiation_upgrade_airstrike_chance(level)
+    if chance <= 0 or random.random() >= chance:
+        return False
+    strike = Airstrike(actor)
+    if offset_ticks:
+        strike.start += offset_ticks
+    actor.encounter.skill_airstrikes.append(strike)
+    actor.encounter.effect('evac_airstrike_arrival', (actor.x, actor.y - 29))
+    _push_nameplate(actor, 'radiation_airstrike', now, '辐射升级 · 额外轰炸机支援')
+    return True
 
 
 def skills_for(character):
@@ -100,14 +155,17 @@ def cast_skill(actor, action):
     if kind == 'airstrike':
         actor.encounter.skill_airstrikes.append(Airstrike(actor))
         _push_nameplate(actor, 'radiation_airstrike', now, '辐射 · 轰炸机支援')
+        _maybe_radiation_upgrade_airstrike(actor, now, offset_ticks=12)
         return
     if kind in ('radiation_laser', 'dart_shield'):
         actor.radiation.cast(kind, now)
+        _maybe_radiation_upgrade_airstrike(actor, now)
         return
     if kind == 'fire_shield':
+        duration = fire_shield_duration_ms(actor.player.character_upgrades.get('fire', 0))
         for ally in actor.party:
             if ally.state == 'playing' and getattr(ally, 'mech', None) is None:
-                ally.player.fire_shield_until = now + FIRE_SHIELD_DURATION
+                ally.player.fire_shield_until = now + duration
                 ally.player.fire_shield_hits = FIRE_SHIELD_HITS
         _push_nameplate(actor, 'fire', now, '火人 · 全队火盾')
         return
@@ -131,10 +189,13 @@ def cast_skill(actor, action):
             else:
                 ally.player.apply_fire_speed_buff('water_boost_until', now, WATER_BOOST_DURATION)
             actor.effects.append([kind, ally.x, ally.y - 28, 0, 0, tick])
+        bonus_healed = _maybe_water_upgrade_heal(actor, tick)
         if kind == 'water_heal':
-            _push_nameplate(actor, 'water_k', now, '水人 · 生命恢复 +1')
+            sub = '水人 · 生命恢复 +1 (触发额外+1)' if bonus_healed else '水人 · 生命恢复 +1'
+            _push_nameplate(actor, 'water_k', now, sub)
         else:
-            _push_nameplate(actor, 'water_l', now, '水人 · 射速/移速/跳跃提升')
+            sub = '水人 · 强化 + 全队生命+1' if bonus_healed else '水人 · 射速/移速/跳跃提升'
+            _push_nameplate(actor, 'water_l', now, sub)
         return
 
     ax, ay = actor.aim_direction()
@@ -170,17 +231,18 @@ def freeze_field(actor):
     origin_x, origin_y = actor.x, actor.y - 30
     view_left = actor.camera - 40
     view_right = actor.camera + actor.WIDTH + 40
+    freeze_ticks = ice_freeze_ticks(actor.player.character_upgrades.get('ice', 0))
     link_targets = []
     for kind, enemy, box in actor.enemy_targets(actor.x, actor.length + 1):
         frozen_now = False
         if kind == 'unit':
             if world.clock >= enemy['arrives']:
-                duration = BOSS_FREEZE_TICKS if enemy['kind'] == 'boss' else ICE_FREEZE_TICKS
+                duration = BOSS_FREEZE_TICKS if enemy['kind'] == 'boss' else freeze_ticks
                 world.freeze(enemy, duration, field=True)
                 frozen_now = True
         else:
-            freeze_crab(world, enemy, ICE_FREEZE_TICKS)
-            world.freeze_locks['crab', enemy[0]] = world.clock + ICE_FREEZE_TICKS
+            freeze_crab(world, enemy, freeze_ticks)
+            world.freeze_locks['crab', enemy[0]] = world.clock + freeze_ticks
             frozen_now = True
         if frozen_now and view_left <= box.centerx <= view_right:
             link_targets.append((math.dist((origin_x, origin_y), box.center), box.centerx, box.centery))

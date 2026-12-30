@@ -285,12 +285,15 @@ def world_label(surface, x, y, value, color=AMBER, width=108, *, urgent=False):
 def draw_crew(surface, actor, camera):
     supply = CREW_SUPPLIES[actor.stage]
     mission = actor.mission
-    for (wx, floor), released, recruit in zip(supply.sites, mission.crew_released, mission.crew_recruits):
+    upgrade_labels = getattr(mission, 'crew_upgrade_labels', ())
+    for idx, ((wx, floor), released, recruit) in enumerate(zip(supply.sites, mission.crew_released, mission.crew_recruits)):
         x = wx - camera
         if not -80 < x < surface.get_size()[0] + 160:
             continue
         character = recruit or supply.character
         name = config.CHARACTER_DEFS[recruit].name if recruit else supply.crew
+        already_owned = bool(recruit and recruit in actor.player.owned_characters)
+        char_lv = actor.player.character_upgrades.get(recruit, 0) if recruit else 0
         frame = image_asset('modes/run_gun/rescue_frame.png')
         sprite(surface, frame, x, floor, 52, 60)
         if released is None:
@@ -301,13 +304,20 @@ def draw_crew(surface, actor, camera):
             status_lamp(surface, (x,floor-57), 7, lamp)
             if abs(actor.x - wx) < 160:
                 key = '操作' if actor.touch else 'F'
-                prompt = f'{key} 救出{name}' if recruit else f'{key} 救出{name} · {supply.ammo}'
+                if recruit and already_owned:
+                    prompt = f'{key} {name}已满级' if char_lv >= 3 else f'{key} 升级{name}'
+                else:
+                    prompt = f'{key} 救出{name}' if recruit else f'{key} 救出{name} · {supply.ammo}'
                 if actor.web_controls:
                     deck = '下层' if floor - actor.y >= 32 else '上层' if actor.y - floor >= 32 else 'SOS'
                     prompt = f'{deck} · {name}'
                 world_label(surface, x, floor - 86, prompt, AMBER, 154, urgent=bool(recruit))
             else:
-                world_label(surface, x, floor - 86, f'SOS · {name}' if recruit else 'SOS', AMBER, 112 if recruit else 47)
+                if recruit and already_owned and char_lv < 3:
+                    sos_label = f'SOS · 升级{name}'
+                else:
+                    sos_label = f'SOS · {name}' if recruit else 'SOS'
+                world_label(surface, x, floor - 86, sos_label, AMBER, 112 if recruit else 47)
         else:
             # An open frame remains visible when the rescued crew have reached safety.
             status_lamp(surface, (x,floor-57), 7, MINT)
@@ -319,8 +329,11 @@ def draw_crew(surface, actor, camera):
                 cw = 44 * crew_art.get_width() / crew_art.get_height() if crew_art is not None else 33
                 sprite(surface, crew_art, x - age * 1.6, floor, cw, 44, True)
             if 0 <= age < 108:
-                hint = ('可切换' if actor.touch else 'C 换人') if recruit else f'{supply.ammo} +{supply.charges}'
-                world_label(surface, x, floor - 86, f'{name}获救 · {hint}', MINT, 164, urgent=bool(recruit))
+                if idx < len(upgrade_labels) and upgrade_labels[idx]:
+                    world_label(surface, x, floor - 86, upgrade_labels[idx], (255, 226, 118), 180, urgent=True)
+                else:
+                    hint = ('可切换' if actor.touch else 'C 换人') if recruit else f'{supply.ammo} +{supply.charges}'
+                    world_label(surface, x, floor - 86, f'{name}获救 · {hint}', MINT, 164, urgent=bool(recruit))
 
 
 def draw_weapon_pickups(surface, actor, camera):
@@ -346,7 +359,8 @@ def draw_weapon_pickups(surface, actor, camera):
         if art is not None:
             sprite(surface, trim_transparent(art)[0], x, y, pw, ph, gun.flip)
         owned = key in actor.player.owned_weapons
-        action_text = f'升级{weapon.name}' if owned else f'拾取{weapon.name}'
+        w_lv = actor.player.weapon_upgrades.get(key, 0)
+        action_text = (f'{weapon.name}已满级' if w_lv >= 3 else f'升级{weapon.name}') if owned else f'拾取{weapon.name}'
         label_color = (255, 224, 118) if owned else weapon.color
         world_label(surface, x, y - 53, action_text, label_color, 118, urgent=True)
 

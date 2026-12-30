@@ -19,7 +19,7 @@ from .controls import (AIM_LOCK, INTERACT, JUMP, KEYPAD_AIM, LOCK, SHOOT, SKILLS
 from .hud import desktop_hud_slots
 from .encounter import Encounter
 from .feedback import CombatFeedback, RIFLE_FIREBALL_COLOR
-from .mech import EJECT_HOLD_TICKS, MECH_HOVER_VY, MECH_JUMP_VY, MECH_RAM_SPEED, MECH_SPEED, MECH_STOMP_VY, summon_mech
+from .mech import EJECT_HOLD_TICKS, MECH_HOVER_VY, MECH_JUMP_VY, MECH_RAM_SPEED, MECH_SPEED, summon_mech
 from .menu import handle_pause_controls, overlay_layout, picker_difficulty_rect, picker_layout
 from .mission import CORE_DAMAGE, CORE_STAGES, Evacuation
 from .pose import (GUN_ART, aim_at_point, aim_facing, aim_vector, armed_pose, hand_position, muzzle_position,
@@ -79,6 +79,7 @@ class RunGun:
             self.player.owned_weapons = player.owned_weapons.copy()
             self.player.owned_characters = player.owned_characters.copy()
             self.player.weapon_upgrades = player.weapon_upgrades.copy()
+            self.player.character_upgrades = player.character_upgrades.copy()
         self.player.last_shot_time = -2000
         self.cast_ready = {}
         self.effects = []
@@ -940,10 +941,7 @@ class RunGun:
         started_jump = self.jump_buffer and (self.grounded or self.coyote or self.climbing)
         if self.mech is not None and not self.grounded and not started_jump and down and (
                 self.jump_buffer or self.pressed('jump')) and not self.mech.stomping:
-            self.mech.stomping = True
-            self.mech.hovering = False
-            self.vy = MECH_STOMP_VY
-            self.jump_buffer = 0
+            self.mech.start_stomp(self, self.encounter)
         if started_jump:
             if down and self.support is not None and self.floor_y(self.x) > self.y + 12 and not any(
                     wall.top == self.y and wall.left - 14 < self.x < wall.right + 14
@@ -1117,8 +1115,6 @@ class RunGun:
         # Ice hero synergy: active ice skills freeze nearby water pools into temporary walkable bridges
         if tr is not None and self.player.character == 'ice' and any(e[0] == 'ice_ball' for e in self.effects):
             tr.freeze_pools_near(self.x, 340, self.tick, duration=300)
-        if self.mech is not None and self.mech.stomping and self.grounded:
-            self.mech.trigger_stomp_impact(self, self.encounter)
         was_on_ramp=self.on_ramp
         self.on_ramp=False
         if not self.climbing:
@@ -1140,6 +1136,8 @@ class RunGun:
                     self.y,self.vy=height,0
                     self.grounded=self.on_ramp=True
                     break
+        if self.mech is not None and self.mech.stomping and self.grounded:
+            self.mech.trigger_stomp_impact(self, self.encounter)
         step_stage_environment(self, cooperative=cooperative)
         if boss_arena_locked(self.encounter):
             arena_left, arena_right = boss_arena_bounds(self.stage, self.length, self.EXIT, self.WIDTH)
@@ -1228,7 +1226,8 @@ class RunGun:
         half_w = 24 if self.mech is not None else 14
         body = pygame.Rect(self.x - half_w, self.y - height, half_w * 2, height)
         fallen = self.y > 590
-        if fallen or (self.tick >= self.safe_until and (self.encounter.strikes(body) or any(
+        mech_skill_invuln = self.mech is not None and (self.mech.stomping or self.mech.ram_ticks > 0)
+        if fallen or (self.tick >= self.safe_until and not mech_skill_invuln and (self.encounter.strikes(body) or any(
                 hp and origin not in self.encounter.frozen_crabs and abs(origin - self.x) < 80 and
                 self.crab_rect(origin).colliderect(body) for origin, hp in self.crabs))):
             self.take_hit(body.center, now, fallen=fallen, cooperative=cooperative)
@@ -1273,7 +1272,8 @@ class RunGun:
         return True
 
     def take_hit(self, point, now, *, fallen, cooperative):
-        if not fallen and (self.tick < self.safe_until or self.dodge_ticks > 0):
+        mech_skill_invuln = self.mech is not None and (self.mech.stomping or self.mech.ram_ticks > 0)
+        if not fallen and (self.tick < self.safe_until or self.dodge_ticks > 0 or mech_skill_invuln):
             return
         if self.mech is not None:
             if fallen:
@@ -1330,24 +1330,13 @@ class RunGun:
                 self.state = 'lost'
 
     def lose_equipped_on_death(self):
-        """Solo death loses the currently equipped non-pistol weapon and non-fisher character,
-        then automatically switches to a remaining weapon and character."""
-        cur_w = self.player.current_weapon
-        if cur_w != 'pistol' and cur_w in self.player.owned_weapons:
-            self.player.owned_weapons.remove(cur_w)
-            self.player.weapon_upgrades.pop(cur_w, None)
-        if 'pistol' not in self.player.owned_weapons:
-            self.player.owned_weapons.insert(0, 'pistol')
-        # Prefer remaining non-pistol weapon in reverse tier order, else pistol
-        remaining_w = [w for w in reversed(config._WEAPON_KEYS_ORDERED)
-                       if w in self.player.owned_weapons and w != 'pistol']
-        self.player.current_weapon = remaining_w[0] if remaining_w else 'pistol'
-
-        cur_c = self.player.character
-        if cur_c is not None and cur_c in self.player.owned_characters:
-            self.player.owned_characters.remove(cur_c)
-        remaining_c = [c for c in config._CHAR_KEYS_ORDERED if c in self.player.owned_characters]
-        self.player.character = remaining_c[0] if remaining_c else None
+        """Death reverts to Fisher + Pistol and clears all weapon and character upgrades."""
+        self.player.owned_weapons = ['pistol']
+        self.player.current_weapon = 'pistol'
+        self.player.weapon_upgrades.clear()
+        self.player.owned_characters.clear()
+        self.player.character = None
+        self.player.character_upgrades.clear()
 
         self.buffered_shot = None
         self.heavy_weapon = None
